@@ -35,7 +35,7 @@ struct LifeRootView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if NativePhonePreview.enabled && ![.home, .nutrition, .garage].contains(item) {
                     NativeFeatureStrip(ids: [item.id], selection: item.id) {
-                        NativeFeatureTab(title: item.title, symbol: item.icon, selected: true, action: {}).id(item.id)
+                        NativeFeatureTab(tabID: item.id, title: item.title, symbol: item.icon, selected: true, action: {}).id(item.id)
                     }
                 }
             }
@@ -62,7 +62,7 @@ struct LifeRootView: View {
                             NativeTabStrip(ids: sections.map(\.id), selection: section?.id ?? "overview") {
                                 HStack(spacing: 0) {
                                     ForEach(sections) { item in
-                                        NativeFeatureTab(title: item.title, symbol: item.icon, selected: (section ?? .overview) == item, action: { section = item }).id(item.id)
+                                        NativeFeatureTab(tabID: item.id, title: item.title, symbol: item.icon, selected: (section ?? .overview) == item, action: { section = item }).id(item.id)
                                     }
                                 }
                             }.scrollIndicators(.hidden).nativeTabBar()
@@ -248,7 +248,7 @@ private struct LifePage:View{
     private func lifeSubtabs(_ tabs: [(String, String, String)], selected: String, select: @escaping (String) -> Void) -> some View {
         let items = HStack(spacing: 0) {
             ForEach(tabs, id: \.0) { id, title, symbol in
-                NativeFeatureTab(title: NativePhonePreview.enabled && id == "overview" ? section.title : title, symbol: symbol, selected: selected == id, action: { select(id) }).id(id)
+                NativeFeatureTab(tabID: id, title: NativePhonePreview.enabled && id == "overview" ? section.title : title, symbol: symbol, selected: selected == id, action: { select(id) }).id(id)
             }
         }
         return Group {

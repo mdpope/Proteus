@@ -106,6 +106,7 @@ export class IntegrationHealth {
   observe(run,servers,source='runtime',{background=false}={}) {
     const rows=this.consumers(run.id);let changed=false;
     for(const server of servers) {
+      if(server.selected===false)continue;
       const row=rows.find(r=>r.server===server.name);if(!row)continue;
       const at=server.observedAt||new Date(this.now()).toISOString(),old=this.data.observations[row.id]||{};
       if(old.checkedAt&&Date.parse(at)<Date.parse(old.checkedAt))continue;

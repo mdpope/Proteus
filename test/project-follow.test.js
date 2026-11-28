@@ -28,6 +28,33 @@ test('presentation state is scoped, leased, ordered and excludes page secrets',(
  assert.throws(()=>normalizeFollowState({tabId:null,positions:[{path:'body script',top:0,left:0,x:0,y:0}]}),/target/);
  assert.throws(()=>normalizeFollowState({tabId:null,terminal:{line:-1,follow:true}}),/terminal/);
 });
+test('shared Follow is scope-bound, single-controller, revision-checked and survives a peer reconnect',()=>{
+ const events=[];
+ const follow=new ProjectFollow({validate:()=>{},changed:value=>events.push(value),tabs:()=>[{id:'browser'}]});
+ const scope={scope:'project',id:'project'};
+ const call=(actor,id,action,extra={},principal=actor)=>follow.handle({...scope,clientId:id,action,...extra},actor,principal);
+ const off=call('connection-a','window-a','watch',{},'device-a');
+ call('connection-b','window-b','watch');
+ call('legacy','window-legacy','join');
+ const toggle=(value,enabled)=>({enabled,epoch:value.epoch,controlRevision:value.control.revision});
+ const on=call('connection-a','window-a','set-enabled',toggle(off,true),'device-a');
+ assert.equal(on.control.enabled,true);
+ assert.equal(follow.subscribed('connection-b',on),true);
+ assert.equal(follow.subscribed('legacy',on),false);
+ assert.equal(follow.subscribed('connection-b',{...on,id:'elsewhere'}),false);
+ assert.deepEqual(call('connection-b','window-b','set-enabled',toggle(off,true)),on);
+ const present={epoch:on.epoch,controlRevision:on.control.revision,sequence:1,state:{tabId:'browser'}};
+ assert.equal(call('connection-b','window-b','update',present).state,null);
+ assert.equal(call('legacy','window-legacy','update',present).state,null);
+ follow.removeActor('connection-a');
+ call('reconnected-a','window-a','watch',{},'device-a');
+ assert.equal(call('reconnected-a','window-a','update',present,'device-a').state.tabId,'browser');
+ const stopped=call('connection-b','window-b','set-enabled',toggle(on,false));
+ assert.equal(stopped.control.enabled,false);
+ assert.equal(stopped.state,null);
+ assert.equal(call('reconnected-a','window-a','update',{...present,sequence:2},'device-a').state,null);
+ assert.equal(events.length,3);
+});
 test('clients follow the selected scope, catch up on entry and keep inactive clients idle',async t=>{
  const clients=[];const store=new ProjectFollow({validate:()=>{},tabs:()=>[{id:'one',type:'browser'},{id:'two',type:'browser'}],changed:value=>{for(const client of clients)void client.follower.receive(value,value);}});
  function make(id){const client={scope:{scope:'project',id:'project'},state:{tabId:'one'},calls:0,applies:0};client.follower=createProjectFollower({clientId:id,current:()=>client.scope,read:async()=>client.state,apply:async(_scope,state)=>{client.state=structuredClone(state);client.applies++;},request:async(_scope,value)=>{client.calls++;return store.handle(value,id);},sync:async()=>{}});clients.push(client);t.after(()=>client.follower.dispose());return client;}

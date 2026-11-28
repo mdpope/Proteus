@@ -198,6 +198,56 @@ struct StructuredResultView: View {
         } else if !value["text"].string.isEmpty { Text(value["text"].string).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
     }
 }
+struct CompactPermissionActions: View {
+    let pending: JSON
+    let answer: (String) -> Void
+    @State private var confirmingVariations = false
+
+    private var kind: String { pending["details"]["kind"].string }
+    private var approveLabel: String {
+        switch kind {
+        case "schedule-access-reset": "Reset saved permissions"
+        case "folder-access": pending["details"]["args"]["scope"].string == "workspace" ? "Add folder to workspace" : "Add folder to this chat"
+        default: "Allow once"
+        }
+    }
+    private var choices: [JSON] { pending["permissionChoices"].array }
+    private var scoped: Bool { kind == "scoped-command" }
+    private var scheduleChoice: Bool { choices.contains { $0["value"].string == "allow-schedule" } }
+    private var remembered: [JSON] {
+        let values = scoped ? ["allow-schedule-scoped"] : scheduleChoice
+            ? ["allow-schedule", "trust-folder-chat", "always-tool-chat"]
+            : ["trust-folder-chat", "trust-folder", "always-tool-chat", "always-tool"]
+        return choices.filter { values.contains($0["value"].string) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button("Deny", role: .destructive) { answer("deny") }.buttonStyle(.bordered)
+                Button(approveLabel) { answer("approve") }.buttonStyle(.borderedProminent)
+            }
+            if scoped && scheduleChoice {
+                Button("Remember exact command for schedule") { answer("allow-schedule") }.buttonStyle(.bordered)
+            }
+            if scoped && !remembered.isEmpty {
+                Button("Remember variations…") { confirmingVariations = true }.buttonStyle(.bordered)
+            } else if !remembered.isEmpty {
+                Menu("Remember…") {
+                    ForEach(remembered, id: \.self) { choice in
+                        Button(choice["label"].string.replacingOccurrences(of: " (saved automatically)", with: "")) { answer(choice["value"].string) }
+                    }
+                }.buttonStyle(.bordered)
+            }
+        }.confirmationDialog("Remember command variations for this schedule?", isPresented: $confirmingVariations, titleVisibility: .visible) {
+            Button("Allow and remember") { answer("allow-schedule-scoped") }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Other commands can run with the same verified sandbox and source inputs. They can make changes in its writable folders. Network and credential services stay blocked.")
+        }
+    }
+}
+
 struct PermissionRequestSummary: View {
     let request: JSON
     private var facts: JSON { .object(["kind": .string("facts"), "facts": .array([("Action",request["intention"].string.isEmpty ? request["kind"].string : request["intention"].string),("Tool",request["toolName"].string),("Path",request["path"].string.isEmpty ? request["fileName"].string : request["path"].string),("Command",request["fullCommandText"].string),("Website",request["url"].string)].filter{!$0.1.isEmpty}.map{.object(["label":.string($0.0),"value":.string($0.1)])})]) }
@@ -509,9 +559,11 @@ struct MCPConnectionsView: View {
             ForEach(servers, id: \.self) { server in
                 VStack(alignment: .leading, spacing: 5) {
                     Text(server["name"].string).font(.subheadline.bold())
-                    Text(server["status"].string).font(.caption).foregroundStyle(.teal)
+                    Text(server["selected"] == .bool(false) ? "Previously reported · \(connectionStatus(server))" : connectionStatus(server)).font(.caption).foregroundStyle(.secondary)
                     if !server["error"].string.isEmpty { Text(server["error"].string).font(.caption).foregroundStyle(.orange) }
-                    if server["remote"].bool && server["status"].string != "connected" {
+                    if server["selected"] == .bool(false) {
+                        Text("Check the chat or schedule’s selected tools and sources.").font(.caption).foregroundStyle(.secondary)
+                    } else if server["remote"].bool && server["canLogin"] != .bool(false) && server["status"].string != "connected" {
                         if loginAvailable { Button(waiting == server["name"].string ? "Restart sign-in on \(store.displayName)" : "Sign in on \(store.displayName)") { connect(server["name"].string) } }
                         else { Text("Open Proteus on \(store.displayName) to finish this connection.").font(.caption).foregroundStyle(.secondary) }
                     }
@@ -526,6 +578,16 @@ struct MCPConnectionsView: View {
                 if store.connected { await refreshConnections() }
             }
             if waiting != nil { message = "Still not connected. Sign-in may have timed out; restart sign-in or refresh connections." }
+        }
+    }
+    private func connectionStatus(_ server: JSON) -> String {
+        switch server["status"].string {
+        case "connected": return "Connected"
+        case "needs-auth": return "Needs sign-in"
+        case "failed": return "Connection failed"
+        case "pending": return "Connecting"
+        case "not-connected": return "Disconnected"
+        default: return "Status unavailable"
         }
     }
     private func refreshConnections() async {
@@ -1012,10 +1074,10 @@ struct ChatDetailSection<Content: View>: View {
         self.title = title; self.icon = icon; self.content = content
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        DisclosureGroup {
+            content().font(.subheadline).padding(.top, 8)
+        } label: {
             Label(title, systemImage: icon).font(.subheadline.weight(.semibold))
-            Divider()
-            content().font(.subheadline)
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
             .background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(NativeTheme.line))

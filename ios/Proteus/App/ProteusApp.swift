@@ -1,5 +1,47 @@
 import SwiftUI
 
+private struct NativeDockedKeyboardInset: UIViewRepresentable {
+    @Binding var inset: CGFloat
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        let measurement = MeasurementView()
+        measurement.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(measurement)
+        let guide = container.keyboardLayoutGuide
+        // UIKit reports no obstruction for floating keyboards and for keyboards
+        // docked outside this window (including Stage Manager windows).
+        guide.followsUndockedKeyboard = false
+        guide.usesBottomSafeArea = false
+        NSLayoutConstraint.activate([
+            measurement.topAnchor.constraint(equalTo: guide.topAnchor),
+            // Keep a measurable view even when the guide collapses to zero.
+            measurement.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: 1),
+            measurement.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            measurement.widthAnchor.constraint(equalToConstant: 1)
+        ])
+        return container
+    }
+
+    func updateUIView(_ container: UIView, context: Context) {
+        (container.subviews.first as? MeasurementView)?.onChange = { height in
+            if inset != height { inset = height }
+        }
+    }
+
+    private final class MeasurementView: UIView {
+        var onChange: ((CGFloat) -> Void)?
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let height = bounds.height
+            DispatchQueue.main.async { [weak self] in
+                guard let self, window != nil, bounds.height == height else { return }
+                onChange?(max(0, height - 1))
+            }
+        }
+    }
+}
+
 @main struct ProteusApp: App {
     @UIApplicationDelegateAdaptor(ProteusAppDelegate.self) private var appDelegate
     @StateObject private var shared = SharedAppStore(deferStartupRead: true)
@@ -33,15 +75,21 @@ struct ProteusRoot: View {
         return lifeEnabled
     }
     @Environment(\.scenePhase) private var phase
+    @State private var dockedKeyboardInset: CGFloat = 0
     @ViewBuilder private var applicationContent: some View {
         if UIDevice.current.userInterfaceIdiom == .pad {
             GeometryReader { geometry in
-                NativeShell().frame(width: geometry.size.width, height: geometry.size.height).clipped()
+                NativeShell()
+                    .frame(width: geometry.size.width, height: max(0, geometry.size.height - dockedKeyboardInset))
+                    .clipped()
                     .background(alignment: .top) {
                         Color.black.frame(height: geometry.safeAreaInsets.top).offset(y: -geometry.safeAreaInsets.top)
                             .accessibilityIdentifier("ipad-system-status-background").allowsHitTesting(false)
                     }
-            }.background(Color.black.ignoresSafeArea(.container, edges: .top))
+            }.background { NativeDockedKeyboardInset(inset: $dockedKeyboardInset).allowsHitTesting(false).accessibilityHidden(true) }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .background(NativeTheme.background.ignoresSafeArea(.container, edges: .bottom))
+                .background(Color.black.ignoresSafeArea(.container, edges: .top))
         } else { NativeShell() }
     }
     var body: some View {

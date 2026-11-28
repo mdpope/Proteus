@@ -59,7 +59,7 @@ test('a browser conflict leaves new chat setup descriptors in the same batch eli
  const requestKey=[...store.keys()].find(key=>key.startsWith('proteus.navigation.request:'));
  const retainedRequest=store.get(requestKey);
  assert.ok(retainedRequest);
- await assert.rejects(sync.settle(),/the Social project.*browser-history notification/);
+ await assert.rejects(sync.settle(),/the Social project.*Needs Attention → Notifications → Browser\. Search for “Browser history needs attention”/);
  assert.equal(navigationAttempts,1);
  assert.equal(store.get(requestKey),retainedRequest);
  assert.equal(remote.tabs[1].setup.kind,'chat');

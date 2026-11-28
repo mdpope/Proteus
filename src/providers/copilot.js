@@ -128,15 +128,24 @@ export class CopilotProvider {
   async mcpStatus(run) {
     const configured = this.selectedMcp(run); const session = await this.mcpSession(run);
     const value = await session.rpc.mcp.list();
-    return { servers: Object.entries(configured).map(([name, config]) => {
+    const servers = Object.entries(configured).map(([name, config]) => {
       const item = value.servers.find(server => server.name === name);
       const error = item?.error || value.host?.failedServers?.[name]?.message;
-      return {name, status: value.host?.needsAuthServers?.[name] ? 'needs-auth' : item?.status || 'not-connected', scope: this.sessions.has(run.id)?'active-chat':'resumed-chat', observedAt:new Date().toISOString(), remote: ['http','sse'].includes(config.type), ...(error ? {error:displayText(error,1000)} : {})}; }) };
+      const remote = ['http','sse'].includes(config.type);
+      return {name, status: value.host?.needsAuthServers?.[name] ? 'needs-auth' : item?.status || 'not-connected', scope: this.sessions.has(run.id)?'active-chat':'resumed-chat', observedAt:new Date().toISOString(), remote, canLogin: remote && typeof session.rpc.mcp.oauth?.login === 'function', ...(error ? {error:displayText(error,1000)} : {})};
+    });
+    // A provider can report a server in an earlier turn that the resolved
+    // selection no longer supplies. Keep the observation without authorizing it.
+    for (const [name, observed] of Object.entries(run.mcpConnections || {})) {
+      if (Object.hasOwn(configured,name) || !observed?.observedAt) continue;
+      servers.push({name, status: observed.status, scope:'previous-turn', observedAt:observed.observedAt, selected:false, canLogin:false});
+    }
+    return {servers};
   }
   hasMcpSession(run) { return this.sessions.has(run.id)||this.authSessions.has(run.id); }
   async mcpHealth(run,name) {
     const result=await this.mcpStatus(run),row=result.servers.find(s=>s.name===name);
-    if(!row)throw new Error('Choose a selected MCP server.');
+    if(!row || row.selected===false)throw new Error('Choose a selected MCP server.');
     const session=this.sessions.get(run.id)||this.authSessions.get(run.id);
     if(row.remote&&typeof session?.rpc.mcp.oauth?.probe==='function') {
       const entry=(await session.rpc.mcp.list()).servers.find(s=>s.name===name);
@@ -271,7 +280,7 @@ export class CopilotProvider {
       if (event.type === 'tool.execution_complete') for (const [key, value] of decisions) if (value.toolCallId === event.data.toolCallId) decisions.delete(key);
       if (event.type === 'session.mcp_server_status_changed') {
         const d = event.data; run.mcpConnections ??= {}; run.mcpConnections[d.serverName || d.name] = {status:d.status,observedAt:new Date().toISOString(),error:displayText(d.error || '',1000)};
-        if (d.status === 'needs-auth' || d.status === 'failed') emit('system', `MCP ${d.serverName || d.name}: ${d.status}. Open MCP connections in chat details to sign in or inspect the error.`); else update();
+        if (d.status === 'needs-auth' || d.status === 'failed') emit('system', `MCP ${d.serverName || d.name}: ${d.status}. Check Chat Details → Tool connections for the current status and available actions.`); else update();
       }
       if (event.type === 'session.warning') emit('system', displayText(event.data.message || 'Provider warning'));
       if (event.type === 'session.compaction_start') emit('system', 'Copilot is compacting the conversation context.');

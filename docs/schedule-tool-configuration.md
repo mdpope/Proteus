@@ -1,5 +1,22 @@
 # Schedule tool configuration
 
+## Request a reset of saved workflow access
+
+In an ordinary chat on the owning computer, use `review-access` with the exact
+`hostId`, `scheduleId`, and the current `expectedRevision`. The review shows the
+saved approvals and configured permissions for that schedule. Then request
+`reset-access` with the same revision, the review's `digest` as `reviewDigest`,
+`settingsScope: "future-runs"`, and a stable UUID `operationId`. The reset requires
+`schedule-configure-permissions` and a separate human decision on the named schedule.
+
+The owner rechecks the schedule, review, and active runs before saving. The reset
+clears the saved approval overlay and its managed connection bindings. It preserves
+configured permissions, sources, schedule settings, and run history. Reuse the same
+operation ID and arguments after uncertain delivery. If the owner asks for a fresh
+review, inspect the current schedule before submitting a new request. The manual
+path is **Schedule editor → Saved workflow access → Reset saved permissions**.
+Older tool catalogs may only support the manual path.
+
 ## Installed Nov 3 behavior and workaround
 
 `read` reports saved configuration, not the resolved run configuration. Missing
@@ -206,3 +223,13 @@ rescan, revision-checked reconciliation preserving enabled state/history, a comp
 without permission prompts, and a second run with no new evidence. Verify artifacts and external
 effects separately from model completion. Nov 3 closeout and the existing build hold still gate
 an installable release; these source changes are not an installation receipt.
+
+## Commands that receive structured data
+
+On desktop, **Remember variations…** appears when the owner offers the sandbox-wide variation
+choice. Review its current folders and source scope before saving. A command that supports
+structured input can get a narrower grant through `proteus_exec` with `inputJson`. Proteus
+accepts a JSON object of up to 16 KiB and sends it over stdin. **Remember this command with JSON
+input** pins the executable, command arguments, source identity, and sandbox. It allows different
+data on stdin in later runs. The receiving script must validate the data. Earlier argv-only
+approvals and saved sandbox variations cannot grant this input mode.

@@ -22,7 +22,7 @@ try {
   await page.locator('#topbar-home').waitFor();
   await page.route('**/app.js',async route=>{
     const response=await route.fetch();
-    await route.fulfill({response,body:(await response.text())+'\nwindow.searchFixture={state,openTab,get ready(){return workspaceReady&&!workspaceRestoring;}};'});
+    await route.fulfill({response,body:(await response.text())+'\nwindow.searchFixture={state,openTab,saveWorkspace,terminalTabFor,get ready(){return workspaceReady&&!workspaceRestoring;}};'});
   });
   await page.reload();
   await page.waitForFunction(()=>window.searchFixture?.ready);
@@ -40,6 +40,13 @@ try {
   await overlay.getByRole('group',{name:'Projects'}).waitFor();
   const groups=await overlay.locator('[role=group]').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('aria-label')));
   assert.ok(groups.indexOf('Projects')<groups.indexOf('Workspaces'));
+  await overlay.getByRole('group',{name:'Projects'}).getByRole('option',{name:/Design review/}).click();
+  await page.waitForFunction(parentId=>{
+    const active=searchFixture.state.tabs.find(tab=>tab.id===searchFixture.state.tab);
+    return active?.id===parentId||active?.parentId===parentId;
+  },fixture.parentId);
+  await page.keyboard.press('Meta+p');
+  await box.fill('studio');
   const browserResult=overlay.getByRole('option').filter({hasText:'Demo browser for search'});
   await browserResult.waitFor();
   assert.match(await browserResult.locator('small').innerText(),/Studio.*Design review/);
@@ -62,6 +69,36 @@ try {
   await overlay.getByRole('group',{name:'Settings'}).getByRole('option',{name:/Browser Preferences/}).waitFor();
   await page.keyboard.press('Enter');
   await page.getByRole('heading',{name:'Browser Preferences',exact:true}).waitFor();
+  const terminal=await page.evaluate(async parentId=>{
+    const session=await window.desktop.terminal({action:'create',profileId:'default'});
+    searchFixture.openTab({...searchFixture.terminalTabFor(session),parentId});
+    await searchFixture.saveWorkspace();
+    return {id:session.id,cwd:session.cwd};
+  },fixture.parentId);
+  const secondWindow=app.waitForEvent('window');
+  await page.evaluate(()=>window.desktop.windowLayouts({action:'new'}));
+  const second=await secondWindow;
+  await second.locator('#topbar-home').waitFor();
+  await second.keyboard.press('Meta+p');
+  const secondSearch=second.getByRole('dialog',{name:'Search Proteus'});
+  await secondSearch.getByRole('combobox').fill('running terminal '+path.basename(terminal.cwd));
+  const terminalResult=secondSearch.getByRole('group',{name:'Terminals'}).getByRole('option',{name:/Default shell/});
+  assert.equal(await terminalResult.locator('small').innerText(),terminal.cwd);
+  await terminalResult.click();
+  await page.waitForFunction(id=>searchFixture.state.tab==='terminal:'+id,terminal.id);
+  await page.waitForFunction(()=>document.hasFocus());
+  assert.equal((await page.evaluate(id=>window.desktop.terminal({action:'snapshot',id}),terminal.id)).live,true);
+  const orphan=await page.evaluate(()=>window.desktop.terminal({action:'create',profileId:'default'}));
+  assert.ok(!(await page.evaluate(id=>searchFixture.state.tabs.some(tab=>tab.terminal?.id===id),orphan.id)));
+  await page.keyboard.press('Meta+p');
+  await box.fill('default shell');
+  const running=overlay.getByRole('group',{name:'Terminals'}).getByRole('option',{name:/Default shell/});
+  await running.nth(1).waitFor();
+  await running.first().click();
+  await page.waitForFunction(id=>searchFixture.state.tab==='terminal:'+id,orphan.id);
+  assert.equal((await page.evaluate(id=>window.desktop.terminal({action:'snapshot',id}),orphan.id)).live,true);
+  await page.evaluate(async ids=>{for(const id of ids)await window.desktop.terminal({action:'close',id});},[terminal.id,orphan.id]);
+  await assert.rejects(page.evaluate(id=>window.desktop.terminal({action:'open-search-result',id}),orphan.id),/no longer running/);
   await page.keyboard.press('Meta+p');
   await page.keyboard.press('Escape');
   assert.equal(await overlay.isVisible(),false);
@@ -89,7 +126,7 @@ try {
     await page.waitForFunction(()=>!document.querySelector('.universal-search-status').textContent.startsWith('Searching'));
     await page.screenshot({path:process.env.PROTEUS_SEARCH_SCREENSHOT});
   }
-  console.log('Universal Search shortcut, ranking, file routing, clear, Escape and settings routing verified.');
+  console.log('Universal Search verified, including cross-window terminal selection, reconnecting an existing shell, and rejecting a stale result.');
 }finally{
   await app?.close().catch(()=>{});
   await fixture.cleanup();

@@ -7,7 +7,10 @@ struct NativeFileBrowser: View {
     @Environment(RemoteStore.self) var store
     let workspaceID: String
     var initialFile: JSON? = nil
+    var initialLocation: JSON? = nil
     var onOpenFile: ((JSON) -> Void)? = nil
+    var onOpenLocation: ((JSON) -> Void)? = nil
+    var onFolderChanged: ((JSON) -> Void)? = nil
     var picksFile = false
     @State private var roots: [JSON] = []
     @State private var canWrite = false
@@ -40,6 +43,8 @@ struct NativeFileBrowser: View {
     @State private var verticalSplit: CGFloat = 0.45
     @State private var dragVerticalSplit: CGFloat?
     @State private var showColumns = false
+    @State private var selectingFiles = false
+    @State private var choosingRoot = false
     @State private var selectionAnchor = ""
     @State private var cursor = ""
     @State private var dragNavigation = NativeFileDragNavigation()
@@ -50,14 +55,26 @@ struct NativeFileBrowser: View {
     private var args: [String: JSON] { ["workspaceId": .string(workspaceID), "rootId": .string(root)] }
     private let columns = [("name", "Name"), ("type", "Type"), ("size", "Size"), ("fileCreatedAt", "Created"), ("fileModifiedAt", "Modified")]
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 5) {
             if initialFile != nil {
                 if !failure.isEmpty { Text(failure).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
                 reader.accessibilityIdentifier("workspace-file-reader").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             else {
             HStack {
-                Picker("Folder", selection: $root) { ForEach(roots, id: \.self) { Text($0["name"].string).tag($0["id"].string) } }
+                Button {
+                    choosingRoot = true
+                } label: {
+                    Label(roots.first { $0["id"].string == root }?["name"].string ?? "Choose folder", systemImage: "folder")
+                }.accessibilityLabel("Choose workspace folder")
+                Spacer(minLength: 0)
+                Button("Refresh", systemImage: "arrow.clockwise") {
+                    Task { if root.isEmpty { await bootstrap() } else { await load() } }
+                }.labelStyle(.iconOnly).disabled(busy)
+                Button(selectingFiles ? "Done" : "Select", systemImage: selectingFiles ? "checkmark" : "checkmark.circle") {
+                    selectingFiles.toggle()
+                    if !selectingFiles { selected = []; selectionAnchor = "" }
+                }
                 Menu {
                     ForEach(columns, id: \.0) { key, label in Button(label + (sort == key ? (descending ? " ↓" : " ↑") : "")) { changeSort(key) } }
                     Toggle("Show all columns", isOn: $showColumns)
@@ -67,14 +84,14 @@ struct NativeFileBrowser: View {
                     Button("Move selected…", systemImage: "folder") { movePicker = true }.disabled(selected.isEmpty || !canWrite)
                     Button("Trash selected…", systemImage: "trash", role: .destructive) { trashConfirmation = true }.disabled(selected.isEmpty || !canWrite)
                 } label: { Image(systemName: "ellipsis.circle") }
-            }
+            }.font(.subheadline).frame(minHeight: 36)
             ScrollView(.horizontal) {
                 HStack { Button("Root") { directory = ""; Task { await load() } }
                     ForEach(Array(directory.split(separator: "/").enumerated()), id: \.offset) { index, part in
                         Image(systemName: "chevron.right").font(.caption2)
                         Button(String(part)) { directory = directory.split(separator: "/").prefix(index + 1).joined(separator: "/"); Task { await load() } }
                     }
-                }.font(.caption).frame(minHeight: 36)
+                }.font(.caption).frame(minHeight: 26)
             }
             ScrollView(.horizontal) {
                 HStack(spacing: 4) {
@@ -90,7 +107,7 @@ struct NativeFileBrowser: View {
                     fileTool("Trash", "trash", disabled: !canWrite || selected.isEmpty) { trashConfirmation = true }
                 }
             }.accessibilityIdentifier("workspace-file-toolbar")
-            TextField("Filter files", text: $query).textFieldStyle(.roundedBorder).onSubmit { Task { await load() } }
+            TextField("Filter files", text: $query).font(.subheadline).padding(7).background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 5)).onSubmit { Task { await load() } }
             if !failure.isEmpty { Text(failure).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
             GeometryReader { geometry in
                 if geometry.size.width > 650 || (NativePadPreview.enabled && geometry.size.width > 450) {
@@ -112,7 +129,7 @@ struct NativeFileBrowser: View {
                 }
             }
             }
-        }.padding(10).tint(NativeTheme.accent)
+        }.padding(8).background(NativeTheme.background).tint(NativeTheme.accent)
         .onAppear { viewActive = true }
         .onChange(of: active) { _, _ in remember() }
         .onChange(of: expanded.keys.sorted()) { _, _ in remember() }
@@ -127,10 +144,26 @@ struct NativeFileBrowser: View {
         }
         .confirmationDialog("Move selected items to system trash?", isPresented: $trashConfirmation) { Button("Move to trash", role: .destructive) { Task { await mutate("trash") } } }
         .sheet(isPresented: $movePicker) { NavigationStack { NativeFileMovePicker(workspaceID: workspaceID, rootID: root) { target in movePicker = false; Task { await mutate("move", extra: ["directory": .string(target)]) } }.environment(store) } }
+        .sheet(isPresented: $choosingRoot) {
+            NavigationStack {
+                List(roots, id: \.self) { folder in
+                    Button {
+                        root = folder["id"].string
+                        choosingRoot = false
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Label(folder["name"].string, systemImage: folder["id"].string == root ? "checkmark" : "folder")
+                            Text(folder["path"].string).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.disabled(!folder["available"].bool).listRowBackground(NativeTheme.surface)
+                }.scrollContentBackground(.hidden).background(NativeTheme.background).navigationTitle("Workspace folders").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { choosingRoot = false } } }
+            }
+        }
     }
     private var selectedEntries: [JSON] { flatten(entries).filter { selected.contains($0["path"].string) } }
     private func fileTool(_ title: String, _ symbol: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Label(title, systemImage: symbol).font(.caption).padding(.horizontal, 6).frame(minHeight: 44) }.disabled(disabled || busy).buttonStyle(.bordered)
+        Button(action: action) { Label(title, systemImage: symbol).font(.caption).padding(.horizontal, 6).frame(minHeight: 30) }.disabled(disabled || busy).buttonStyle(.plain)
     }
     private func copySelection() { let prefix = roots.first { $0["id"].string == root }?["path"].string ?? ""; UIPasteboard.general.string = selectedEntries.map { prefix + "/" + $0["path"].string }.joined(separator: "\n") }
     private func changeSort(_ key: String) { descending = sort == key ? !descending : false; sort = key; Task { await load() } }
@@ -156,7 +189,9 @@ struct NativeFileBrowser: View {
         List { ForEach(flatten(entries), id: \.self) { entry in
             HStack(spacing: 6) {
                 HStack(spacing: 6) {
-                Button { if selected.contains(entry["path"].string) { selected.remove(entry["path"].string) } else { selected.insert(entry["path"].string) }; selectionAnchor = entry["path"].string; cursor = entry["path"].string } label: { Image(systemName: selected.contains(entry["path"].string) ? "checkmark.circle.fill" : "circle").frame(width: 32, height: 44) }.buttonStyle(.borderless).accessibilityLabel((selected.contains(entry["path"].string) ? "Deselect " : "Select ") + entry["name"].string)
+                if selectingFiles {
+                    Button { select(entry, modifiers: [.command]) } label: { Image(systemName: selected.contains(entry["path"].string) ? "checkmark.circle.fill" : "circle").frame(width: 32, height: 34) }.buttonStyle(.borderless).accessibilityLabel((selected.contains(entry["path"].string) ? "Deselect " : "Select ") + entry["name"].string)
+                }
                 if entry["kind"].string == "folder" { Button { Task { await toggle(entry) } } label: { Image(systemName: expanded[entry["path"].string] == nil ? "chevron.right" : "chevron.down").frame(width: 20, height: 44) }.buttonStyle(.borderless) }
                 else { Color.clear.frame(width: 20, height: 1).accessibilityHidden(true) }
                 NativeWorkspaceFileIcon(kind: entry["kind"].string, expanded: expanded[entry["path"].string] != nil)
@@ -164,7 +199,7 @@ struct NativeFileBrowser: View {
                     NativeFileSelectionButton(title: "Drag " + entry["name"].string, subtitle: "", identifier: "workspace-file-drag-" + entry["path"].string, menu: UIMenu(), dragHandle: true, drag: { dragProvider(entry) }, canDrop: false, drop: { _ in }) { _ in }
                         .frame(width: 28, height: 44)
                 }
-                NativeFileSelectionButton(title: entry["name"].string, subtitle: details ? "" : entry["type"].string, identifier: "workspace-file-" + entry["path"].string, menu: fileMenu(entry), drag: { dragProvider(entry) }, canDrop: canWrite && !busy && entry["kind"].string == "folder", drop: { providers in _ = acceptDrop(providers, entry: entry) }) { modifiers in select(entry, modifiers: modifiers) }.frame(maxWidth: .infinity).frame(height: 48)
+                NativeFileSelectionButton(title: entry["name"].string, subtitle: details ? "" : entry["type"].string, identifier: "workspace-file-" + entry["path"].string, menu: fileMenu(entry), drag: { dragProvider(entry) }, canDrop: canWrite && !busy && entry["kind"].string == "folder", drop: { providers in _ = acceptDrop(providers, entry: entry) }) { modifiers in select(entry, modifiers: selectingFiles && modifiers.isEmpty ? [.command] : modifiers) }.frame(maxWidth: .infinity).frame(height: 34)
                 }.padding(.leading, CGFloat(entry["depth"].int) * 16).frame(width: details ? 280 : nil, alignment: .leading)
                 if details {
                     Text(entry["type"].string).font(.caption).frame(width: 155, alignment: .leading)
@@ -174,13 +209,15 @@ struct NativeFileBrowser: View {
                 }
                 Spacer()
             }.id(entry["path"].string)
+            .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 8))
+            .listRowBackground(selected.contains(entry["path"].string) ? NativeTheme.line : NativeTheme.background)
             .onAppear { dragNavigation.visible.insert(entry["path"].string) }
             .onDisappear { dragNavigation.visible.remove(entry["path"].string) }
             if let offset = expandedNext[entry["path"].string] {
                 Button("More in " + entry["name"].string) { Task { await loadExpanded(entry["path"].string, offset: offset) } }
                     .padding(.leading, CGFloat(entry["depth"].int + 1) * 16).disabled(expansionRequests[entry["path"].string] != nil)
             }
-        }; if let nextOffset { Button("More files") { Task { await load(offset: nextOffset) } } } }.listStyle(.plain).refreshable { if root.isEmpty { await bootstrap() } else { await load() } }.overlay { if busy { ProgressView() } }
+        }; if let nextOffset { Button("More files") { Task { await load(offset: nextOffset) } } } }.listStyle(.plain).scrollContentBackground(.hidden).background(NativeTheme.background).refreshable { if root.isEmpty { await bootstrap() } else { await load() } }.overlay { if busy { ProgressView() } }
         .onChange(of: cursor) { _, path in if !path.isEmpty { proxy.scrollTo(path, anchor: .center) } }
         .onChange(of: document != .null) { _, loaded in if loaded && !cursor.isEmpty { proxy.scrollTo(cursor, anchor: .center) } }
         .overlay(alignment: .top) { dragEdge(-1, proxy: proxy) }
@@ -200,21 +237,51 @@ struct NativeFileBrowser: View {
         VStack {
             if !tabs.isEmpty { ScrollView(.horizontal) { HStack { ForEach(tabs, id: \.self) { tab in HStack { Button(tab["name"].string) { Task { await show(tab) } }; Button { tabs.removeAll { $0["path"] == tab["path"] }; if active == tab["path"].string { revision = UUID(); document = .null; assets = [:] } } label: { Image(systemName: "xmark") }.accessibilityLabel("Close " + tab["name"].string) } } } } }
             if document == .null { Text("Select a file to preview").foregroundStyle(.secondary) }
-            else if document["mediaType"].string == "application/pdf", let data = mediaData { NativeFilePDF(data: data).id(active) }
-            else if document["mediaType"].string.hasPrefix("image/"), let image = mediaImage { ScrollView([.horizontal, .vertical]) { Image(uiImage: image).resizable().scaledToFit() } }
+            else if document["mediaType"].string == "application/pdf", let data = mediaData {
+                mediaHeading("PDF"); NativeFilePDF(data: data).id(active)
+            }
+            else if document["mediaType"].string.hasPrefix("image/"), let image = mediaImage {
+                mediaHeading(document["mediaType"].string.dropFirst(6).uppercased())
+                ScrollView([.horizontal, .vertical]) { Image(uiImage: image).resizable().scaledToFit() }
+            }
             else if document["mediaType"].string == "text/plain" || document["mediaType"].string == "text/markdown" {
-                NativeTextDocument(title: document["title"].string, language: document["language"].string.isEmpty ? "text" : document["language"].string, isMarkdown: document["mediaType"].string == "text/markdown", content: document["content"].string,
+                let hasBase = document["renderContent"] != .null
+                NativeTextDocument(title: document["title"].string, language: document["language"].string.isEmpty ? "text" : document["language"].string, isMarkdown: hasBase || document["mediaType"].string == "text/markdown", content: document["content"].string,
                     editable: canWrite && document["editable"].bool && !document["identity"].string.isEmpty, save: { text in try await saveDocument(text) },
                     paste: { fields in
                         try await store.request("files.paste", args.merging(fields.merging(["file": .string(active)]) { _, new in new }) { _, new in new })
                     },
-                    draftStore: documentDraftBinding(), markdown: { AnyView(MarkdownView(text: document["content"].string, runID: "", store: store, height: $height, onDocumentLink: { source in Task { do { let target = try await store.request("files.resolve-link", args.merging(["file": .string(active), "source": .string(source)]) { _, new in new }); await show(target, newTab: true) } catch { failure = error.localizedDescription } } }, documentAssetURLs: assets, resolveDocumentAsset: { source, _ in
+                    draftStore: documentDraftBinding(), file: document["file"].string, fileSize: documentSize, created: document["fileCreatedAt"].string, modified: document["fileModifiedAt"].string, browse: onOpenLocation == nil ? nil : browseLocation, refreshBase: hasBase ? { Task { await show(.object(["path": .string(active)])) } } : nil, markdown: { AnyView(MarkdownView(text: hasBase ? document["renderContent"].string : document["content"].string, runID: "", store: store, height: $height, onDocumentLink: { source in Task { do { let target = try await store.request("files.resolve-link", args.merging(["file": .string(active), "source": .string(source)]) { _, new in new }); await show(target, newTab: true) } catch { failure = error.localizedDescription } } }, documentAssetURLs: assets, resolveDocumentAsset: { source, _ in
                         let target = try await store.request("files.resolve-link", args.merging(["file": .string(active), "source": .string(source)]) { _, new in new })
                         guard target["type"].string == "application/pdf" else { throw RemoteError(message: "Choose a PDF in this workspace.") }
                         return try await store.request("files.pdf", args.merging(["file": target["path"]]) { _, new in new })["dataURL"].string
                     }, allFileLinks: true).frame(height: max(height, 1))) }).id(active + document["identity"].string)
             }
         }
+    }
+    private var documentSize: Int? { document["size"] == .null ? nil : document["size"].int }
+    private func mediaHeading(_ type: String) -> some View {
+        NativeFileHeading(file: document["file"].string, title: document["title"].string, metadata: nativeFileMetadata(type: type, size: documentSize, created: document["fileCreatedAt"].string, modified: document["fileModifiedAt"].string), browse: onOpenLocation == nil ? nil : browseLocation) { EmptyView() }
+    }
+    private func browseLocation(_ folder: String, reveal: String?) {
+        do { onOpenLocation?(try Self.location(workspaceID: workspaceID, roots: roots, folder: folder, reveal: reveal)) }
+        catch { failure = error.localizedDescription }
+    }
+    static func location(workspaceID: String, roots: [JSON], folder: String, reveal: String?) throws -> JSON {
+        let windows = folder.contains("\\")
+        let separator = windows ? "\\" : "/"
+        func folderPath(_ value: String) -> String {
+            let normalized = windows ? value.replacingOccurrences(of: "/", with: "\\") : value
+            return normalized.hasSuffix(separator) ? String(normalized.dropLast()) : normalized
+        }
+        func comparison(_ value: String) -> String { windows ? value.lowercased() : value }
+        let target = folderPath(folder)
+        let available = roots.filter { $0["available"].bool }.map { ($0["id"], folderPath($0["path"].string)) }.sorted { $0.1.count > $1.1.count }
+        guard let (id, path) = available.first(where: { comparison(target) == comparison($0.1) || comparison(target).hasPrefix(comparison($0.1 + separator)) }) else {
+            throw RemoteError(message: "This folder is outside the shared Workspace Files roots.")
+        }
+        func relative(_ value: String) -> String { String(folderPath(value).dropFirst(path.count)).split(separator: Character(separator)).joined(separator: "/") }
+        return .object(["kind": .string("files"), "workspaceId": .string(workspaceID), "rootId": id, "directory": .string(relative(folder)), "reveal": .string(reveal.map(relative) ?? ""), "title": .string("Workspace files")])
     }
     private func documentDraftBinding() -> Binding<String?> {
         let key = ["workspace-file-draft", workspaceID, root, active, document["identity"].string].joined(separator: ":")
@@ -227,13 +294,23 @@ struct NativeFileBrowser: View {
     }
     /// Saves through the owner with the identity from preview; a changed file is rejected, never overwritten.
     private func saveDocument(_ text: String) async throws {
-        let result = try await store.request("files.save", args.merging(["file": .string(active), "content": .string(text), "identity": document["identity"]]) { _, new in new })
-        var value = document.object; value["content"] = .string(text); value["identity"] = result["identity"]; document = .object(value)
+        let binding = args.merging(["file": .string(active)]) { _, new in new }, token = revision
+        let refresh = document["renderContent"] != .null || text.range(of: #"(?:```|~~~|!\[\[).*base"#, options: [.regularExpression, .caseInsensitive]) != nil
+        let result = try await store.request("files.save", binding.merging(["content": .string(text), "identity": document["identity"]]) { _, new in new })
+        guard revision == token else { return }
+        var value = document.object; value["content"] = .string(text)
+        value.removeValue(forKey: "renderContent")
+        for key in ["identity", "size", "fileCreatedAt", "fileModifiedAt"] where result[key] != .null { value[key] = result[key] }
+        document = .object(value)
+        if refresh, let updated = try? await store.request("files.preview", binding), revision == token, updated["identity"] == result["identity"] {
+            value["renderContent"] = updated["renderContent"]
+            document = .object(value)
+        }
     }
     private var memoryKey: String { "files-memory:" + workspaceID }
     /// Expanded folders and the open file survive leaving and returning to this tab.
     private func remember() {
-        guard !restoring, initialFile == nil, !picksFile else { return }
+        guard !restoring, initialFile == nil, initialLocation == nil, !picksFile else { return }
         store.setDraft(memoryKey, .object(["root": .string(root), "directory": .string(directory), "expanded": .array(expanded.keys.sorted().map { .string($0) }), "active": .string(active)]))
     }
     private func restore(_ saved: JSON) async {
@@ -259,6 +336,13 @@ struct NativeFileBrowser: View {
         let disabled: UIMenuElement.Attributes = canWrite && !busy ? [] : .disabled
         return UIMenu(children: [
             UIAction(title: "Open in new tab", image: UIImage(systemName: "doc")) { _ in Task { await show(entry, newTab: true) } },
+            UIAction(title: "Copy workspace reference", image: UIImage(systemName: "doc.on.clipboard")) { _ in
+                choose()
+                guard let owner = store.connection?.hostId else { return }
+                NativeReferenceClipboard.copy(owner: owner, entries: selectedEntries.map { item in
+                    .object(["workspaceId": .string(workspaceID), "rootId": .string(root), "path": item["path"], "identity": item["identity"], "name": item["name"], "kind": item["kind"]])
+                })
+            },
             UIAction(title: "Copy name", image: UIImage(systemName: "doc.on.doc")) { _ in choose(); UIPasteboard.general.string = selectedEntries.map { $0["name"].string }.joined(separator: "\n") },
             UIAction(title: "Copy path", image: UIImage(systemName: "link")) { _ in choose(); copySelection() },
             UIAction(title: "Rename", image: UIImage(systemName: "pencil"), attributes: disabled) { _ in selected = [entry["path"].string]; editAction = "rename"; name = entry["name"].string },
@@ -301,6 +385,12 @@ struct NativeFileBrowser: View {
                 guard roots.contains(where: { $0["id"] == initialFile["rootId"] && $0["available"].bool }) else { throw RemoteError(message: "This file’s folder is no longer shared. Review Connections on its computer.") }
                 root = initialFile["rootId"].string
                 await show(.object(["path": initialFile["file"], "name": initialFile["title"]]))
+            } else if let initialLocation {
+                guard roots.contains(where: { $0["id"] == initialLocation["rootId"] && $0["available"].bool }) else { throw RemoteError(message: "This folder is no longer shared.") }
+                root = initialLocation["rootId"].string; directory = initialLocation["directory"].string
+                let reveal = initialLocation["reveal"].string
+                if !reveal.isEmpty { query = reveal.split(separator: "/").last.map(String.init) ?? "" }
+                await load(); cursor = reveal
             } else {
                 let saved = store.draft(memoryKey)
                 root = roots.contains(where: { $0["id"].string == saved["root"].string && $0["available"].bool }) ? saved["root"].string : roots.first { $0["available"].bool }?["id"].string ?? ""
@@ -324,6 +414,10 @@ struct NativeFileBrowser: View {
             entries = (offset == 0 ? [] : entries) + result["entries"].array
             nextOffset = result["nextOffset"] == .null ? nil : result["nextOffset"].int
             failure = result["scanLimited"].bool ? "Listing limit reached. Filter to narrow this folder." : ""
+            if offset == 0 && initialFile == nil {
+                let name = directory.split(separator: "/").last.map(String.init) ?? result["root"]["name"].string
+                if !name.isEmpty { onFolderChanged?(.object(["title": .string(name), "rootId": .string(root), "directory": .string(directory)])) }
+            }
         } catch { if listRevision == token { entries = []; failure = error.localizedDescription } }
     }
     private func toggle(_ entry: JSON) async {
@@ -532,7 +626,7 @@ private struct NativeFileMovePicker: View {
     }
 }
 
-private struct NativeFilePDF: View {
+struct NativeFilePDF: View {
     let data: Data
     @State private var query = ""
     var body: some View { VStack { TextField("Find in PDF", text: $query).textFieldStyle(.roundedBorder); NativeFilePDFCanvas(data: data, query: query) } }

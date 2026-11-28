@@ -20,6 +20,23 @@ try{
  assert.equal(Number(await slider.inputValue())/100,await scale());
  const chatActions=await page.locator('#chat-delete').boundingBox(),zoomSlider=await slider.boundingBox();
  assert.ok(zoomSlider.y>=chatActions.y+chatActions.height);
+ const headerAlignment=await page.locator('.chat-resource-heading').evaluate(header=>{
+  const status=header.querySelector('[data-chat-draft-status]');
+  const {right:contentRight}=header.nextElementSibling.getBoundingClientRect();
+  const right=selector=>header.querySelector(selector).getBoundingClientRect().right;
+  const original=status.querySelector('.shared-draft-status');
+  const sample=document.createElement('div');
+  sample.className='note shared-draft-status';
+  if(original)original.hidden=true;
+  status.append(sample);
+  try{
+   return ['Draft text synced','Draft changed on another device. Both versions are retained.'].map(message=>{
+    sample.textContent=message;
+    return [contentRight-right('.resource-heading-actions'),contentRight-right('.document-size-control'),contentRight-status.getBoundingClientRect().right];
+   });
+  }finally{sample.remove();if(original)original.hidden=false;}
+ });
+ assert.ok(headerAlignment.flat().every(gap=>Math.abs(gap)<1),JSON.stringify(headerAlignment));
  await slider.fill('130');assert.equal(await scale(),1.3);
  if(process.env.PROTEUS_TEST_EVIDENCE)await page.screenshot({path:path.join(process.env.PROTEUS_TEST_EVIDENCE,'nov17-chat-zoom.png')});
  await reset.click();assert.equal(await scale(),1);

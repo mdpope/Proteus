@@ -111,6 +111,13 @@ Start with [the template](templates/schedule.json) and [schema](schemas/schedule
 The file name must match the schedule ID. Unknown fields are retained. Credentials belong in
 environment variables, system keychains, or provider authentication, never schedule JSON.
 
+On the owning Mac, **Engine Room → Claude → Separate Claude setup token** lets Proteus use
+a dedicated Claude subscription credential from the login Keychain. Use Claude Code 2.1.330
+or later. Run `claude setup-token` in your own Terminal session, then run
+`/usr/bin/security add-generic-password -U -s "Proteus Claude Setup Token" -a "claude-code-oauth" -w`
+and paste the token into the password prompt. Choose **Use setup token**. Terminal keeps its
+existing Claude Code login. **Use Claude Code sign-in** switches Proteus back.
+
 ```sh
 npm run cli -- validate /path/to/export.json
 npm run cli -- import /path/to/export.json
@@ -249,6 +256,9 @@ mobile devices. See [context loading](docs/context-loading.md) for automatic def
 estimate limits, and the plain-file schedule format.
 
 ## Handoff and current behavior
+
+Use [planned updates](docs/planned-updates.md) to find the current release plan and
+[release records](docs/releases/current.json) to find version, implementation, and rollout.
 
 For another agent, start with [the handoff guide](docs/handoff.md), which links design decisions,
 the module map, validation commands, feature docs, the [changelog](CHANGELOG.md), and

@@ -123,32 +123,48 @@ export function reorderById(items, source, target, after, getId = item => item.i
 /** The tab to show when `tab` leaves its strip (moved or sent elsewhere) while
  * active: its right neighbour, else left, else its parent. Moving never follows the
  * tab into its destination; the user stays in the current project/scope. */
-export function neighborAfterRemoval(tabs, tab, visible = item => !item.hidden && !item.navigationClosed) {
+export function neighborAfterRemoval(tabs, tab, visible = item => !item.hidden && !item.navigationClosed, {preferLeft=false}={}) {
   const siblings = tabs.filter(item => item === tab || ((item.parentId || null) === (tab.parentId || null) && visible(item)));
-  const index = siblings.indexOf(tab), next = siblings[index + 1] || siblings[index - 1];
+  const index = siblings.indexOf(tab), next = preferLeft ? siblings[index - 1] || siblings[index + 1] : siblings[index + 1] || siblings[index - 1];
   return next ? next.id : (tab.parentId || 'overview');
 }
 
 // One delegated hint serves every strip, including dynamically mounted feature
 // tabs. Text stays in this window; private page metadata is never captured.
 let hintsInstalled=false;
-export function installTabHints(){
+export function installTabHints({nativeHint}={}){
  if(hintsInstalled||typeof document==='undefined')return;hintsInstalled=true;
- let timer,hint,target;
+ let timer,hint,target,nativeToken;
+ const observer=new MutationObserver(()=>{if(target&&!target.isConnected)hide();});
  const selector='[data-tab-hint],[data-tab],[data-chat-subtab],[data-team-tab],[data-preview-page],.shell-tab>a,.feature-tab-bar button:not([aria-label^="Close"]):not(.tabclose),.shell-tabbar [data-shell-tab],.remote-inner-tabs [data-chat-document],.remote-inner-tabs [data-chat-panel]';
- const hide=()=>{clearTimeout(timer);hint?.remove();hint=null;target=null;};
+ const hide=()=>{
+  clearTimeout(timer);observer.disconnect();hint?.remove();hint=null;target=null;
+  if(nativeToken){const token=nativeToken;nativeToken=null;void nativeHint({token,visible:false}).catch(()=>{});}
+ };
  const show=node=>{
-  hide();target=node;timer=setTimeout(()=>{
+  hide();target=node;timer=setTimeout(async()=>{
    if(!node.isConnected)return;hint=document.createElement('div');hint.className='proteus-tab-hint';hint.setAttribute('role','tooltip');
    const name=node.dataset.tabHint||node.querySelector('span:last-child')?.textContent||node.textContent;
-   const title=document.createElement('strong');title.textContent=name?.trim()||'Tab';hint.append(title);
-   const url=node.dataset.tabUrl||(node.title&&node.title!==name?node.title:'');if(/^https?:/.test(url)){const detail=document.createElement('span');detail.textContent=url;hint.append(detail);}
-   document.body.append(hint);const bounds=node.getBoundingClientRect();hint.style.left=Math.max(8,Math.min(bounds.left,innerWidth-hint.offsetWidth-8))+'px';hint.style.top=Math.min(innerHeight-hint.offsetHeight-8,bounds.bottom+6)+'px';
+   const title=document.createElement('strong');title.textContent=name?.trim().slice(0,800)||'Tab';hint.append(title);
+   const url=node.dataset.tabUrl||(node.title&&node.title!==name?node.title:'');if(/^https?:/.test(url)){const detail=document.createElement('span');detail.textContent=url.slice(0,1000);hint.append(detail);}
+   const current=hint;
+   if(nativeHint)current.style.visibility='hidden';
+   document.body.append(current);
+   const anchor=node.getBoundingClientRect(),width=current.offsetWidth,height=current.offsetHeight;
+   const x=Math.max(8,Math.min(anchor.left,innerWidth-width-8)),y=Math.max(8,Math.min(innerHeight-height-8,anchor.bottom+6));
+   current.style.left=x+'px';current.style.top=y+'px';
+   observer.observe(document.body,{childList:true,subtree:true});
+   if(!nativeHint)return;
+   const token=nativeToken=crypto.randomUUID(),style=getComputedStyle(current),detail=current.querySelector('span');
+   const shown=await nativeHint({token,visible:true,bounds:{x,y,width,height},title:title.textContent,detail:detail?.textContent,colors:{background:style.backgroundColor,text:style.color,border:style.borderTopColor,muted:detail&&getComputedStyle(detail).color}}).catch(()=>false);
+   if(nativeToken!==token||!node.isConnected)return;
+   if(!shown){nativeToken=null;current.style.visibility='';}
   },450);
  };
  document.addEventListener('pointerover',event=>{if(event.pointerType==='touch')return;const node=event.target.closest(selector);if(node&&node!==target)show(node);else if(!node)hide();});
  document.addEventListener('pointerout',event=>{if(target&&!target.contains(event.relatedTarget))hide();});
  document.addEventListener('focusin',event=>{const node=event.target.closest(selector);if(node)show(node);});
+ document.addEventListener('focusout',event=>{if(target?.contains(event.target)&&!target.contains(event.relatedTarget))hide();});
  document.defaultView?.addEventListener('blur',hide);
  for(const name of ['pointerdown','keydown','scroll','visibilitychange'])document.addEventListener(name,hide,{capture:true,passive:true});
 }

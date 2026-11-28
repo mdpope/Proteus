@@ -735,7 +735,11 @@ struct RemoteHostInfo: Equatable {
         if let observed = ProviderAllowance.date(value["observedAt"].string) { runtimeClockOffset = observed.timeIntervalSinceNow }
         let id = value["id"].string
         guard !id.isEmpty else { return }
-        if chats[id] == nil && value["eventPatches"] == .null { chats[id] = value; return }
+        if chats[id] == nil && value["eventPatches"] == .null {
+            chats[id] = value
+            reconcileAttachmentSubmissions(chatID: id, events: value["events"].array)
+            return
+        }
         // A push may beat its initial chat.get response. Retain its indexed
         // patches now so that the older full response cannot overwrite them.
         let old = chats[id] ?? .object(["events": .array([]), "eventCount": .number(0)])
@@ -762,7 +766,10 @@ struct RemoteHostInfo: Equatable {
         merged["events"] = .array(latest.events)
         merged["eventStart"] = .number(Double(latest.start)); merged["earlier"] = merged["eventStart"]
         merged["retainedHistory"] = retained
-        chats[id] = .object(merged); saveCache()
+        chats[id] = .object(merged)
+        let changedEvents = incomingIsCurrent ? value["eventPatches"].array.map { $0["event"] } : []
+        reconcileAttachmentSubmissions(chatID: id, events: (incomingIsCurrent ? value["events"].array : []) + changedEvents)
+        saveCache()
     }
 
     private typealias ChatPage = (start: Int, events: [JSON])

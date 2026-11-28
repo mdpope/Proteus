@@ -7,7 +7,7 @@ import {taskFeedbackDelivery} from '../chats/task-feedback-kind.js';
 import {ensurePrivateHome} from '../../shared/private-paths.cjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {spawn} from 'node:child_process';
 import {atomicJSON} from '../../shared/files.js';
@@ -16,6 +16,26 @@ const require=createRequire(import.meta.url);
 const {inspectPackage,compatible,spaceBudget,readJob,writeJob,digest,recoveryPolicy}=require('../../../desktop/updates/update-package.cjs');
 const {helperEnvironment}=require('../../../desktop/updates/helper-environment.cjs');
 const terminal=new Set(['complete','cancelled','attention']);
+const yieldToEventLoop=()=>new Promise(resolve=>setImmediate(resolve));
+export async function hashEventsAsync(events,count=events.length,sliceMs=12){
+ const hash=createHash('sha256');let slice=performance.now();
+ hash.update('[');
+ for(let index=0;index<count;index++){
+  if(index)hash.update(',');
+  hash.update(JSON.stringify(events[index])??'null');
+  if(performance.now()-slice>sliceMs){await new Promise(resolve=>setImmediate(resolve));slice=performance.now();}
+ }
+ return hash.update(']').digest('hex');
+}
+function hashEvents(events,count=events.length){
+ const hash=createHash('sha256');
+ hash.update('[');
+ for(let index=0;index<count;index++){
+  if(index)hash.update(',');
+  hash.update(JSON.stringify(events[index])??'null');
+ }
+ return hash.update(']').digest('hex');
+}
 export function pendingUpdate(home,installation){
  try{home=fs.realpathSync(home);installation=fs.realpathSync(installation);const root=path.join(path.dirname(home),'Proteus Updates',digest(home+'\0'+installation).slice(0,24)),reference=JSON.parse(fs.readFileSync(path.join(root,'current.json'),'utf8'));if(path.dirname(path.dirname(reference.file))!==path.join(root,'jobs'))throw Error('Invalid update owner.');const job=readJob(reference.file);return !terminal.has(job.phase)&&!['prepared','waiting-for-idle'].includes(job.phase)?reference.file:null;}catch(error){if(error.code==='ENOENT')return null;throw error;}
 }
@@ -88,25 +108,28 @@ export class Updates {
   }catch{return null;}
  }
  status(){
-  let job,resolution;try{job=this.job();if(job?.phase==='attention')resolution=require('../../../desktop/updates/attention-reconciliation.cjs').readAttentionResolution(job);}catch(error){this.error=error.message;}
+  let job,resolution,recoveryCleanup;try{job=this.job();if(job?.phase==='attention')resolution=require('../../../desktop/updates/attention-reconciliation.cjs').readAttentionResolution(job);if(job)recoveryCleanup=require('../../../desktop/updates/update-retirement.cjs').status(job);}catch(error){this.error=error.message;}
   const idle=job&&['prepared','waiting-for-idle'].includes(job.phase)?this.idleStatus(job):null;
-  return {identity:this.identity(),navigationVerification:this.navigationStatus(job),operation:{busy:!!(this.busy||this.downloading||this.packagePending),inspection:this.packageOperation||null,queuedInspections:Math.max(0,(this.packagePending||0)-(this.packageOperation?1:0)),maintenance:this.maintenanceOperation||null,helperReadiness:this.helperReadiness||null},browserActivity:this.service.browserUpdateActivity?.()||[],error:this.error||null,download:this.download||null,job:job?{id:job.id,revision:job.revision,phase:job.phase,verificationProgress:job.verificationProgress||null,runId:job.runId,version:job.candidate?.version,buildRevision:job.candidate?.buildRevision,outcome:job.outcome||null,error:job.error||job.preInstallFailure?.error||job.failureHistory?.at(-1)?.error||null,failureHistory:job.failureHistory||[],blocker:['complete','cancelled'].includes(job.phase)||resolution?null:job.phase==='waiting-for-idle'?(idle.blockers.map(updateBlockerText).join('; ')||'Waiting for the final idle check.'):job.blocker||null,idle,health:job.health?{verified:true,at:job.health.at}:null,ordinaryWorkResumedAt:job.ordinaryWorkResumedAt||null,attentionResolution:resolution?{at:resolution.at,receiptHash:resolution.receiptHash,originalError:resolution.originalError,continuationReplayed:false}:null,continuation:job.continuation||null,freeSpaceChange:job.freeSpaceAfter===undefined?null:job.freeSpaceAfter-job.freeSpaceBefore}:null};
+  return {identity:this.identity(),navigationVerification:this.navigationStatus(job),operation:{busy:!!(this.busy||this.downloading||this.packagePending),inspection:this.packageOperation||null,queuedInspections:Math.max(0,(this.packagePending||0)-(this.packageOperation?1:0)),maintenance:this.maintenanceOperation||null,helperReadiness:this.helperReadiness||null},browserActivity:this.service.browserUpdateActivity?.()||[],error:this.error||null,download:this.download||null,job:job?{id:job.id,revision:job.revision,phase:job.phase,verificationProgress:job.verificationProgress||null,runId:job.runId,version:job.candidate?.version,buildRevision:job.candidate?.buildRevision,outcome:job.outcome||null,error:job.error||job.preInstallFailure?.error||job.failureHistory?.at(-1)?.error||null,failureHistory:job.failureHistory||[],blocker:['complete','cancelled'].includes(job.phase)||resolution?null:job.phase==='waiting-for-idle'?(idle.blockers.map(updateBlockerText).join('; ')||'Waiting for the final idle check.'):job.blocker||null,idle,health:job.health?{verified:true,at:job.health.at}:null,recoveryCleanup:recoveryCleanup||null,ordinaryWorkResumedAt:job.ordinaryWorkResumedAt||null,attentionResolution:resolution?{at:resolution.at,receiptHash:resolution.receiptHash,originalError:resolution.originalError,continuationReplayed:false}:null,continuation:job.continuation||null,freeSpaceChange:job.freeSpaceAfter===undefined?null:job.freeSpaceAfter-job.freeSpaceBefore}:null};
  }
  readRecoveryPolicy(){try{return recoveryPolicy(this.policyFile,{home:this.ownerHome,installation:this.installation});}catch(error){if(error.code==='ENOENT')throw Error('The installer must inventory this installation’s existing recovery generations before supervised restart. See the Updates recovery setup instructions.');throw error;}}
  context(run){return digest(JSON.stringify({provider:run.schedule.provider,providerSessionId:run.providerSessionId,workspace:run.schedule.workspace,context:run.schedule.context,permissions:run.schedule.permissions,chatPermissionRevision:run.chatPermissionRevision,model:run.schedule.model,effort:run.schedule.reasoningEffort}));}
  preservation(){
-  const runs=this.service.engine.listRuns().map(run=>({id:run.id,eventCount:run.events.length,eventHash:digest(JSON.stringify(run.events)),contextHash:this.context(run)}));
+  const runs=this.service.engine.listRuns().map(run=>{const events=run.events;return {id:run.id,eventCount:events.length,eventHash:hashEvents(events),contextHash:this.context(run)};});
   const navigation=captureNavigation(this.service);
   const receipt={schemaVersion:1,at:new Date().toISOString(),runs,...(navigation?{navigation}:{})},file=path.join(path.dirname(this.file),'preservation.json');
   atomicJSON(file,receipt);return digest(fs.readFileSync(file));
  }
- verifyPreservation(job){
+ preservationReceipt(job){
   const file=path.join(path.dirname(job.file),'preservation.json');
   if(!job.preservationHash||fs.statSync(file).size>16*1024*1024||digest(fs.readFileSync(file))!==job.preservationHash)throw Error('The pre-restart chat preservation receipt is unavailable or changed.');
   const info=fs.lstatSync(file);if(!info.isFile()||info.isSymbolicLink())throw Error('Preservation receipt must be an ordinary file.');
   const receipt=JSON.parse(fs.readFileSync(file,'utf8'));
   if(receipt.schemaVersion!==1||!Array.isArray(receipt.runs))throw Error('The pre-restart chat preservation receipt is invalid.');
-  for(const row of receipt.runs){const run=this.service.engine.runs.get(row.id);if(!run||run.events.length<row.eventCount||digest(JSON.stringify(run.events.slice(0,row.eventCount)))!==row.eventHash||this.context(run)!==row.contextHash)throw Error('A pre-restart chat, event history or effective configuration changed. Preserve the recovery data for inspection.');}
+  return receipt;
+ }
+ preservedRun(row){const run=this.service.engine.runs.get(row.id),events=run?.events;if(!events||events.length<row.eventCount||this.context(run)!==row.contextHash)throw Error('A pre-restart chat, event history or effective configuration changed. Preserve the recovery data for inspection.');return events;}
+ preservedNavigation(job,receipt){
   const found=receipt.navigation?captureNavigation(this.service):null;
   if(receipt.navigation){
    const comparison=navigationComparison(receipt.navigation,found),identity=digest(JSON.stringify([job.id,receipt.navigation,found]));
@@ -117,6 +140,36 @@ export class Updates {
    this.navigationVerification=comparison;this.navigationVerificationJobId=job.id;
   }
   return {runs:receipt.runs.length,events:receipt.runs.reduce((sum,row)=>sum+row.eventCount,0),...(receipt.navigation?{navigation:verifyNavigation(receipt.navigation,found)}:{})};
+ }
+ verifyPreservation(job){
+  const receipt=this.preservationReceipt(job);
+  for(const row of receipt.runs){const events=this.preservedRun(row);if(hashEvents(events,row.eventCount)!==row.eventHash)throw Error('A pre-restart chat, event history or effective configuration changed. Preserve the recovery data for inspection.');}
+  return this.preservedNavigation(job,receipt);
+ }
+ // Recovery verification reads every chat history; after a restart most are paged out and
+ // each read parses its whole file (gigabytes on a large owner). Check cheap navigation
+ // first so a real mismatch fails fast, then load and hash one chat at a time, yielding
+ // between slices so the desktop main thread keeps serving windows and pages. Concurrent
+ // helper requests join one in-flight check; every new request still rehashes.
+ async verifyPreservationAsync(job){
+  const receipt=this.preservationReceipt(job),key=job.id+'\0'+job.preservationHash;
+  this.preservedNavigation(job,receipt);
+  if(this.preservedHistoryCheck?.key!==key){
+   const promise=(async()=>{for(const row of receipt.runs){await yieldToEventLoop();const events=this.preservedRun(row);if(await hashEventsAsync(events,row.eventCount)!==row.eventHash)throw Error('A pre-restart chat, event history or effective configuration changed. Preserve the recovery data for inspection.');}})();
+   this.preservedHistoryCheck={key,promise};
+   promise.catch(()=>{}).finally(()=>{if(this.preservedHistoryCheck?.promise===promise)this.preservedHistoryCheck=null;});
+  }
+  await this.preservedHistoryCheck.promise;
+  return this.preservedNavigation(job,receipt);
+ }
+ // Same receipt as preservation(), built without blocking the main thread for minutes.
+ // Navigation is captured last, immediately before the synchronous stopping write.
+ async preservationAsync(){
+  const runs=[];
+  for(const run of this.service.engine.listRuns()){await yieldToEventLoop();const events=run.events;runs.push({id:run.id,eventCount:events.length,eventHash:await hashEventsAsync(events),contextHash:this.context(run)});}
+  const navigation=captureNavigation(this.service);
+  const receipt={schemaVersion:1,at:new Date().toISOString(),runs,...(navigation?{navigation}:{})},file=path.join(path.dirname(this.file),'preservation.json');
+  atomicJSON(file,receipt);return digest(fs.readFileSync(file));
  }
  async handle(value={},runId){
   if(value.action==='status'||value.action==='identity'||!value.action)return this.status();
@@ -292,10 +345,18 @@ export class Updates {
    // must never compare a pre-checkpoint inventory with post-checkpoint data.
    await this.service.prepareUpdateCheckpoint?.();
    if(this.job().phase!=='waiting-for-idle'||this.waiting(job).length){this.service.engine.updateBarrier=false;return;}
+   // Build the preservation receipt behind the barrier before arming the helper, so the
+   // helper waits only for arming and the stopping write, not for gigabytes of hashing.
+   const preservationHash=await this.preservationAsync();
+   if(this.job().phase!=='waiting-for-idle'||this.waiting(job).length){this.service.engine.updateBarrier=false;return;}
    // No await between the final idle check, durable handoff and graceful Quit.
    await this.spawnHelper(this.job(),true);
    if(this.job().phase!=='waiting-for-idle'||this.waiting(job).length){this.service.engine.updateBarrier=false;return;}
-   const preservationHash=this.preservation();
+   // Preservation hashes every chat history and can take minutes on a large owner.
+   // Never quit unless the armed helper is still waiting to install; otherwise the
+   // application would close with nothing to replace or relaunch it.
+   const armedHelper=this.job().helperPid;
+   if(armedHelper!==undefined&&!processAlive(armedHelper)){writeJob(this.file,{phase:'prepared',blocker:'The update helper stopped before shutdown. The installation is unchanged; hand off again.'});this.service.engine.updateBarrier=false;return;}
    writeJob(this.file,{phase:'stopping',ownerPid:process.pid,checkpointContext:run?this.context(run):null,stoppedEventCount:run?.events.length||0,preservationHash});this.quit();
   }catch(error){writeJob(this.file,{phase:'prepared',blocker:error.message});this.service.engine.updateBarrier=false;throw error;}
   finally{this.busy=false;}
@@ -327,7 +388,7 @@ export class Updates {
    mark('identity-start');await this.refreshIdentity();const identity=this.identity();mark('identity-ready');
    if((this.service.windowCount?.()||0)<1||this.service.updateUIHealth&&!await this.service.updateUIHealth())throw Error('The restored app window is not ready.');
    mark('windows-ready');if(!identity.barrier)throw Error('Recovery dispatch is not behind its idle barrier.');
-   const preservation=this.verifyPreservation(job);mark('preservation-ready');
+   const preservation=await this.verifyPreservationAsync(job);mark('preservation-ready');
    return {identity,preservation,at:new Date().toISOString(),windows:this.service.windowCount?.()||0};
   }
   if(value.action==='quit'){this.quit();return {stopping:true};}
@@ -335,7 +396,7 @@ export class Updates {
   if(!job.runId){
    const identity=this.identity(),expected=value.outcome==='rollback'?job.previous:job.candidate;
    if(identity.sourceFingerprint!==expected.sourceFingerprint||(this.service.windowCount?.()||0)<1||this.service.updateUIHealth&&!await this.service.updateUIHealth())throw Error('The installed desktop update has not passed runtime/UI identity verification.');
-   this.verifyPreservation(job);this.service.engine.updateBarrier=false;void this.service.engine.drain();
+   await this.verifyPreservationAsync(job);this.service.engine.updateBarrier=false;void this.service.engine.drain();
    return {accepted:true,delivery:{id:job.continuationId,state:'accepted',kind:'desktop'}};
   }
   const run=this.service.engine.getRun(job.runId),delivery=run.events.find(event=>event.data?.delivery?.id===job.continuationId)?.data?.delivery;

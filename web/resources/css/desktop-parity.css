@@ -136,13 +136,13 @@ body.web-desktop-shell[data-browser-account] .workspace-folder-content>.actions>
 body.web-desktop-shell[data-browser-account] #engine-room .resource-row>div{min-width:0;max-width:100%}
 body.web-desktop-shell[data-browser-account] #engine-room .filepath{overflow-wrap:anywhere}
 /* Conversation hierarchy follows desktop: page heading, then transcript and details cards. */
-body.web-desktop-shell[data-browser-account] .remote-chat-title{display:flex;align-items:flex-start;gap:20px;margin:30px 0 24px;flex:none}
+body.web-desktop-shell[data-browser-account] .remote-chat-title{display:flex;align-items:flex-start;gap:8px;margin:12px 0;flex:none}
 body.web-desktop-shell[data-browser-account] .remote-chat-heading-copy{min-width:0}
 body.web-desktop-shell[data-browser-account] .remote-chat-title-line{display:flex;align-items:center;gap:8px}
-body.web-desktop-shell[data-browser-account] .remote-chat-title h1{margin:5px 0 9px;font-size:29px;overflow-wrap:anywhere}
+body.web-desktop-shell[data-browser-account] .remote-chat-title h1{margin:3px 0;font-size:27px}
 body.web-desktop-shell[data-browser-account] .remote-chat-title .eyebrow{font-size:11px;font-weight:400;letter-spacing:.13em;color:var(--proteus-muted)}
 body.web-desktop-shell[data-browser-account] .remote-chat-title p{margin:5px 0 0;color:var(--proteus-muted);font-size:13px}
-body.web-desktop-shell[data-browser-account] .remote-project-breadcrumb{border:0;background:transparent;color:var(--proteus-muted);font-size:12px;padding:0;margin:0 0 12px;text-align:left}
+body.web-desktop-shell[data-browser-account] .remote-project-breadcrumb{border:0;background:transparent;color:var(--proteus-muted);font-size:12px;padding:0;margin:0;text-align:left}
 body.web-desktop-shell[data-browser-account] .remote-project-breadcrumb:hover{color:var(--web-nav-accent)}
 body.web-desktop-shell[data-browser-account] .remote-chat-heading-actions{display:flex;align-items:center;gap:10px;flex-shrink:0;flex-wrap:wrap}
 body.web-desktop-shell[data-browser-account] .remote-chat-status{border:1px solid var(--proteus-line);border-radius:6px;padding:4px 8px;color:var(--proteus-muted);font-size:11px}

@@ -11,6 +11,23 @@ const inlineBudget=mediaType=>mediaType==='text/plain'?INLINE_TEXT_BYTES:mediaTy
 const sizeOf=file=>Number.isSafeInteger(file.size)?file.size:file.bytes.length;
 const digestOf=file=>/^[a-f0-9]{64}$/.test(file.sha256||'')?file.sha256:createHash('sha256').update(file.bytes).digest('hex');
 export const attachmentMetadata=(files)=>files.map((file,index)=>({index,name:file.name,mediaType:file.mediaType,size:sizeOf(file),sha256:digestOf(file)}));
+export function readFolderContinuationAttachments(store,run,captured){
+ if(!captured)return {files:[],unavailable:0};
+ if(captured.chatId!==run.id||captured.providerId!==run.schedule.provider)return {files:[],unavailable:captured.files.length};
+ const delivered=run.events.filter(event=>event.role==='user'&&['delivered','steered'].includes(event.data?.delivery?.state)).flatMap(event=>event.data?.attachments||[]);
+ const files=[];
+ for(const requested of captured.files){
+  const reference=delivered.find(item=>['sha256','size','name','mediaType'].every(key=>item[key]===requested[key]));
+  if(!reference)continue;
+  try{
+   const file=store.historyFile(run.id,requested.sha256);
+   if(file.size!==requested.size)continue;
+   file.verify();
+   files.push({...reference,readRange:file.readRange,get bytes(){return file.bytes;}});
+  }catch{/* A missing or modified original must never be replaced with other bytes. */}
+ }
+ return {files,unavailable:captured.files.length-files.length};
+}
 export function readAttachmentPage(files,args){
  const file=files[args.index],offset=args.offset??0,size=file?sizeOf(file):0;
  if(!file||!Number.isSafeInteger(offset)||offset<0||offset>size)throw Error('Choose a current attachment index and valid byte offset.');
@@ -28,10 +45,31 @@ export function providerAttachmentInputs(files,accepted=[],indexOffset=0){
   const size=sizeOf(file);
   if(accepted.includes(file.mediaType)&&size<=inlineBudget(file.mediaType))return file;
   let text;
-  if(size<=INLINE_TEXT_BYTES){const bytes=file.bytes;if(!bytes.includes(0))try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{}}
+  if(size<=INLINE_TEXT_BYTES&&!file.mediaType?.startsWith('image/')){const bytes=file.bytes;if(!bytes.includes(0))try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{}}
   const reference=`Attached file ${index+indexOffset}: ${file.name}\nOriginal media type: ${file.mediaType}; size: ${size} bytes; SHA-256: ${digestOf(file)}\nUse proteus_attachments list/read to inspect the exact original bytes in bounded pages. Native extraction for this format is not guaranteed.`;
   return {name:file.name,mediaType:'text/plain',size:undefined,bytes:Buffer.from(text===undefined?reference:text),...(file.createdAt?{createdAt:file.createdAt}:{}),...(file.modifiedAt?{modifiedAt:file.modifiedAt}:{})};
  });
+}
+// The host can supply an inline view of a verified original. Keep the original
+// in the current-turn catalog and leave large non-image files on the byte path.
+export async function prepareProviderAttachmentInputs(files,accepted=[],indexOffset=0,preview){
+ const inputs=providerAttachmentInputs(files,accepted,indexOffset);
+ if(!preview||!accepted.includes('image/jpeg'))return inputs;
+ const result=[];
+ let attempts=0;
+ for(const [index,file] of files.entries()){
+  const input=inputs[index];
+  if(input!==file&&file.mediaType.startsWith('image/')&&attempts<12){
+   attempts++;
+   const bytes=await preview(file).catch(()=>null);
+   if(Buffer.isBuffer(bytes)&&bytes.length>0&&bytes.length<=INLINE_IMAGE_BYTES){
+    result.push({name:file.name,mediaType:'text/plain',bytes:Buffer.from(`A preview of attachment ${index+indexOffset}, ${file.name}, follows. The full original is kept with this chat.`)},{name:file.name,mediaType:'image/jpeg',bytes});
+    continue;
+   }
+  }
+  result.push(input);
+ }
+ return result;
 }
 export function turnAttachmentTools(adapter,runID){
  if(!adapter.attachmentInputs)return [];

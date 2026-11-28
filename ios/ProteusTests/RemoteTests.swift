@@ -1396,6 +1396,47 @@ final class RemoteTests: XCTestCase {
         XCTAssertEqual(publications, 0)
     }
 
+    @MainActor func testAcceptedAttachmentReceiptClearsOnlyItsDraftRecordsAfterRelaunch() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("proteus-attachment-receipt-" + UUID().uuidString)
+        let connection = DeviceConnection(relay: "wss://relay.example.test", hostId: UUID().uuidString, deviceId: UUID().uuidString, key: RemoteCrypto.random())
+        let store = RemoteStore(connection: connection, cacheRoot: root, legacyCredentials: false)
+        defer { store.forget(); try? FileManager.default.removeItem(at: root) }
+        let replyKey = "reply-attachments:chat", answerKey = "question-attachments:chat:question", otherKey = "reply-attachments:other"
+        let oldFile: JSON = .object(["id": .string("old"), "name": .string("photo.png")])
+        let newerFile: JSON = .object(["id": .string("new"), "name": .string("photo.png")])
+        store.setDraft(replyKey, .array([oldFile, newerFile]))
+        store.setDraft(answerKey, .array([oldFile]))
+        store.setDraft(otherKey, .array([oldFile]))
+        store.trackAttachmentSubmission(draftKey: replyKey, fileIDs: ["old"], messageID: "reply-message")
+        store.trackAttachmentSubmission(draftKey: answerKey, fileIDs: ["old"], messageID: "answer-message")
+        store.trackAttachmentSubmission(draftKey: otherKey, fileIDs: ["old"], messageID: "reply-message")
+
+        let restored = RemoteStore(connection: connection, cacheRoot: root, legacyCredentials: false)
+        XCTAssertEqual(restored.attachmentSubmissionID(draftKey: replyKey, fileIDs: ["old"]), "reply-message")
+        XCTAssertNil(restored.attachmentSubmissionID(draftKey: replyKey, fileIDs: ["old", "new"]))
+        func event(_ messageID: String, state: JSON) -> JSON {
+            var delivery: [String: JSON] = ["id": .string(messageID), "state": state]
+            var data: [String: JSON] = ["attachments": .array([oldFile])]
+            if state == .null {
+                delivery["questionReplyDigest"] = .string("digest")
+                data["questionReply"] = .object(["requestId": .string("question")])
+            }
+            data["delivery"] = .object(delivery)
+            return .object(["role": .string("user"), "data": .object(data)])
+        }
+        restored.mergeChat(.object(["id": .string("chat"), "eventCount": .number(2), "events": .array([
+            event("reply-message", state: .string("failed")), event("answer-message", state: .null)
+        ])]))
+        XCTAssertEqual(restored.draft(replyKey).array.count, 2)
+        XCTAssertEqual(restored.draft(answerKey), .null)
+        restored.mergeChat(.object(["id": .string("chat"), "eventCount": .number(2), "fieldDelta": .bool(true), "eventPatches": .array([
+            .object(["index": .number(0), "event": event("reply-message", state: .string("delivered"))])
+        ])]))
+        XCTAssertEqual(restored.draft(replyKey), .array([newerFile]))
+        XCTAssertEqual(restored.attachmentSubmissionID(draftKey: otherKey, fileIDs: ["old"]), "reply-message")
+        restored.forget()
+    }
+
     @MainActor func testBackgroundCacheThenLifecycleFlushKeepsLatestLongChatDraft() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("proteus-typing-" + UUID().uuidString)
         let connection = DeviceConnection(relay: "wss://relay.example.test", hostId: UUID().uuidString, deviceId: UUID().uuidString, key: RemoteCrypto.random())

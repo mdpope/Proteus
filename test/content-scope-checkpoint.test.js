@@ -17,7 +17,7 @@ const nextEntry={id:'next',url:'https://example.test/next',title:'Next'};
 const firstHistory={entries:[firstEntry],index:0,currentEntryId:'first',revision:1};
 const pendingHistory={entries:[firstEntry,nextEntry],index:1,currentEntryId:'next',revision:1};
 
-function appFixture({checkpoint=async()=>false,sync=async()=>{},save=async()=>{},team={tabs:[]}}={}){
+function appFixture({checkpoint=async()=>false,sync=async()=>{},save=async()=>{},team={tabs:[]},followEnabled=true}={}){
   const calls=[],errors=[],browser={id:'browser',type:'browser',parentId:chat.id,label:'Next',info:{url:nextEntry.url,history:pendingHistory,navigationPending:true,profileId:'default'}};
   const state={tab:browser.id,page:'context',tabs:copy([oldProject,newProject,chat,browser])};
   let follower;
@@ -26,7 +26,7 @@ function appFixture({checkpoint=async()=>false,sync=async()=>{},save=async()=>{}
     document:{hidden:false},chatSetupTabs:{capture(){}},reconcilePreviewProjects(){},selectedChildren:new Map(),desktopWindowId:'main',windowScopeId:value=>value,
     teamState:()=>team,contentTabMetadata:()=>({}),setTimeout:()=>1,clearTimeout(){},toast:error=>errors.push(error),
     contentTabSync:{all:async()=>assert.fail('Inactive scopes must not be polled.'),checkpoint:async scope=>{calls.push({kind:'checkpoint',scope:copy(scope)});return checkpoint(scope);},sync:async scope=>{calls.push({kind:'sync',scope:copy(scope)});return sync(scope);}},
-    acceptsProjectPresentation,createProjectFollower:options=>{follower=options;return {changed(){}};},
+    acceptsProjectPresentation,createProjectFollower:options=>{follower=options;return {control:{enabled:followEnabled},changed(){}};},
   };
   vm.createContext(sandbox);
   vm.runInContext(section('let applyingContentTabs=0','\nfunction openFeatureTab')+'\n'+section('function scopeParent(scope){','\nfunction sharedBrowserDescriptor')+'\n'+section('let savedContentScopes=[];',"\nfor(const type of ['pointerdown','wheel','touchstart','keydown'])")+'\nglobalThis.fixture={saveWorkspace,visibleContentScopes,checkpointDepartedContentScopes};',sandbox);
@@ -64,11 +64,21 @@ test('closed or revoked scopes are not checkpointed as a new all-tabs-close oper
 });
 
 test('visible child synchronization stops before its parent when the user changes scope during the await',async()=>{
-  const entered=deferred(),finish=deferred();
-  const ui=appFixture({sync:async()=>{entered.resolve();await finish.promise;}});
-  const pending=ui.follower.sync({scope:'project',id:'a'});await entered.promise;
+  const finish=deferred();
+  const ui=appFixture({sync:()=>finish.promise});
+  const pending=ui.follower.sync({scope:'project',id:'a'});
+  assert.deepEqual(ui.calls,[{kind:'sync',scope:{scope:'chat',id:'chat'}}]);
   ui.state.tab=newProject.id;finish.resolve();await pending;
   assert.deepEqual(ui.calls,[{kind:'sync',scope:{scope:'chat',id:'chat'}}]);
+});
+
+test('independent desktop reading watches the shared toggle without hydrating a presentation',async()=>{
+  const ui=appFixture({followEnabled:false});
+  const scope=ui.follower.current();
+  assert.deepEqual(copy(scope),{scope:'project',id:'a'});
+  await ui.follower.sync(scope);
+  assert.deepEqual(ui.calls,[]);
+  assert.deepEqual(copy(ui.visibleContentScopes()),[{scope:'chat',id:'chat'},{scope:'project',id:'a'}]);
 });
 
 test('window saves await local checkpoint completion and surface storage failures without waiting for a host',async()=>{

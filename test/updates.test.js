@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import net from 'node:net';
 import {Engine} from '../src/engine.js';
 import {Updates} from '../src/services/updates/updates.js';
@@ -125,6 +125,39 @@ test('new input before handoff cancels the checkpoint; durable recovery input st
  const f=fixture(t);await handoff(f,await prepare(f));f.controller.newInput();assert.equal(f.controller.status().job.phase,'prepared');assert.equal(f.engine.updateBarrier,false);
  const job=f.controller.status().job;await handoff(f,job);await f.controller.advance();writeJob(f.controller.file,{phase:'verifying'});
  await f.engine.send(f.run.id,'User message arriving during verified restart','queue','synthetic-user');assert.equal(f.run.status,'queued');assert.equal(f.engine.running.size,0);assert.equal(f.run.events.at(-1).text,'User message arriving during verified restart');
+});
+test('owner keeps running when the armed helper stopped during preservation',async t=>{
+ const f=fixture(t);const quits=[];f.controller.quit=()=>quits.push('quit');
+ const dead=spawnSync(process.execPath,['-e','process.stdout.write(String(process.pid))'],{encoding:'utf8'});const deadPid=Number(dead.stdout);
+ f.controller.launchHelper=job=>{writeJob(job.file,{helperPid:deadPid});};
+ await handoff(f,await prepare(f));await f.controller.advance();
+ const job=readJob(f.controller.file);
+ assert.equal(job.phase,'prepared');assert.match(job.blocker,/helper stopped before shutdown/);
+ assert.deepEqual(quits,[]);assert.equal(f.engine.updateBarrier,false);
+});
+test('recovery history hashing yields to the event loop and matches the synchronous digest',async()=>{
+ const {hashEventsAsync}=await import('../src/services/updates/updates.js');
+ const events=Array.from({length:50},(_,index)=>({role:'assistant',text:'event '+index}));
+ let ticks=0;const timer=setInterval(()=>ticks++,0);
+ const sliced=await hashEventsAsync(events,events.length,0);clearInterval(timer);
+ assert.ok(ticks>0,'timers run between hashing slices');
+ assert.equal(sliced,await hashEventsAsync(events,events.length,1e9));
+ assert.notEqual(await hashEventsAsync(events,49,1e9),sliced);
+});
+test('recovery preservation check matches the sync check, shares concurrent requests and rehashes later requests',async t=>{
+ const f=fixture(t);
+ for(let index=0;index<400;index++)f.run.events.push({role:'assistant',text:'synthetic history '+index+' '+'x'.repeat(4000),at:new Date(0).toISOString()});
+ f.engine.persist(f.run);
+ await handoff(f,await prepare(f));await f.controller.advance();
+ const job=readJob(f.controller.file);assert.equal(job.phase,'stopping');
+ const expected=f.controller.verifyPreservation(job);
+ const [first,second]=await Promise.all([f.controller.verifyPreservationAsync(job),f.controller.verifyPreservationAsync(job)]);
+ assert.deepEqual(first,expected);assert.deepEqual(second,expected);
+ assert.equal(f.controller.preservedHistoryCheck,null,'completed checks are not reused');
+ // Every later request rehashes and rejects altered pre-restart history.
+ f.run.events[3]={...f.run.events[3],text:'altered'};
+ await assert.rejects(f.controller.verifyPreservationAsync(job),/event history or effective configuration changed/);
+ assert.equal(f.controller.preservedHistoryCheck,null,'a failed check is not reused by later retries');
 });
 test('preservation records the completed renderer checkpoint before helper handoff',async t=>{
  const f=fixture(t);let descriptor={id:'document:'+('d'.repeat(64)),type:'document',documentId:'d'.repeat(64),chatId:'chat-a'};

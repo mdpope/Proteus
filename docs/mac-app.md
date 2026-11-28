@@ -78,7 +78,7 @@ npm ci
 npm run package:mac
 ```
 
-This creates `dist/Proteus-darwin-<architecture>/Proteus.app`, with display/executable name Proteus
+The packager prints the output path for `Proteus-darwin-<architecture>/Proteus.app`, with display/executable name Proteus
 and bundle ID `org.proteusapp.proteus.desktop`. Copy it into `/Applications` (or `~/Applications` for a per-user installation) and open it normally.
 Quit the existing host before replacing/launching the bundle, and check for running or waiting
 chats first. A local package is a snapshot of the source: rebuild/reinstall after app updates.
@@ -109,6 +109,21 @@ The packager checks both Copilot vendor signatures before and after packaging, a
 binary changes. Do not re-sign these helpers: their designated requirements identify the caller
 to macOS Keychain. `test/packaged-mac.mjs` verifies the vendor requirements and byte-for-byte
 preservation in addition to the overall app signature.
+
+### Intel Mac package on Apple silicon
+
+Install Rosetta through Apple's installer and use a Node installation with an Intel slice. In
+a separate checkout of the exact release commit, install dependencies and run the Mac packager
+in an Intel shell. This selects the Intel Electron, Copilot runtime and PTY.
+
+```sh
+arch -x86_64 /bin/zsh -c 'test "$(node -p process.arch)" = x64 && npm ci && npm run package:mac'
+```
+
+Use the existing signing identity and an explicit `PROTEUS_PACKAGE_OUTPUT` for a release
+candidate. Verify the app and native modules as `x86_64`, then run `test/packaged-mac.mjs`
+with Intel Node against the emitted app path. Rosetta checks startup on the builder. Testing
+on Intel hardware and Apple's notarization and Gatekeeper checks are separate.
 
 
 The host completes provider/engine shutdown, ends event streams and closes remaining local HTTP

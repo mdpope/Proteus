@@ -3,10 +3,11 @@ import {scopedCommandTools} from './services/scheduling/scoped-command-tools.js'
 import {sourceRefreshEvent} from './services/scheduling/schedule-context.js';
 import {addScheduleAccess,scheduleAccessBinding,effectiveScheduleAccess,assertScheduleManagedAccess,revokeScheduleAccess} from './services/scheduling/access-overlay.js';
 import {attachmentPrompt,providerPrompt} from './services/chats/attachment-prompt.js';
+import {referencePrompt} from './services/chats/file-references.js';
 import { isActiveExecutionLimit } from './providers/execution-policy.js';
 import {taskFeedbackDelivery} from './services/chats/task-feedback-kind.js';
 import {updateCoordinatorPermission} from './services/updates/update-permissions.js';
-import {providerAttachmentInputs} from './services/chats/attachment-input.js';
+import {prepareProviderAttachmentInputs,readFolderContinuationAttachments} from './services/chats/attachment-input.js';
 import {DelegationService} from './services/chats/delegation.js';
 import {captureUserQuestions,answerUserQuestion,recoverUserQuestions,askBackgroundQuestion} from './services/chats/user-questions.js';
 import {AllowanceContinuation,allowanceFailure} from './services/chats/allowance-continuation.js';
@@ -14,6 +15,7 @@ import {settleFolderAccessContinuation} from './services/chats/folder-access.js'
 import {displayText} from './shared/tool-activity.js';
 import { RunHistoryCache } from './services/chats/run-history-cache.js';
 import { RunWriter } from './services/chats/run-writer.js';
+import { RunEventJournal } from './services/chats/run-event-journal.js';
 import {startTurn,pauseTurn,resumeTurn,finishTurn,interruptTiming} from './services/chats/run-timing.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,14 +50,14 @@ export const activityChange=Object.freeze({stream:true,activity:true});
 const deferredEvent=(run,role,data)=>role!=='user'&&run.status==='running'&&!(data&&(data.question||data.questionReply||data.delivery||data.attachments||data.permission?.decision||data.pending));
 export class Engine extends EventEmitter {
   constructor(home, providers = {}, clock = () => new Date(), { desktopPreview = false, permissionControls = desktopPreview, recoveryBarrier=false } = {}) {
-    super();this.updateBarrier=recoveryBarrier;this.historyCache=new RunHistoryCache(id=>path.join(home,'runs',id+'.json'),4,{isPinned:run=>this.runWriter?.pending(run.id)||this.running?.has(run.id)||[...(this.backgroundRuns?.values()||[])].some(slot=>slot.id===run.id)}); this.home = home; this.clock = clock;
+    super();this.updateBarrier=recoveryBarrier;this.runEventJournal=new RunEventJournal(path.join(home,'runs','.event-journal.sqlite'));this.historyCache=new RunHistoryCache(id=>path.join(home,'runs',id+'.json'),4,{read:file=>this.runEventJournal.load(file),size:(id,file)=>this.runEventJournal.size(id,file),isPinned:run=>this.runWriter?.pending(run.id)||this.running?.has(run.id)||[...(this.backgroundRuns?.values()||[])].some(slot=>slot.id===run.id)}); this.home = home; this.clock = clock;
     this.schedules = new ScheduleStore(path.join(home, 'schedules'));
     this.scheduleDeletionEpoch = 0;
     this.deletedScheduleEpochs = new Map();
     this.scheduleReviewCache = new Map();
     this.permissions = new PermissionStore(home, {preserveInheritedDefaults:permissionControls===true});
     this.runsDir = path.join(home, 'runs');
-    this.runWriter = new RunWriter({fileFor:id=>path.join(this.runsDir,`${id}.json`),canWrite:run=>!this.tombstones?.[run.id]&&this.runs.get(run.id)===run,onError:(error,run)=>{this.runWriter.failed.add(run.id);this.emit('scheduler-error',{at:this.now(),code:'RUN_PERSIST',message:'A chat record could not be saved in the background. The next save is written immediately.',runId:run.id,error:error?.code||'IO_ERROR'});}});
+    this.runWriter = new RunWriter({journal:this.runEventJournal,fileFor:id=>path.join(this.runsDir,`${id}.json`),canWrite:run=>!this.tombstones?.[run.id]&&this.runs.get(run.id)===run,onError:(error,run)=>{this.runWriter.failed.add(run.id);this.emit('scheduler-error',{at:this.now(),code:'RUN_PERSIST',message:'A chat record could not be saved in the background. The next save is written immediately.',runId:run.id,error:error?.code||'IO_ERROR'});}});
     this.tombstoneFile = path.join(home, 'chat-tombstones.json');
     this.tombstones = readJSON(this.tombstoneFile, {});
     this.providers = { rehearsal: new RehearsalProvider(), ...providers };
@@ -68,13 +70,17 @@ export class Engine extends EventEmitter {
     this.runs = new Map();this.recovery=new ChatRecovery(this);
     for (const file of jsonFiles(this.runsDir)) {
       try {
-        const run = readJSON(file);
+        const id=path.basename(file,'.json');
+        if(this.tombstones[id]){this.runEventJournal.discard(id);fs.rmSync(file,{force:true});continue;}
+        const run=this.runEventJournal.load(file);
+        if(run.id!==id)throw Error('The saved chat ID does not match its file. The record was retained.');
+        let recovered=false;
         recoverUserQuestions(run);
-        if(run.capacityRetry){delete run.capacityRetry;run.events.push({role:'system',text:'Automatic capacity retry stopped when Proteus closed. Continue this chat or enable retry again when ready.',at:clock().toISOString()});atomicJSON(file,run);}
-        if (this.tombstones[run.id]) { fs.rmSync(file, { force: true }); continue; }
+        if(run.capacityRetry){delete run.capacityRetry;run.events.push({role:'system',text:'Automatic capacity retry stopped when Proteus closed. Continue this chat or enable retry again when ready.',at:clock().toISOString()});recovered=true;}
+        if (this.tombstones[run.id]) { this.runEventJournal.discard(run.id);fs.rmSync(file, { force: true }); continue; }
         if (run.trigger === 'chat' && (!run.titleRevision || !run.titleKind)) {
           run.titleRevision ||= randomUUID(); run.titleKind ||= 'legacy';
-          atomicJSON(file, run);
+          recovered=true;
         }
         if (active.has(run.status)&&!(recoveryBarrier&&run.status==='queued')) {
           interruptTiming(run);
@@ -84,8 +90,9 @@ export class Engine extends EventEmitter {
           run.failureEventAt = clock().toISOString(); delete run.failureReviewedAt;
           for (const event of run.events) if (event.data?.delivery?.state === 'sending') Object.assign(event.data.delivery, {state:'failed',error:'The runner stopped before confirming delivery. Inspect the provider session before retrying.'});
           run.events.push({ role: 'system', text: 'The runner stopped. Continue this session to recover; no work was silently replayed.', at: clock().toISOString() });
-          atomicJSON(file, run);
+          recovered=true;
         }
+        if(recovered)this.runWriter.writeNow(run);
         this.runs.set(run.id, run);this.historyCache.attach(run);
       } catch (error) { this.recoveryErrors ??= []; this.recoveryErrors.push({ file, error: error.message }); }
     }
@@ -300,7 +307,7 @@ export class Engine extends EventEmitter {
     const deletedAt = this.now();
     this.tombstones[run.id] = deletedAt;
     atomicJSON(this.tombstoneFile, this.tombstones);
-    this.runWriter.cancel(run.id);fs.rmSync(path.join(this.runsDir, `${run.id}.json`), { force: true });
+    this.runWriter.cancel(run.id);this.runEventJournal.discard(run.id);fs.rmSync(path.join(this.runsDir, `${run.id}.json`), { force: true });
     this.runs.delete(run.id);this.historyCache.forget(run.id);
     this.emit('change', { id: run.id, deleted: true, deletedAt });
     const result = { id: run.id, deleted: true, deletedAt };
@@ -339,7 +346,7 @@ export class Engine extends EventEmitter {
     if (revision(schedule) !== expectedRevision) throw new Error('Schedule changed. Review the current revision before running.');
     return this.createRun(schedule,'manual',null,{runId:operationId,manualScheduleRevision:expectedRevision});
   }
-  createRun(schedule, trigger = 'manual', slot = null, {deferStart=false,attachmentOnly=false,inputOrigin=null,setupId=null,prepared=false,scheduleTest=null,runId=null,manualScheduleRevision=null} = {}) {
+  createRun(schedule, trigger = 'manual', slot = null, {deferStart=false,attachmentOnly=false,inputOrigin=null,setupId=null,prepared=false,scheduleTest=null,runId=null,manualScheduleRevision=null,fileReferences=[]} = {}) {
     if(trigger!=='scheduled')this.updateGuard?.();
     const submittedPrompt=schedule.prompt;
     if(attachmentOnly&&deferStart)schedule={...schedule,prompt:attachmentPrompt};
@@ -356,9 +363,9 @@ export class Engine extends EventEmitter {
       ...(trigger === 'chat' ? { titleKind: schedule.chatTitleManual ? 'manual' : 'generated', titleRevision: randomUUID() } : {}),
       chatType:trigger==='chat'&&['internet','life-ask'].includes(schedule.chatType)?schedule.chatType:trigger==='chat'?'user':'scheduled',
       trigger, slot, status: 'queued', createdAt: this.now(), updatedAt: this.now(),
-      events: [{ role: 'user', text: attachmentOnly&&deferStart?submittedPrompt:schedule.prompt, at: this.now(),...(inputOrigin?{data:{inputOrigin}}:{}) }, ...(schedule.context?.warnings || []).map(warning => ({ role: 'system', text: warning.message, at: this.now(), data: { contextWarning: warning } }))], pending: null,
+      events: [{ role: 'user', text: attachmentOnly&&deferStart?submittedPrompt:schedule.prompt, at: this.now(),...(inputOrigin||fileReferences.length?{data:{...(inputOrigin?{inputOrigin}:{}),...(fileReferences.length?{fileReferences}:{})}}:{}) }, ...(schedule.context?.warnings || []).map(warning => ({ role: 'system', text: warning.message, at: this.now(), data: { contextWarning: warning } }))], pending: null,
       ...(inputOrigin?{turnOrigin:inputOrigin}:{}),providerSessionId: null, usage: { inputTokens: 0, outputTokens: 0, observed: false },
-      nextPrompt: attachmentOnly&&deferStart?submittedPrompt:schedule.prompt,...(deferStart?{deferredStart:true,...(attachmentOnly?{requiresAttachmentDispatch:true}:{})}:{})
+      nextPrompt: referencePrompt(attachmentOnly&&deferStart?submittedPrompt:schedule.prompt,fileReferences),...(deferStart?{deferredStart:true,...(attachmentOnly?{requiresAttachmentDispatch:true}:{})}:{})
     };
     const refresh=sourceRefreshEvent(schedule.context,run.createdAt);
     if(refresh)run.events.push(refresh);
@@ -385,7 +392,7 @@ export class Engine extends EventEmitter {
     run.status = 'queued'; run.pending = null; run.nextPrompt = prompt;if(inputOrigin)run.turnOrigin=inputOrigin;
     this.event(run, 'user', prompt);if(wasArchived)this.emit('lifecycle',{id:run.id,archivedAt:null,archived:false,updatedAt:run.updatedAt}); queueMicrotask(() => this.drain()); return run;
   }
-  async send(id, prompt, mode = 'queue', messageId = randomUUID(), modelOptions, dispatch, source, inputOrigin=null) {
+  async send(id, prompt, mode = 'queue', messageId = randomUUID(), modelOptions, dispatch, source, inputOrigin=null, fileReferences=[]) {
     const run = this.getRun(id);
     if (typeof prompt !== 'string') throw new Error('Write a message first.');
     if (!['queue','steer'].includes(mode)) throw new Error('Choose Queue next or Steer now.');
@@ -395,7 +402,9 @@ export class Engine extends EventEmitter {
     this.updateGuard?.({runId:id,source:source===taskFeedbackDelivery?taskFeedbackDelivery:undefined});
     if (mode === 'steer' && modelOptions) throw new Error('Steering keeps the current turn’s model. Queue a message to change model settings.');
     const attached=dispatch?this.verifyAttachmentDispatch(run,dispatch):[];
-    if(!prompt.trim()&&!attached.length)throw new Error('Write a message first.');
+    if(!prompt.trim()&&!attached.length&&!fileReferences.length)throw new Error('Write a message first.');
+    if(fileReferences.length&&mode==='steer')throw Error('Queue this message to share workspace file references with the next turn.');
+    const referenceData=fileReferences.length?{fileReferences}:{};
     const provider=this.providers[run.schedule.provider];
     if(mode==='steer'){
       if(run.status!=='running'||!this.running.has(id))throw Error('Steering is available during a running turn. Queue this message, or answer the pending request first.');
@@ -408,13 +417,13 @@ export class Engine extends EventEmitter {
     if (!active.has(run.status)) {
       const wasArchived=!!run.archivedAt;run.archivedAt=null;
       if (options) this.applyModelOptions(run, options);
-      run.status = 'queued'; run.pending = null; run.nextPrompt = prompt;if(inputOrigin)run.turnOrigin=inputOrigin;if(dispatch)run.nextAttachmentDispatch=dispatch;
-      this.event(run, 'user', prompt, { ...(inputOrigin?{inputOrigin}:{}),delivery: { id: messageId, state: 'delivered' },...(attached.length?{attachments:attached}:{}) });
+      run.status = 'queued'; run.pending = null; run.nextPrompt = referencePrompt(prompt,fileReferences);if(inputOrigin)run.turnOrigin=inputOrigin;if(dispatch)run.nextAttachmentDispatch=dispatch;
+      this.event(run, 'user', prompt, { ...(inputOrigin?{inputOrigin}:{}),delivery: { id: messageId, state: 'delivered' },...(attached.length?{attachments:attached}:{}),...referenceData });
       if(wasArchived)this.emit('lifecycle',{id:run.id,archivedAt:null,archived:false,updatedAt:run.updatedAt});queueMicrotask(() => this.drain()); return run;
     }
     if (mode === 'queue') {
       run.queuedMessages ??= []; run.queuedMessages.push({ id: messageId, prompt, at: this.now(), modelOptions: options,attachmentDispatch:dispatch,inputOrigin });
-      this.event(run, 'user', prompt, { ...(inputOrigin?{inputOrigin}:{}),delivery: { id: messageId, state: 'queued' },...(attached.length?{attachments:attached}:{}) });
+      this.event(run, 'user', prompt, { ...(inputOrigin?{inputOrigin}:{}),delivery: { id: messageId, state: 'queued' },...(attached.length?{attachments:attached}:{}),...referenceData });
       return run;
     }
     if (run.status !== 'running' || !this.running.has(id)) throw new Error('Steering is available during a running turn. Queue this message, or answer the pending request first.');
@@ -426,7 +435,9 @@ export class Engine extends EventEmitter {
       const files=dispatch?await this.attachmentConsents.readForProvider({...dispatch,chatId:run.id,providerId:run.schedule.provider}):[];
       if(this.stopping||run.status!=='running'||this.running.get(id)!==slot||slot.controller.signal.aborted)throw Error('This turn ended before steering delivery. Inspect the chat before sending again.');
       const originals=this.turnAttachments.get(id),offset=originals?.length||0;if(originals)originals.push(...files);
-      await provider.steer(run,providerPrompt(prompt,files),providerAttachmentInputs(files,provider.inlineSteeringMediaTypes??provider.acceptedSteeringMediaTypes,offset)); delivery.state = 'steered';
+      const inputs=await prepareProviderAttachmentInputs(files,provider.inlineSteeringMediaTypes??provider.acceptedSteeringMediaTypes,offset,this.attachmentPreview);
+      if(this.stopping||run.status!=='running'||this.running.get(id)!==slot||slot.controller.signal.aborted)throw Error('This turn ended before steering delivery. Inspect the chat before sending again.');
+      await provider.steer(run,providerPrompt(prompt,files),inputs); delivery.state = 'steered';
     }
     catch (error) { delivery.state = 'failed'; delivery.error = error.message; throw error; }
     finally { if(dispatch)await this.attachmentConsents.releaseProof(dispatch.proofId).catch(()=>{});this.persist(run); }
@@ -449,13 +460,17 @@ export class Engine extends EventEmitter {
     const dispatch=message.attachmentDispatch,attached=dispatch?this.verifyAttachmentDispatch(run,dispatch):[];
     if(attached.some(item=>!provider.acceptedSteeringMediaTypes?.includes(item.mediaType)))throw Error('This provider cannot steer with these attachment types. The message remains queued.');
     if(this.queuedSteers.has(id))throw new Error('Wait for the current steering request.');
-    const delivery=run.events.find(e=>e.data?.delivery?.id===messageId)?.data.delivery;
+    const queuedEvent=run.events.find(e=>e.data?.delivery?.id===messageId);
+    if(queuedEvent?.data.fileReferences?.length)throw Error('Workspace references are available on the next queued turn.');
+    const delivery=queuedEvent?.data.delivery;
     const slot=this.running.get(id);
     const operation=(async()=>{let attempted=false;try{
       const files=dispatch?await this.attachmentConsents.readForProvider({...dispatch,chatId:id,providerId:run.schedule.provider}):[];
       if(this.stopping||run.status!=='running'||this.running.get(id)!==slot||slot.controller.signal.aborted)throw Error('This turn ended before steering delivery. Inspect the chat before sending again.');
       const originals=this.turnAttachments.get(id),offset=originals?.length||0;if(originals)originals.push(...files);
-      attempted=true;if(message.inputOrigin)run.turnOrigin=message.inputOrigin;await provider.steer(run,providerPrompt(message.prompt,files),providerAttachmentInputs(files,provider.inlineSteeringMediaTypes??provider.acceptedSteeringMediaTypes,offset));run.queuedMessages=run.queuedMessages.filter(item=>item.id!==messageId);if(delivery){delivery.state='steered';delete delivery.error;}
+      const inputs=await prepareProviderAttachmentInputs(files,provider.inlineSteeringMediaTypes??provider.acceptedSteeringMediaTypes,offset,this.attachmentPreview);
+      if(this.stopping||run.status!=='running'||this.running.get(id)!==slot||slot.controller.signal.aborted)throw Error('This turn ended before steering delivery. Inspect the chat before sending again.');
+      attempted=true;if(message.inputOrigin)run.turnOrigin=message.inputOrigin;await provider.steer(run,providerPrompt(message.prompt,files),inputs);run.queuedMessages=run.queuedMessages.filter(item=>item.id!==messageId);if(delivery){delivery.state='steered';delete delivery.error;}
     }catch(error){if(delivery)delivery.error=error.message;if(dispatch){
       // A consumed proof cannot be queued or replayed after ambiguous provider
       // transport. Preserve the event/receipt, rather than silently sending twice.
@@ -468,9 +483,9 @@ export class Engine extends EventEmitter {
     const run = this.getRun(id), message = run.queuedMessages?.find(item => item.id === messageId);
     if (!message) throw new Error('This message has already been delivered or removed.');
     if (typeof expectedPrompt !== 'string' || message.prompt !== expectedPrompt) throw new Error('This queued message changed. Reopen it before editing.');
-    if (typeof prompt !== 'string' || !prompt.trim()&&!message.attachmentDispatch || prompt.length > 1_000_000) throw new Error('Write a message of at most 1,000,000 characters.');
     const event = run.events.find(item => item.data?.delivery?.id === messageId);
     if (!event || event.data.delivery.state !== 'queued') throw new Error('This message is no longer queued.');
+    if (typeof prompt !== 'string' || !prompt.trim()&&!message.attachmentDispatch&&!event.data.fileReferences?.length || prompt.length > 1_000_000) throw new Error('Write a message of at most 1,000,000 characters.');
     message.prompt = prompt; message.editedAt = this.now();
     event.text = prompt; event.data.delivery.editedAt = message.editedAt;
     delete event.data.delivery.error;
@@ -555,7 +570,7 @@ export class Engine extends EventEmitter {
     if (signal.aborted) return Promise.reject(new Error('Cancelled'));
     if (request.type === 'permission') {
       const details=request.details||{},questionDispatch=run.questionAttachmentReplies?.[details.args?.requestId];
-      if(!details.managedApprovalRequired&&!details.requestSandboxBypass&&['proteus_attachments','mcp__proteus_app__proteus_attachments','proteus_agents','mcp__proteus_app__proteus_agents'].includes(details.toolName))return Promise.resolve('approve-auto');
+      if(!details.managedApprovalRequired&&!details.requestSandboxBypass&&['proteus_attachments','mcp__proteus_app__proteus_attachments','proteus_agents','mcp__proteus_app__proteus_agents','proteus_file_references','mcp__proteus_app__proteus_file_references'].includes(details.toolName))return Promise.resolve('approve-auto');
       if(!details.managedApprovalRequired&&!details.requestSandboxBypass&&['proteus_question_attachments','mcp__proteus_app__proteus_question_attachments'].includes(details.toolName)&&questionDispatch?.providerId===run.schedule.provider)return Promise.resolve('approve-auto');
       const decision = this.decidePermission(run, details);
       if (decision.allowed) { this.recordAutomaticPermission(run, request.details, decision); return Promise.resolve('approve-auto'); }
@@ -616,7 +631,7 @@ export class Engine extends EventEmitter {
     }
   }
   async execute(run, controller, lane) {
-    run.status = 'running';startTurn(run,this.now());startProgress(run,this.now()); const prompt = run.nextPrompt,dispatch=run.nextAttachmentDispatch; delete run.nextPrompt; this.persist(run);
+    run.status = 'running';startTurn(run,this.now());startProgress(run,this.now()); const prompt = run.nextPrompt,dispatch=run.nextAttachmentDispatch,folderAttachmentContext=run.nextFolderAttachmentContext; delete run.nextPrompt;delete run.nextFolderAttachmentContext; this.persist(run);
     try {
       await this.beforeTurn?.(run);
       await this.beforeRun?.(run.schedule);
@@ -624,10 +639,15 @@ export class Engine extends EventEmitter {
       const provider = this.providers[run.schedule.provider]; if (!provider) throw new Error('Provider is not installed.');
       // Explicit sender consent is rechecked against the actual run/provider and
       // immutable accepted bytes immediately before the provider receives them.
-      const attachments=dispatch?await this.attachmentConsents.readForProvider({...dispatch,chatId:run.id,providerId:run.schedule.provider}):[];
+      const carried=dispatch?{files:[],unavailable:0}:readFolderContinuationAttachments(this.attachmentConsents?.store,run,folderAttachmentContext);
+      const attachments=dispatch?await this.attachmentConsents.readForProvider({...dispatch,chatId:run.id,providerId:run.schedule.provider}):carried.files;
+      if(carried.unavailable)this.event(run,'system',`Folder access continued this chat. ${carried.unavailable} previously attached file(s) could not be reused.`);
+      const continuedPrompt=carried.files.length?prompt+'\nProteus included the verified attachments from before the folder approval. Use the attachment files supplied with this turn.':prompt;
       this.turnAttachments.set(run.id,attachments);
+      const inputs=await prepareProviderAttachmentInputs(attachments,provider.acceptedMediaTypes,0,this.attachmentPreview);
+      if(controller.signal.aborted)throw Error('Cancelled');
       await provider.run({
-        run, prompt:providerPrompt(prompt,attachments), attachments:providerAttachmentInputs(attachments,provider.acceptedMediaTypes), signal: controller.signal,
+        run, prompt:providerPrompt(continuedPrompt,attachments), attachments:inputs, signal: controller.signal,
         scopedTools:scopedCommandTools(this,run,controller.signal),
         permissionProfile: () => this.describePermissions(run),
         emit: (role, text, data) => this.event(run, role, text, data),
@@ -650,6 +670,7 @@ export class Engine extends EventEmitter {
       // Provider errors/timeouts can leave permission promises pending. Settle them
       // before another turn reuses this run's serialized question queue.
       finishTurn(run,this.now(),run.status);
+      const completedAttachments=this.turnAttachments.get(run.id);
       this.turnAttachments.delete(run.id);this.delegation.stopChildren(run.id);controller.abort();
       await this.releaseBrowser?.(run.id);
       if(['failed','interrupted'].includes(run.status)){run.failureEventAt=this.now();delete run.failureReviewedAt;}
@@ -661,10 +682,11 @@ export class Engine extends EventEmitter {
       }
       delete run.questionAttachmentReplies;
       await this.queuedSteers.get(run.id)?.catch(()=>{});
-      settleFolderAccessContinuation(this,run);
+      settleFolderAccessContinuation(this,run,completedAttachments);
       if (run.status === 'completed' && run.queuedMessages?.length && !this.stopping) {
-        const next = run.queuedMessages.shift(); if (next.modelOptions) this.applyModelOptions(run, next.modelOptions); run.nextPrompt = next.prompt;run.nextAttachmentDispatch=next.attachmentDispatch;if(next.inputOrigin)run.turnOrigin=next.inputOrigin; run.status = 'queued';
+        const next = run.queuedMessages.shift(); if (next.modelOptions) this.applyModelOptions(run, next.modelOptions); run.nextAttachmentDispatch=next.attachmentDispatch;run.nextFolderAttachmentContext=next.folderAttachmentContext;if(next.inputOrigin)run.turnOrigin=next.inputOrigin; run.status = 'queued';
         const event=run.events.find(e=>e.data?.delivery?.id===next.id);if(event)event.data.delivery.state='delivered';
+        run.nextPrompt=referencePrompt(next.prompt,event?.data?.fileReferences);
       }
       this.persist(run); if (lane) this.backgroundRuns.delete(lane); else this.running.delete(run.id);this.historyCache.trim();
       this.recovery.settled(run);this.allowance?.settled(run);queueMicrotask(() => this.drain());
@@ -676,7 +698,7 @@ export class Engine extends EventEmitter {
     this.delegation.stopChildren(id);this.recovery.stop(id,false);
     const running = this.running.get(id) || [...this.backgroundRuns.values()].find(slot => slot.id === id);
     if (running) running.controller.abort();
-    else { run.status = 'cancelled'; delete run.nextPrompt;if(run.nextAttachmentDispatch)void this.attachmentConsents?.releaseProof(run.nextAttachmentDispatch.proofId).catch(()=>{});delete run.nextAttachmentDispatch;this.persist(run); }
+    else { run.status = 'cancelled'; delete run.nextPrompt;delete run.nextFolderAttachmentContext;if(run.nextAttachmentDispatch)void this.attachmentConsents?.releaseProof(run.nextAttachmentDispatch.proofId).catch(()=>{});delete run.nextAttachmentDispatch;this.persist(run); }
   }
   tick() {
     for(const slot of [...this.running.values(),...this.backgroundRuns.values()]){

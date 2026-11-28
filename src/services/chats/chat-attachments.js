@@ -35,6 +35,7 @@ function fileType(bytes, mediaType, { size = bytes.length, head = bytes, tail = 
   if (mediaType === 'image/jpeg') return size >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
   if (mediaType === 'image/gif') return starts('GIF87a') || starts('GIF89a');
   if (mediaType === 'image/webp') return size >= 12 && starts('RIFF') && head.subarray(8, 12).equals(Buffer.from('WEBP'));
+  if (mediaType === 'image/heic' || mediaType === 'image/heif') return size >= 16 && head.toString('ascii',4,8)==='ftyp' && /^(?:heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1)$/.test(head.toString('ascii',8,12));
   if (mediaType === 'application/pdf') return starts('%PDF-');
   if (mediaType === 'text/plain') {
     if (bytes.includes(0)) return false;

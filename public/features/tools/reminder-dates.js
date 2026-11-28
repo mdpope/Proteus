@@ -24,3 +24,15 @@ export function reminderWallTime(instant,timeZone){
  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(instant)).map(x=>[x.type,x.value]));
  return parts.year+'-'+parts.month+'-'+parts.day+'T'+parts.hour+':'+parts.minute;
 }
+
+export function formatReminderDue(reminder,timeZone){
+ if(reminder.dueKind==='date'){
+  const date=new Date(reminder.dueDate+'T00:00:00Z');
+  return Number.isNaN(date.valueOf())?'Due date unavailable':new Intl.DateTimeFormat(undefined,{timeZone:'UTC',dateStyle:'medium'}).format(date);
+ }
+ if(reminder.dueKind==='datetime'){
+  const date=new Date(reminder.dueAt);
+  return !reminder.dueAt||Number.isNaN(date.valueOf())?'Due time unavailable':new Intl.DateTimeFormat(undefined,{timeZone,dateStyle:'medium',timeStyle:'short',hour12:true}).format(date);
+ }
+ return 'No due date';
+}

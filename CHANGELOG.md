@@ -1,3 +1,111 @@
+## Nov 22
+
+- Start shared project or workspace Follow from either paired desktop. The window that turns it on leads, and either computer can turn it off.
+
+- Attach screenshots and files to a new chat before choosing its provider.
+- Refresh full app state only in the focused desktop window; background windows catch up when focused.
+
+- Batch full app-state refreshes during busy agent work so desktop scrolling drops fewer frames.
+
+- Stop retrying task feedback that cannot be delivered. Proteus posts one message in the originating chat with **Retry** and **Abandon** instead of polling in the background.
+
+- Stop rechecking undeliverable agent task feedback every 1.5 seconds, which reloaded large chat histories and made desktop scrolling choppy. Record owner stall profiles and garbage-collection pauses for diagnosis.
+
+- Build and verify update preservation receipts one chat at a time so large chat histories no longer freeze Proteus before or after an update.
+
+- Keep Proteus responsive while an update verifies preserved chats, and fail fast on a navigation mismatch instead of freezing for each retry. Pace live refreshes of a visible running chat by their cost.
+
+- Keep Proteus open when an update helper stops before shutdown, and give the helper time for large preservation inventories instead of closing the app with the installation unchanged.
+
+- Unlock an open new chat when its provider becomes available after a sign-in elsewhere, such as the Engine Room. Replace the "select the provider again" note with a **Retry** button.
+
+- Keep desktop browsing smooth while paired devices watch a running chat. Stream updates send only that chat instead of rebuilding the full owner state, adapt their cadence to the chat's size, and desktop windows share recent state snapshots.
+
+- Share browser tab actions across iPhone and iPad menus. Add left-side insertion, rename, and move or copy options where the tab can be transferred.
+
+- Keep iPad tab strips still on direct selection. Reveal tabs opened from elsewhere at the nearest edge, and offer **New tab to right** in browser tab menus.
+
+- Keep desktop reading position and selection local by default. Make cross-computer follow opt-in, and keep a paired workspace's tab arrangement in the viewing window.
+
+- Open a coalesced website alert in the most recently used tab that received it on the sending computer.
+
+- Keep desktop Back and Forward history menus usable through same-tab redraws and explain when the selected page redirects to sign-in.
+- Fit large chat image previews within 80% of the window while keeping zoom and outside-click dismissal.
+- Route Workspace Files requests from paired desktops through the owner's workspace permissions and align the Files tab icon.
+
+- Browse older terminal output one disk-backed page at a time. Long-running shared shells keep accepting input with durable receipts and incremental snapshots, including after sharing is toggled.
+- Save new activity in large chats incrementally, page shared chat history by size, and record owner memory around long stalls and renderer failures.
+
+- Show an inline preview of large or HEIC photos on capable desktop owners while retaining the original attachment. Keep Codex folder reviews open longer and make pending folder requests easier to find on iPhone.
+- Restore the chat's verified attachments for the next turn after folder approval.
+
+- Keep desktop tab tooltips above embedded browser pages while the page stays visible.
+
+- Let agents request approval to read a saved terminal transcript, start a shell, or control an existing terminal for the current chat turn.
+
+- Save continuous terminal output as a read-only transcript in a project.
+- Show scoped command approval choices on desktop and support separate exact approval
+  for commands with changing JSON input.
+
+- Keep focus in the source project when moving a chat tab. Restore the draft when the
+  same chat opens in another window.
+- Clear the submitted desktop chat draft even if its final keystrokes had yet to sync.
+  Preserve newer draft edits.
+- Standardize file and chat headers. Browse or copy a file's path and keep document and
+  chat controls in the header. Keep chat actions and size controls right-aligned as
+  draft sync status changes.
+- Align reminder tabs and local date displays across clients. Fix timed edits on iOS,
+  and expand reminder import, list merging, and bulk updates.
+- Add saved schedule access review, reset, and tool diagnostics. Report the failed
+  preflight check to the caller so rejected schedule previews can be diagnosed. Keep verified Windows
+  updates usable while an older backup awaits cleanup.
+- Let an owner chat request a reviewed reset of one schedule’s saved approvals through
+  the schedule tool, with a separate human decision.
+- Improve iPhone and iPad navigation, Workspace Files, Markdown editing, and previews.
+  Follow agent Playwright activity from the active iOS chat.
+- Start the iOS tab overview zoom at the visible page bounds and cover the live page with
+  the app background as its image shrinks. Keep page thumbnails available after switching tabs.
+- Keep the iPad app at full height with the floating keyboard. Add borders and status icons to
+  native chat cards, and prioritize computer names in compact sidebar recents.
+- Pinch or double-tap to zoom chat images and pan while zoomed. On iPad, the preview is centered
+  at 80% of the window’s width and height. Tap outside it to close.
+- Open Obsidian note links in Obsidian and Screenshots tray images in the shared viewer.
+- Render Obsidian Bases tables from authorized workspace notes, including inline blocks,
+  standalone `.base` files, and named embeds. Keep the original note syntax for editing.
+- On macOS, use a separate Claude setup token from Keychain for Proteus chats and schedules.
+  Claude Code in Terminal can continue using its existing login.
+- Identify unavailable chat attachments by filename before upload. Remove the affected item
+  from the draft to send the remaining files.
+- Use the left and right arrow keys to choose Cancel or Confirm Send in the
+  attachment confirmation dialog.
+- On iOS, reconcile draft attachments against the owner's accepted message ID after reconnecting.
+  Distinguish missing draft files from a sent attachment preview that could not open.
+- Close Files menus by clicking outside them, space out the Move dialog, and show the active
+  folder in the tab. Copy, cut, paste, or drag files between Files windows on the same owner.
+- Paste a copied Workspace Files item into a chat as a read-only reference. Preview the
+  referenced file or open its folder directly from the message.
+- Let the owner approve an exact folder request for the captured workspace as well as for
+  an individual chat. Workspace grants appear under Working folders.
+- Show the owner's schedule-specific approval choices on desktop and iOS. Honor a saved
+  write upgrade for the same folder while preserving narrower read-only restrictions.
+- Make Chat Details easier to scan with a compact usage summary and expandable permissions,
+  sources, files, model, and diagnostics. Explain earlier tool failures when the tool is
+  missing from the current selection. Keep expanded sections open while the web chat refreshes.
+- Render website status messages in the app layout and keep the chat tab bars aligned.
+- Open projects from Search Proteus and fall back to PNG when copying a screenshot on macOS.
+- Find running desktop terminals by name or starting folder in Search Proteus, across windows.
+- Use live shells and launch configured profiles on a paired desktop with its explicit terminal
+  grant. Give terminal tabs a compact header, inline naming, and keyboard-friendly rename dialogs.
+- Show newly paired devices in Connections while the page is open.
+- Apply the browser profile chosen on a desktop New Tab page before opening the first address,
+  including when the adjacent blank tab initially inherited a different profile.
+- Restore stacked usage and visible permissions in Run details. Group tools and show context
+  window usage when the provider reports it.
+- Attach a Screenshots tray item to the visible chat's draft and remove it from the tray.
+- Combine identical website alerts from the same browser profile during short bursts.
+- Restore readable iOS sidebar recents for chats, schedule runs, searches, scratches, and reminders.
+- Show the Notifications tab, Browser filter, and search term when history review blocks an update.
+
 ## Nov 17
 
 - Pin desktop builds to Electron 44.11.5 while Electron investigates a native crash in its

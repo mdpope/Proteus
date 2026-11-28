@@ -98,8 +98,14 @@
 .reminder-import {
   width: min(42rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2rem);
-  overflow: auto;
+  overflow: hidden;
 }
+.reminder-import[open] { display: flex; flex-direction: column; }
+.reminder-import-body { min-height: 0; overflow: auto; }
+.reminder-import-footer { flex: none; border-top: 1px solid var(--proteus-line); }
+.reminder-import-footer .actions { flex-wrap: wrap; }
+.reminder-import-list { display: grid; grid-template-columns: minmax(0,1fr) minmax(8rem,40%); gap: 8px; align-items: center; }
+.reminder-import-list select { min-width: 0; }
 .reminder-import label, .reminder-import fieldset { margin-block: .75rem; }
 .reminder-import [hidden] { display: none; }
 .reminder-import pre { overflow: auto; max-width: 100%; }

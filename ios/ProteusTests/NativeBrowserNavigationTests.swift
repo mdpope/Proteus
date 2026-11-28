@@ -111,7 +111,7 @@ final class NativeBrowserNavigationTests: XCTestCase {
         shared.completeBrowserNavigation(url, title: "PRIVATE TITLE", in: first)
         XCTAssertTrue(shared.localContentTabs(scope).isEmpty)
         XCTAssertTrue(shared.historyOutbox.isEmpty); XCTAssertTrue(shared.contentPending[scope]?.isEmpty != false)
-        XCTAssertNil(shared.browserPreview(first)); XCTAssertNil(shared.adjacentPageImage(first, back: true))
+        XCTAssertNil(shared.browserPreviewKey(first)); XCTAssertNil(shared.adjacentPageImage(first, back: true))
         shared.applyContentTabs(.object(["revision": .number(1), "tabs": .array([])]), scope: scope)
         XCTAssertEqual(shared.browserTabs.map(\.id), [first, second])
         shared.persistBrowser(first, enabled: true)

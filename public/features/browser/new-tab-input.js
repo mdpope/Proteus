@@ -1,6 +1,32 @@
 // Keep native text editing available while the owner creates a requested tab.
 // This is window-local, temporary UI state, never a keyboard log or saved draft.
 let pending;
+const changingProfile=new WeakSet();
+
+export function newTabBrowserProfile(actionId) {
+  if(actionId==='browser')return 'default';
+  return actionId.startsWith('profile:')?actionId.slice(8):null;
+}
+
+export function newTabProfileChanging(tab) {return changingProfile.has(tab);}
+
+// An adjacent blank may already have the source profile's native session.
+// Replace it through ordinary creation before replaying any early address input.
+export async function chooseNewTabProfile(tab,{profileId,currentProfileId,placement,address,guard,replace}) {
+  guard();
+  if(profileId===currentProfileId){address?.focus();return;}
+  changingProfile.add(tab);
+  try{
+    await withNewTabInput(async capture=>{
+      capture.input.value=address?.value||'';
+      const info=await window.desktop.browser({action:'create',...placement,profileId});
+      try{guard();}catch(error){await window.desktop.browser({action:'close',id:info.id});throw error;}
+      capture.bind(info.id);
+      await replace(info);
+    });
+  }finally{changingProfile.delete(tab);}
+}
+
 export function beginNewTabInput({replace=false}={}) {
   if(pending&&!replace)return pending;
   if(pending)pending.cancel();

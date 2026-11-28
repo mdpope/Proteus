@@ -11,6 +11,8 @@
 .attachment-chip span,.message-attachment span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
 .attachment-chip small,.message-attachment small{display:block;color:var(--soft);font-size:10px}
 .attachment-chip>button:last-child{padding:3px 6px;background:transparent;border:0;color:var(--soft)}
+.attachment-chip[data-unavailable]{border-color:var(--danger,#c65b50)}
+.attachment-chip[data-unavailable] small{color:var(--danger,#c65b50)}
 .attachment-confirm,.attachment-image-preview{max-width:min(560px,94vw);max-height:90vh;padding:22px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink)}
 .attachment-confirm::backdrop,.attachment-image-preview::backdrop{background:#000a}
 .attachment-confirm ul{max-height:35vh;overflow:auto;padding-left:22px;word-break:break-word}
@@ -18,5 +20,24 @@
 .attachment-image-preview{width:min(860px,94vw);max-width:none}
 .attachment-image-preview img{display:block;max-width:100%;max-height:75vh;margin:auto;object-fit:contain}
 .attachment-image-preview .heading{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.attachment-photo-preview[open]{
+  --attachment-padding:min(22px,3vw);
+  display:flex;flex-direction:column;box-sizing:border-box;padding:var(--attachment-padding);
+  width:min(80vw,max(360px,calc(var(--attachment-image-width,0px) + 2 * var(--attachment-padding) + 2px)));
+  max-height:80dvh;
+}
+.attachment-photo-preview .heading{flex:none}
+.attachment-photo-preview .heading strong{min-width:0;overflow-wrap:anywhere}
+.attachment-photo-preview [data-file-content],.attachment-photo-frame{display:flex;flex-direction:column;min-height:0}
+.attachment-photo-frame>.document-size-control{flex:none;align-self:flex-end;margin-bottom:6px}
+.attachment-photo-frame>.image-zoom-viewport{min-height:0;max-height:var(--attachment-image-height,0px)}
 .chat-attachment-picker .attachment-add{width:32px;height:32px;min-height:32px;padding:0;font-size:20px;line-height:1;color:var(--soft)}
 .chat-attachment-picker .attachment-add:hover{color:var(--ink)}
+.workspace-reference-draft,.workspace-reference-chips{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center}
+.workspace-reference-draft:empty{display:none}
+.workspace-reference-chips{margin-top:.45rem}
+.workspace-reference-chip{display:inline-flex;align-items:center;gap:.4rem;max-width:100%;padding:.24rem .48rem;border:1px solid var(--line,var(--proteus-line));border-radius:.4rem;overflow-wrap:anywhere}
+.workspace-reference-chip svg,.remote-attachment-confirm li svg{flex:none;width:1.05em;height:1.05em;vertical-align:middle;margin-inline-end:.2rem}
+.workspace-reference-preview{width:min(92vw,68rem);height:min(85dvh,55rem);max-height:85dvh}
+.workspace-reference-preview button:first-child{margin-bottom:.35rem}
+.workspace-reference-document{height:calc(100% - 2.8rem);min-height:0;overflow:auto}

@@ -1,7 +1,7 @@
 // Host-owned projects and source registrations. Execution/authorization stays in context and runs.
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { atomicJSON, readJSON } from '../../shared/files.js';
 import { revision } from '../scheduling/schedules.js';
 import { SettingsStore } from '../settings/settings.js';
@@ -63,6 +63,23 @@ export class WorkspaceProjects {
     for(const source of value.sourceLibrary)if(!source||typeof source.id!=='string'||!source.id||!path.isAbsolute(source.path||'')||!Array.isArray(source.entryIds))throw new Error('Invalid source registration.');
   }
   write(value){const clean=structuredClone(value);delete clean.revision;this.validate(clean);atomicJSON(this.file,clean);return this.read();}
+  agentCreate(value,actor,{preview=false}={}) {
+    const {workspaceId,expectedProjectRevision,operationId}=value, name=validName(value.name);
+    if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(operationId||''))throw Error('Use a stable UUID operationId.');
+    const key=createHash('sha256').update(JSON.stringify([actor,operationId.toLowerCase()])).digest('hex');
+    const signature=revision({workspaceId,name,expectedProjectRevision}),available=this.read(),prior=available.projectCreations?.[key];
+    if(prior){if(prior.signature!==signature)throw Error('This operation ID belongs to a different project request.');return {...prior.result,replayed:true};}
+    const workspace=this.context.scope(workspaceId);
+    const catalog=this.check(expectedProjectRevision);
+    if(catalog.projects.some(row=>row.workspaceId===workspaceId&&row.name.normalize('NFC').toLowerCase()===name.normalize('NFC').toLowerCase()))throw Error('A project with that name already exists in this workspace.');
+    if(preview)return {workspace:{id:workspace.id,name:workspace.name},name,workspaceRevision:revision(workspace)};
+    const project={id:randomUUID(),workspaceId,name,createdAt:new Date().toISOString()};
+    const result={project,workspaceId};
+    catalog.projects.push(project);
+    catalog.projectCreations??={};catalog.projectCreations[key]={signature,result};
+    const saved=this.write(catalog);
+    return {...result,revision:saved.revision};
+  }
   remapBrowserPlacement(value){return remapPreviewBrowserPlacement(value,this.read());}
   reconcileProjectMoves(engine){
     const catalog=this.read();

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {initWorkspaces,sendChatToWorkspace,moveChatToWorkspace,openWorkspaceChat,workspaceViewClosure} from '../public/features/workspaces/desktop-workspaces.js';
+import {remapPreviewProjectSession} from '../public/features/workspaces/preview-project-placement.js';
 
 function fixture(t,{legacy=false,failMove=false}={}){
  const globals={window:globalThis.window,localStorage:globalThis.localStorage,document:globalThis.document};t.after(()=>Object.assign(globalThis,globals));
@@ -10,7 +11,7 @@ function fixture(t,{legacy=false,failMove=false}={}){
  let submit,fail=failMove;
  const destination={value:'remote-second'},button={};globalThis.localStorage={getItem:()=>null,setItem:()=>{}};globalThis.document={getElementById:id=>id==='dialog-submit'?button:destination,querySelector:()=>null};
  globalThis.window={desktop:{peers:async value=>{calls.push(structuredClone(value));if(value.action==='workspace-snapshot')return {context,capabilities:legacy?[]:['projects.v1'],workspaceProjects:legacy?undefined:projects};switch(value.method){case 'context.get':return context;case 'sync':return {state:{capabilities:legacy?[]:['projects.v1'],workspaceProjects:legacy?undefined:projects}};case 'runs.list':return [run];case 'projects.get':return projects;case 'chat.move':if(fail){fail=false;throw Error('Synthetic lost acknowledgement');}Object.assign(run,{projectId:value.args.projectId,workspaceId:value.args.workspaceId});projects.memberships.chat={workspaceId:run.workspaceId,projectId:run.projectId};return structuredClone(projects);default:throw Error('Unexpected method '+value.method);}},browser:async()=>{throw Error('Organizational project change must not transfer browser grants');}}};
- initWorkspaces({state,escape:String,api:()=>{throw Error('Remote ownership must not use local API');},render:()=>{},toast:error=>errors.push(error),showDialog:(html,handler)=>{submit=handler;},reconcileRemoteProjectPlacement:async host=>{calls.push({reconcile:host});return projects;},openTab:tab=>{const old=state.tabs.find(item=>item.id===tab.id);if(old)Object.assign(old,tab);else state.tabs.push(tab);state.tab=tab.id;}});
+ initWorkspaces({state,escape:String,api:()=>{throw Error('Remote ownership must not use local API');},render:()=>{},toast:error=>errors.push(error),restoreMoveSource:(parentId,fallback)=>{assert.equal(state.tabs.find(tab=>tab.id===fallback)?.parentId,parentId);state.tab=fallback;},showDialog:(html,handler)=>{submit=handler;},reconcileRemoteProjectPlacement:async host=>{calls.push({reconcile:host});const next=remapPreviewProjectSession({tabs:state.tabs,active:state.tab},projects,{hostId:host});state.tabs=next.tabs;state.tab=next.active;return projects;},openTab:tab=>{const old=state.tabs.find(item=>item.id===tab.id);if(old)Object.assign(old,tab);else state.tabs.push(tab);state.tab=tab.id;}});
  return {state,calls,errors,projects,submit:()=>submit()};
 }
 test('production project navigation resolves the remote catalog without capturing local same-ID workspaces',async t=>{
@@ -22,10 +23,14 @@ test('production project navigation resolves the remote catalog without capturin
  assert.equal(f.state.tabs.filter(tab=>tab.type==='remote-run'&&tab.runId==='chat').length,1);
 });
 test('remote project movement carries owner/chat revisions and reuses its identity after an unknown outcome',async t=>{
- const f=fixture(t,{failMove:true});await moveChatToWorkspace({hostId:'remote',chatId:'chat'});
+ const f=fixture(t,{failMove:true});await sendChatToWorkspace({hostId:'remote',chatId:'chat'});const moving=f.state.tabs.find(tab=>tab.id===f.state.tab);
+ const index=f.state.tabs.indexOf(moving);
+ f.state.tabs.splice(index,0,{id:'left',type:'browser',parentId:moving.parentId});
+ f.state.tabs.splice(index+2,0,{id:'right',type:'browser',parentId:moving.parentId});
+ await moveChatToWorkspace({hostId:'remote',chatId:'chat'});
  await assert.rejects(f.submit(),/lost acknowledgement/);await f.submit();const calls=f.calls.filter(call=>call.method==='chat.move');
  assert.equal(calls.length,2);assert.deepEqual(calls[0].options,calls[1].options);assert.deepEqual(calls[0].args,{id:'chat',workspaceId:'same-workspace',projectId:'remote-second',expectedUpdatedAt:'run-version',expectedRevision:'catalog-1'});
- assert.equal(f.state.tabs.find(tab=>tab.id===f.state.tab).parentId,'project:remote:remote-second');assert.equal(f.state.tabs.find(tab=>tab.id==='remote-viewer').documentId,'same');
+ assert.equal(f.state.tab,'left');assert.equal(f.state.tabs.find(tab=>tab.id===moving.id).parentId,'project:remote:remote-second');assert.equal(f.state.tabs.find(tab=>tab.id==='remote-viewer').documentId,'same');
  assert.ok(f.calls.some(call=>call.reconcile==='remote'));
 });
 test('a legacy remote owner remains in workspace chat navigation when local projects are enabled',async t=>{

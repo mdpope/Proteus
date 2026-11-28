@@ -26,7 +26,12 @@ function installScreenshotShare({windows, trusted, nativeImage, clipboard, showW
     if(value.action==='copy'){
       const image=nativeImage.createFromBuffer(bridge.get(value.id).bytes);
       if(image.isEmpty())throw Error('The screenshot could not be read.');
-      clipboard.writeImage(image);
+      try { clipboard.writeImage(image); }
+      catch {
+        // Use macOS's PNG pasteboard type if the native image writer fails.
+        try { clipboard.writeBuffer('public.png', image.toPNG()); }
+        catch { throw Error('The screenshot could not be copied to the Mac clipboard. Try again or drag it from the tray.'); }
+      }
       return true;
     }
     throw Error('Unknown screenshot tray action.');

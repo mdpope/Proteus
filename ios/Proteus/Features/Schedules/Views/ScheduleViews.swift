@@ -15,7 +15,7 @@ struct SchedulesView: View {
                 }
                 let recent = Array(store.state["runs"].array.filter { nativeChatType($0) == "scheduled" && $0["archivedAt"].string.isEmpty }.sorted { $0["updatedAt"].string > $1["updatedAt"].string }.prefix(7))
                 if !recent.isEmpty { Section("Recent schedule chats") { ForEach(recent, id: \.self) { run in NavigationLink(value: run["id"].string) { HStack { if run["status"].string == "running" { ProgressView().controlSize(.small) }; Text(run["title"].string).lineLimit(2) } } } } }
-            }.background(NativeTheme.background).navigationTitle(NativeDesignPreview.enabled ? "" : "Schedules").nativeFeaturePage("Schedules").refreshable { await store.refresh() }
+            }.background(NativeTheme.background).nativeFeatureTabs("Schedules", symbol: "clock", showsStrip: NativePhonePreview.enabled, showsAdd: false).refreshable { await store.refresh() }
                 .safeAreaInset(edge: .bottom) { ConnectionStatus().padding().background(NativeTheme.surface) }
                 .navigationDestination(for: String.self) { value in
                     if value.hasPrefix("schedule:") { ScheduleView(id: String(value.dropFirst(9))) { path.append($0) }.modifier(NativePhoneBackNavigation()) }

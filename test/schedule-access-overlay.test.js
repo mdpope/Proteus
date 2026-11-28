@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {addScheduleAccess,effectiveScheduleAccess,revokeScheduleAccess,assertScheduleManagedAccess} from '../src/services/scheduling/access-overlay.js';
+import {addScheduleAccess,applyFutureScheduleAccess,effectiveScheduleAccess,revokeScheduleAccess,reviewFutureScheduleAccess,assertScheduleManagedAccess} from '../src/services/scheduling/access-overlay.js';
 import {resolveExecutionCapabilities} from '../src/services/scheduling/execution-capabilities.js';
 import {ScheduleStore,revision} from '../src/services/scheduling/schedules.js';
+import {PermissionStore} from '../src/services/settings/permissions.js';
 import {reconciliationPlan} from '../src/services/scheduling/source-reconciliation.js';
 import {createHash} from 'node:crypto';
 import {ownerSelectionUpdate,clearOwnerSelection} from '../src/services/scheduling/source-selection-overrides.js';
@@ -26,6 +27,17 @@ test('explicit schedule grants survive restart/provider switch; revocation and A
  assert.equal(effectiveScheduleAccess({...reloaded,executionPermissions:{mode:'ask'}}).mode,'ask');
  assert.throws(()=>effectiveScheduleAccess({...reloaded,workspace:{cwd:dir,additionalDirectories:['/changed']}}),/resources changed/);
  assert.throws(()=>addScheduleAccess(original,{rule:{kind:'shell',command:'python script.py'}}),/command identity|request payloads/);
+});
+test('a saved write upgrade handles subsequent requests while a narrower read-only folder stays protected',t=>{
+ const dir=home(t),restricted=path.join(dir,'restricted');fs.mkdirSync(restricted);
+ const settings=new PermissionStore(dir,{preserveInheritedDefaults:true});
+ const schedule={...base(dir),permissionScope:{kind:'schedule',id:'workflow-fixture'},executionPermissions:{mode:'custom',folders:[{path:dir,access:'read'},{path:restricted,access:'read'}]}};
+ const write={kind:'write',fileName:path.join(dir,'output.md')};
+ assert.equal(settings.decide(schedule,write).allowed,false);
+ const consent=addScheduleAccess(schedule,{folder:{path:dir,access:'read-write'}});
+ const reloaded={...consent,executionPermissions:effectiveScheduleAccess(consent)};
+ assert.equal(settings.decide(reloaded,write).reason,'Explicit saved schedule folder');
+ assert.equal(settings.decide(reloaded,{kind:'write',fileName:path.join(restricted,'note.md')}).allowed,false);
 });
 test('saved-access review is revision-bound, preserves the capture, and can revoke consent',async t=>{
  const dir=home(t,false),provider={
@@ -50,6 +62,25 @@ test('saved-access review is revision-bound, preserves the capture, and can revo
  assert.ok(app.engine.schedules.get(schedule.id).accessOverlay.grants[0].revokedAt);
  assert.deepEqual(run.schedule,capture);
  assert.throws(()=>app.engine.scheduleAccessReview({...args,action:'keep-captured'}),/changed/);
+});
+
+test('future schedule review keeps only eligible grants and preserves configured policy on reset',t=>{
+ const dir=home(t),folder=path.join(dir,'old-folder');fs.mkdirSync(folder);
+ const original={...base(dir),executionPermissions:{mode:'custom',folders:[],rules:[{kind:'url',origin:'https://fixture.example'}]}};
+ const withFolder=addScheduleAccess(original,{folder:{path:folder,access:'read'}});
+ const retained=addScheduleAccess(withFolder,{rule:{kind:'mcp',server:'selected',tool:'lookup',action:'read'}});
+ const saved=addScheduleAccess(retained,{rule:{kind:'mcp',server:'removed',tool:'lookup',action:'read'}});
+ const pins={revision:'catalog-a',sourcePins:[{id:'source',hash:'a'}],mcpNames:['selected']};
+ const review=reviewFutureScheduleAccess(saved,pins);
+ assert.deepEqual(review.rows.map(row=>row.state),['eligible','eligible','unavailable']);
+ fs.rmdirSync(folder);
+ const current=reviewFutureScheduleAccess(saved,pins);
+ assert.deepEqual(current.rows.map(row=>row.state),['unavailable','eligible','unavailable']);
+ assert.throws(()=>applyFutureScheduleAccess(saved,current,{action:'keep',reviewDigest:review.digest,keep:[]}),/fresh review/);
+ assert.throws(()=>applyFutureScheduleAccess(saved,current,{action:'keep',reviewDigest:current.digest,keep:[current.rows[0].id]}),/fresh consent/);
+ const kept=applyFutureScheduleAccess(saved,current,{action:'keep',reviewDigest:current.digest,keep:[current.rows[1].id]});
+ assert.deepEqual(effectiveScheduleAccess(kept).rules,[...original.executionPermissions.rules,retained.accessOverlay.grants[1].rule]);
+ assert.deepEqual(applyFutureScheduleAccess(saved,current,{action:'reset',reviewDigest:current.digest}),original);
 });
 
 test('source reconciliation retains owner consent, enabled state and unknown fields',t=>{

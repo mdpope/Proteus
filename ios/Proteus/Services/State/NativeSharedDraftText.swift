@@ -14,6 +14,7 @@ import SwiftUI
     private var state: JSON = .null
     private var local = ""
     private var edited = Date.distantPast
+    private var initialized = false
     private var busy = false
     private var generation = 0
     private var apply: ((String) -> Void)?
@@ -25,6 +26,7 @@ import SwiftUI
         task?.cancel(); generation += 1; self.store = store; self.identity = identity
         cacheKey = "shared-text:" + identity["kind"]!.string + ":" + identity["id"]!.string
         state = store.draft(cacheKey); local = text; self.apply = apply
+        initialized = false; edited = .distantPast
         conflict = state["conflict"]; copies = state["copies"].array
         task = Task { [weak self] in
             while !Task.isCancelled { await self?.tick(); do { try await Task.sleep(for: .milliseconds(1500)) } catch { return } }
@@ -53,6 +55,11 @@ import SwiftUI
                 if remote["conflict"].bool { state = .object(value); conflict = remote; notice = "Draft changed on another device. Both versions are retained."; save(); return }
                 var base = remote.object; base["text"] = pending["text"]; base["revision"] = remote["appliedRevision"]; value["base"] = .object(base); state = .object(value); save()
             }
+            if !initialized, edited == .distantPast, local.isEmpty, conflict == .null {
+                // A fresh editor with a cached revision must load the saved text before it can clear it.
+                local = remote["text"].string; publish(); value["base"] = remote; state = .object(value); save()
+            }
+            initialized = true
             if conflict != .null { if local == remote["text"].string { conflict = .null; value["base"] = remote; state = .object(value); save() } else { conflict = remote; notice = "Draft changed on another device. Both versions are retained."; save(); return } }
             if value["base"] == nil || value["base"] == .null {
                 value["base"] = remote

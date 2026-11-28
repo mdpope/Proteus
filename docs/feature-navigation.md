@@ -23,12 +23,21 @@ instead of copying a feature-specific variation. Platform differences must prese
   drag reorder and owner-supplied link placement are intentional exceptions, not new defaults.
 - Choosing a type on New Tab replaces that placeholder in its existing slot. Selecting an existing
   tab never reorders it. Keep fixed overview tabs first. Restore saved owner order without a second
-  feature-local ordering cache.
+  feature-local ordering cache. Desktop views of a paired computer keep their window's saved
+  order. Owner membership changes can still open, close, or move a shared resource.
+- On iPad, selecting a tab directly in its strip preserves the horizontal offset. Opening
+  a tab from the Tabs page, overview, or a link reveals it only as far as needed at the
+  nearest edge. New tabs open in their assigned slot and leave the strip still if they fit.
+- iPhone and iPad share browser tab actions across the strip, drawer, overview and browser
+  menu. Adjacent creation keeps the source profile and Incognito mode. The menu can close
+  visible browser siblings when the container does not provide its own bulk close actions.
 - Plus and double-clicking empty strip space open the shared New Tab selector in that strip.
   Overview uses the shared tab overview. Keep shared icon metrics, borders and close controls;
   do not substitute dropdown menus. Feature resource choices may exclude chat as Team Tools does.
 - The title/select region and close X are separate buttons with separate hover highlights.
   Hovering a title must not highlight the X. Full-title/URL hints use the shared local hint controller.
+  On desktop a hint overlapping an embedded browser uses a nonfocusable, click-through child
+  above the live page. The renderer hint remains available for ordinary content and web.
   Use the platform's canonical root/project title inset and icon size, including the website's
   supplied favicon and ordinary fallback. Both hit regions fill the existing tab content height.
   Adding hover colors must not change strip

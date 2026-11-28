@@ -10,6 +10,7 @@ import Foundation
     private static let display = DateFormatter()
     private static var configuration = ""
     private static var values: [String: String] = [:]
+    static func date(_ value: String) -> Date? { fractional.date(from: value) ?? whole.date(from: value) }
     static func text(_ run: JSON, timeZone: TimeZone) -> String {
         let next = timeZone.identifier + ":" + Locale.current.identifier
         if configuration != next {
@@ -18,7 +19,7 @@ import Foundation
         }
         let value = run["updatedAt"].string.isEmpty ? run["createdAt"].string : run["updatedAt"].string
         if let cached = values[value] { return cached }
-        let result = (fractional.date(from: value) ?? whole.date(from: value)).map(display.string(from:)) ?? ""
+        let result = date(value).map(display.string(from:)) ?? ""
         if values.count >= 1024 { values.removeAll(keepingCapacity: true) }
         values[value] = result
         return result

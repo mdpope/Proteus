@@ -22,6 +22,19 @@
 .file-browser-panes aside .file-doc-body :is(h1,h2,h3){margin-top:1em}
 .file-text-tab{display:flex;flex-direction:column;height:calc(100vh - 150px);min-height:260px}
 .file-text-tab .file-doc{flex:1}
+.resource-heading{display:grid;gap:4px;flex:none;min-width:0;padding:4px 0 9px;background:none;border:0}
+.workspace-file-browser .resource-heading{display:grid;align-items:stretch;gap:4px}
+.workspace-file-browser .resource-heading-path{flex-wrap:nowrap;gap:0}
+.resource-heading-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.resource-heading-path{display:flex;align-items:center;min-width:0;overflow-x:auto;white-space:nowrap;color:var(--proteus-muted);font-size:12px;scrollbar-width:thin}
+.resource-heading-path button,.file-copy-path{flex:none;border:0;background:transparent;padding:3px;color:inherit}
+.resource-heading-path button:hover,.file-copy-path:hover{text-decoration:underline}
+.resource-heading-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0;font-size:clamp(16px,2.3vw,25px)}
+.resource-heading-details{color:var(--proteus-muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.resource-heading .file-doc-bar{flex:none;flex-wrap:nowrap;padding:0}
+.resource-heading .file-doc-status:empty{display:none}
+.file-text-tab,.file-article-text{container-type:inline-size}
+@container (max-width:590px){.resource-heading .file-doc-status{display:none}.resource-heading .file-doc-bar{gap:4px}.resource-heading .document-size-control label{font-size:0}.resource-heading .document-size-control input{max-width:64px}.resource-heading .file-doc-button{padding-inline:5px}}
 
 .workspace-file-browser{--file-control-height:32px}
 .workspace-file-browser>header label{margin:0}
@@ -36,4 +49,8 @@
 .file-browser-panes{grid-template-columns:minmax(0,var(--file-split,60%)) 8px minmax(0,1fr)}
 .file-browser-panes>.file-browser-list{min-width:0}
 .file-divider{position:relative;z-index:1;user-select:none}
+.file-move-dialog [data-folders]{gap:6px}
+.file-move-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:14px}
+.file-move-actions [data-up]{margin-inline-end:auto}
+.file-context{max-height:calc(100dvh - 16px);overflow:auto;border-radius:8px;gap:3px}
 @media(max-width:650px){.file-browser-panes{grid-template-columns:minmax(0,1fr)}}

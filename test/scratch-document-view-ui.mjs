@@ -67,6 +67,30 @@ try{
  await page.getByRole('button',{name:'Reset image zoom to 100%'}).last().click();
  assert.equal(await modal.evaluate(el=>el.scrollTop),0);
  await page.getByRole('button',{name:'Close attachment',exact:true}).click();
+ await page.setViewportSize({width:1400,height:920});
+ const openPhoto=(width,height)=>page.evaluate(async({width,height})=>{
+  const {openReferenceImage}=await import('/features/chats/chat-attachments.js');
+  const canvas=window.document.createElement('canvas');canvas.width=width;canvas.height=height;
+  openReferenceImage('Synthetic photo',canvas.toDataURL());
+ },{width,height});
+ const dialog=page.locator('#attachment-image-preview');
+ const measurePhoto=async width=>{
+  await page.waitForFunction(width=>window.document.querySelector('#attachment-image-preview img')?.naturalWidth===width,width);
+  return dialog.evaluate(el=>{
+   const {width,height}=el.getBoundingClientRect(),image=el.querySelector('img').getBoundingClientRect();
+   return {width,height,imageWidth:image.width,imageHeight:image.height,maxWidth:innerWidth*.8,maxHeight:innerHeight*.8};
+  });
+ };
+ for(const [width,height] of [[2200,1000],[1100,2200],[160,120]]){
+  await openPhoto(width,height);
+  const layout=await measurePhoto(width);
+  assert.ok(layout.width<=layout.maxWidth+1&&layout.height<=layout.maxHeight+1,JSON.stringify(layout));
+  assert.ok(Math.abs(layout.imageWidth/layout.imageHeight-width/height)<.02,JSON.stringify(layout));
+  if(width===2200){assert.ok(layout.imageWidth>1000,JSON.stringify(layout));await page.setViewportSize({width:1000,height:670});const resized=await measurePhoto(width);assert.ok(resized.width<=resized.maxWidth+1&&resized.height<=resized.maxHeight+1&&resized.imageWidth<layout.imageWidth,JSON.stringify(resized));}
+  if(height===2200)assert.ok(layout.height>=layout.maxHeight-1&&layout.imageHeight>layout.maxHeight*.7,JSON.stringify(layout));
+  if(width===160)assert.equal(layout.imageWidth,160);
+  await page.mouse.click(3,3);await dialog.waitFor({state:'detached'});
+ }
  assert.deepEqual(errors,[]);
  console.log('PASS scratch selection and offset, README restore, document size and wrap, pinch zoom and image panning in a tab and dialog');
 }catch(error){await page?.screenshot({path:process.cwd()+'/.runtime-tests/scratch-document-view-failure.png'}).catch(()=>{});throw error;}

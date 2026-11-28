@@ -1,3 +1,4 @@
+import {renderTerminalTranscripts} from '../../features/tools/terminal-transcripts.js';
 import {neighborAfterRemoval} from './tab-interactions.js';
 import {showMoveMenu,projectMoveGroups} from './move-menu.js';
 import {resolvePreviewProject} from '../../features/workspaces/preview-project-placement.js';
@@ -220,7 +221,7 @@ export function renderPreviewCollection(){const area=$('#main');area.innerHTML=`
 export function renderPreviewWorkspace(tab){
  if(tab.workspacePage==='configuration'&&!tab.projectId)return false;
  const main=$('#main'),profile=workspace(tab.workspaceId),project=previewProjects().find(p=>p.id===tab.projectId),page=tab.workspacePage||(project?'chats':'projects');
- main.innerHTML=`<div class="heading"><div>${project?`<button class="subtle preview-breadcrumb" data-preview-parent>${workspaceIcon}${esc(profile?.name)} ›</button>`:'<div class="eyebrow">Workspace</div>'}<h1>${esc(project?.name||profile?.name||tab.label)}</h1><p class="muted">${project?'Chats and tabs · working setup from '+esc(profile?.name):'Projects, conversations and your working setup'}</p></div><div class="actions">${project?'<button data-preview-move>Move project…</button><button data-preview-rename>Rename</button>':'<button data-preview-new-project>＋ New project</button>'}<button data-preview-new-chat class="primary">＋ New chat</button></div></div>${project?`<div class="actions preview-project-pages">${['chats','tabs','scratches','reminders'].map(p=>`<button data-preview-project-page="${p}" class="${page===p?'primary':''}">${{chats:'Chats',tabs:'Tabs',scratches:'Scratches',reminders:'Reminders'}[p]}</button>`).join('')}<button data-preview-config>Workspace configuration ↗</button></div>`:''}<section id="workspace-page"></section>`;
+ main.innerHTML=`<div class="heading"><div>${project?`<button class="subtle preview-breadcrumb" data-preview-parent>${workspaceIcon}${esc(profile?.name)} ›</button>`:'<div class="eyebrow">Workspace</div>'}<h1>${esc(project?.name||profile?.name||tab.label)}</h1><p class="muted">${project?'Chats and tabs · working setup from '+esc(profile?.name):'Projects, conversations and your working setup'}</p></div><div class="actions">${project?'<button data-preview-move>Move project…</button><button data-preview-rename>Rename</button>':'<button data-preview-new-project>＋ New project</button>'}<button data-preview-new-chat class="primary">＋ New chat</button></div></div>${project?`<div class="actions preview-project-pages">${['chats','tabs','scratches','reminders',...(window.desktop?.terminal?['transcripts']:[])].map(p=>`<button data-preview-project-page="${p}" class="${page===p?'primary':''}">${{chats:'Chats',tabs:'Tabs',scratches:'Scratches',reminders:'Reminders',transcripts:'Transcripts'}[p]}</button>`).join('')}<button data-preview-config>Workspace configuration ↗</button></div>`:''}<section id="workspace-page"></section>`;
  main.querySelector('[data-preview-new-chat]').onclick=()=>ui.newChat(tab);
  main.querySelector('[data-preview-new-project]')?.addEventListener('click',()=>projectDialog(tab.workspaceId));
  main.querySelector('[data-preview-move]')?.addEventListener('click',()=>moveProjectDialog(project));
@@ -236,6 +237,7 @@ export function renderPreviewWorkspace(tab){
  bindProjectReorder(area,tab,projects);
  }else if(page==='scratches')ui.renderScratchpad(area,{projectId:project?.id,workspaceId:tab.workspaceId,parentId:tab.id});
  else if(page==='reminders')ui.renderScopedReminders(area,{workspaceId:tab.workspaceId,projectId:project?.id});
+ else if(page==='transcripts'&&project)void renderTerminalTranscripts(area,tab);
  else if(page==='tabs')renderPreviewTabs(area,tab);
  else ui.renderChats(false,true,{container:area,workspaceId:tab.workspaceId,workspaceName:profile?.name||tab.label,hostId:'local',projectId:project?.id,projectName:project?.name,onOpen:openPreviewChat});
  return true;
@@ -284,9 +286,14 @@ function renderPreviewTabs(area,tab){
 }
 export function movePreviewChat(row){const runId=row.chatId||row.runId||row.id,project=previewProjectForChat(row),workspaces=ui.state.data.context.workspaces;
  showMoveMenu({showDialog:ui.showDialog,escape:esc,groups:projectMoveGroups(workspaces,previewProjects()),current:project?.id||row.projectId,application:false,submit:async projectId=>{
- const workspaceId=previewProjects().find(item=>item.id===projectId)?.workspaceId;if(!workspaceId)throw Error('Choose an available project.');await mutatePreview({action:'move-chat',workspaceId,projectId,chatId:runId,expectedUpdatedAt:row.updatedAt||ui.state.data.runs.find(r=>r.id===runId)?.updatedAt});const run=ui.state.data.runs.find(r=>r.id===runId),destination=previewProjects().find(p=>p.id===projectId);reconcileIndexedChat({...row,...run,chatId:runId,projectId,workspaceId,workspaceName:workspace(workspaceId)?.name,projectName:destination?.name});// Stay in the current project: the chat's open tab moves under the destination
- // project without opening or selecting it, so several chats can be moved in a row.
- const parent=ensurePreviewProject(destination);for(const view of ui.state.tabs.filter(t=>t.type==='run'&&t.runId===runId&&t.parentId&&t.parentId!==parent?.id)){if(ui.state.tab===view.id)ui.state.tab=neighborAfterRemoval(ui.state.tabs,view);if(parent)view.parentId=parent.id;}ui.saveWorkspace?.();ui.render();ui.toast?.('Chat moved to '+(destination?.name||'the project')+'.');}});
+ const workspaceId=previewProjects().find(item=>item.id===projectId)?.workspaceId;if(!workspaceId)throw Error('Choose an available project.');
+ const selected=ui.state.tabs.find(view=>view.id===ui.state.tab&&view.type==='run'&&(view.runId||view.id)===runId);
+ const sourceParent=selected?.parentId,fallback=selected&&neighborAfterRemoval(ui.state.tabs,selected,undefined,{preferLeft:true});
+ await mutatePreview({action:'move-chat',workspaceId,projectId,chatId:runId,expectedUpdatedAt:row.updatedAt||ui.state.data.runs.find(r=>r.id===runId)?.updatedAt});
+ const run=ui.state.data.runs.find(r=>r.id===runId),destination=previewProjects().find(p=>p.id===projectId);
+ reconcileIndexedChat({...row,...run,chatId:runId,projectId,workspaceId,workspaceName:workspace(workspaceId)?.name,projectName:destination?.name});
+ if(selected&&selected.id===ui.state.tab)ui.restoreMoveSource(sourceParent,fallback);
+ ui.render();ui.toast?.('Chat moved to '+(destination?.name||'the project')+'.');}});
 }
 export function previewChatBreadcrumb(run){if(!previewEnabled(ui.state))return '';const project=previewProjectForChat(run);if(!project)return '<span class="note">Unhoused chat</span>';return `<button class="subtle preview-chat-location" data-preview-chat-project="${esc(project.id)}">${esc(workspace(project.workspaceId)?.name)} › ${esc(project.name)} · Open in project</button>`;}
 export function bindPreviewChatBreadcrumb(){document.querySelectorAll('[data-preview-chat-project]').forEach(b=>b.onclick=()=>{const run=ui.state.data.runs.find(r=>r.id===($('#main').dataset.runId));if(run)openPreviewChat(run);});}

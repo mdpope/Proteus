@@ -1,18 +1,57 @@
 ## October 23 — explicit agent sharing and consistent paste
 
+## Agent requests from an active chat
+
+`proteus_terminal` lists terminal metadata and the current project's saved transcripts. Request
+access to one transcript or closed shell, then use `read-history` with the returned byte position.
+Approval lets the current turn read output already captured at approval time. Closed shells can
+provide only the retained output. File access to another application's shell logs follows its
+ordinary owner permissions.
+
+Use `options` to list configured profiles and the chat's workspace roots. `create` asks the human
+to approve starting one shell and allowing the requesting turn to interact with it. Its saved
+profile startup command is skipped. Use `request-control` to ask for the same live access to an
+existing shell. Find new sessions in **Search Proteus**. The robot button can revoke live access.
+These permissions expire with the turn, while the shell stays available to the operator. Use
+`status` with the same request ID after uncertain delivery. Scheduled and delegated work cannot
+use these approvals to gain an ordinary shell.
+
 Each live terminal has a robot button. It starts off and explicitly permits agents to read its
 saved output and enter input using that shell's OS permissions. Turning it off blocks the next
 read/input. Grants do not survive exit, close, app restart or tmux reattachment; tab moves do not
 grant access. The button remains available while the user works in other tabs.
 
 `proteus_terminal` provides metadata inventory, bounded snapshots and exact input on the owning
-desktop. Snapshot observations are run-bound and expire after two minutes. Writes require a stable
-UUID receipt and observation; uncertain delivery must reuse the same ID and content. Off/on sharing
-does not erase accepted input receipts. Agents cannot create, restart, resize or terminate shells
-through this tool. Output is untrusted evidence and delivery does not prove command success.
+desktop. Pass the returned `cursor` on the next snapshot to read new output. A snapshot reads up to
+8,192 characters by default and reports a gap if it has to skip older scrollback. Use the approved
+history reader when a gap matters. Snapshot observations are chat-bound and expire after two
+minutes. Use the returned `writeOperationId` with its observation for one input. If delivery is
+uncertain, check `receipt` or repeat the exact ID and content. An ambiguous transport failure
+keeps an uncertain receipt. An accepted receipt confirms the PTY transport accepted input.
+The agent must observe application output to confirm what happened.
+
+The owner keeps recent input receipts across sharing changes. At most the latest 2,048 issued
+positions retain a modern receipt as input proceeds. An expired ID cannot send bytes again.
+Legacy caller-generated UUIDs have 16,384 retained slots per terminal. New snapshot-issued
+IDs can continue on the same running shell when those legacy slots are used.
 All three provider adapters and authenticated local stdio MCP use the same host boundary.
-The separate human desktop IPC controls creation/lifecycle/sharing. Relay/mobile pages do not
-receive a terminal control endpoint or output synchronization.
+The separate human desktop IPC controls local creation, lifecycle, and sharing.
+
+## Paired desktop terminals
+
+On the owning desktop, open **Engine Room → Computer Connections → Paired devices** and turn on
+**Use terminal sessions** for the intended device. The grant lets that device view live terminal
+output, enter commands with the owner’s OS permissions, and open shells using the owner’s
+configured profiles. Agent sharing still uses the individual terminal’s robot button.
+
+On the paired desktop, open **New Tab → Terminal** and choose the owner in **Computer**.
+Choose a live session or select a profile and starting folder for a new shell. Closing the
+remote view leaves the shell running on its owner. Type `exit` to end the shell. Turning off
+the device grant withdraws access to its open terminal views.
+
+The compact header shows the profile and starting folder. Type into **Tab name** to rename
+the view immediately. A blank name uses the profile’s default tab title. The tab menu’s
+**Rename tab** dialog also accepts Enter to save and Tab to reach Cancel.
 
 Native keyboard paste, outer-canvas paste and context-menu paste now all use the renderer's
 bracketed-paste support with CRLF/LF normalized to terminal carriage returns. A real message-copy
@@ -21,6 +60,10 @@ The exact user's additional paste symptom remains awaiting an example; these two
 paths were independently reproduced and corrected.
 
 # Local terminals
+
+On desktop, press **Cmd+P** or **Ctrl+P** and search for `terminal`, a profile name,
+or its starting folder. A result under **Terminals** opens the existing view in its window.
+If the shell is still running after its view disappeared, the result reconnects to that shell.
 
 October 13 queued BF-2026-10-13-12 in [planned updates](planned-updates.md) requires terminal
 association/management parity with browsers/viewers. Workspace Tabs supports list/hide/restore/
@@ -40,13 +83,36 @@ Use the terminal button in the tab bar to choose a saved profile and configured 
 
 Import Ghostty settings reads the standard user config locations and maps supported font, command, working-directory, and theme/palette values. Unsupported native window, keyboard, clipboard, shell integration, adaptive theme, and included-config behavior is reported rather than silently claimed. The importer only reads bounded files and contained named theme paths; saving creates a separate Proteus profile. Shell defaults to `/bin/zsh` on macOS.
 
-Terminal access is desktop IPC only, checked against the main window's trusted origin and top frame. The authenticated local agent endpoint is limited to explicitly shared live terminals; no relay or mobile shell endpoint exists. The HTTP service serves only the renderer assets. The CSP allows WebAssembly compilation (`wasm-unsafe-eval`) without general JavaScript `unsafe-eval`.
+Local terminal access uses desktop IPC checked against the application origin and top frame. Paired desktop terminal access uses the encrypted peer transport and a separate owner grant. The authenticated local agent endpoint is limited to explicitly shared live terminals. The CSP allows WebAssembly compilation (`wasm-unsafe-eval`) without general JavaScript `unsafe-eval`.
 
 Live PTYs survive tab switches. For a temporary process terminal, closing the tab or quitting Proteus terminates the managed shell/process group, with a bounded forced-kill fallback. As with other terminals, an intentionally detached/daemonized process may outlive its shell. Optional persistent tmux sessions run on a dedicated Proteus socket in protected app data and use `/dev/null` instead of the user's `~/.tmux.conf`; the user's default tmux server and unrelated sessions are untouched. Closing a persistent terminal or quitting Proteus detaches its viewer. Only the explicit **End session** action kills the selected Proteus-managed tmux session. A saved appearance profile and a tmux session are separate choices. Each managed session carries an identity tag so a restored tab cannot attach to a same-name replacement after a server restart. An already attached managed session is rejected to avoid an accidental second viewer.
 
-Output is retained locally under protected app data (0600) up to 512 KiB per session and 32 retained records. It may contain sensitive shell output; clearing a terminal tab removes its saved record, while a persistent tmux session remains available until explicitly ended. There are at most 12 active viewers. Input messages and dimensions are bounded. Profiles are revision guarded and written privately (0600). Terminal output is never synchronized to the website or mobile clients.
+Output is retained under protected app data (0600) up to 512 KiB per session and 32 retained records. It may contain sensitive shell output. Clearing a local terminal tab removes its saved record, while a persistent tmux session remains available until explicitly ended. There are at most 12 active owner shells. Input messages and dimensions are bounded. Profiles are revision guarded and written privately (0600). Remote desktop views receive bounded output increments from the owner as needed.
 
 Workspace restoration saves a tab descriptor (session ID, profile ID, starting-root ID, relative directory, and optional tmux session identity). It never starts a shell. After application restart, a temporary process is dead but its bounded local output remains available; typing into it should open a fresh login shell, suppressing any saved startup command. A persistent tmux tab may reattach only when its managed socket, session name, and identity tag still match. The backend exposes a separate bounded tmux scrollback capture (up to 512 KiB) so output produced while detached can be reviewed without replaying it into the live terminal stream or re-running commands. A missing/revoked starting folder or removed profile must be corrected before a new shell is opened. This backend contract is implemented; the desktop UI's typing and session-management controls require separate acceptance testing before release.
+
+## Output history and saved transcripts
+
+Choose **Output history** in the terminal header, then **Earlier**, **Newer**, or **Latest**.
+The reader replaces the current page with up to 64 KiB from the owner's disk. Terminal tabs
+open with a recent tail and pull bounded updates while visible. Scrollback in the terminal uses
+the profile's line limit. The output history reader leaves the running shell attached.
+
+Output history is available on the owning desktop for retained sessions and on paired desktops
+for live sessions the device can use. Choose **Save transcript** for long-term project access.
+The output file can contain anything printed or echoed by the terminal, including text entered
+at a prompt. Input receipts store hashes and delivery state.
+
+Choose **Save transcript** in a terminal on its owning desktop and select a project.
+The project’s **Transcripts** page follows **Reminders**. Open a saved record there to read or
+copy its output. Refresh retrieves newer output from the same shell. Closing the shell, removing
+its recent history, or restarting Proteus preserves the saved record.
+
+New shells retain a private output file as long as the shell appears in recent history or has a
+saved transcript. This keeps scrolled-off output available before Save. Large outputs use disk
+space. The reader pages through text and removes terminal control codes for display. Older shells
+can contribute only their remaining history. Output produced while a tmux viewer is detached
+stays in tmux's separate scrollback. Transcripts are available on the owning desktop.
 
 ## Building and verification
 

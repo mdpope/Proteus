@@ -25,7 +25,7 @@ import { EventEmitter } from 'node:events';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { validateModelOptions } from '../models/model-catalog.js';
-import { displayText, toolSummary } from '../shared/tool-activity.js';
+import { displayText, toolSummary, toolOutputText } from '../shared/tool-activity.js';
 
 export function claudeExecutable() {
   if (process.env.PROTEUS_CLAUDE_PATH) return process.env.PROTEUS_CLAUDE_PATH;
@@ -77,15 +77,17 @@ export function claudeMcpConfig(selected={},cwd,makeLauncher) {
   }
   return {mcpServers};
 }
-function privateClaudeMcpConfig(selected,cwd){
+function privateClaudeMcpConfig(selected,cwd,{setupToken=false}={}){
   const directory=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-claude-mcp-'));fs.chmodSync(directory,0o700);
   const file=path.join(directory,'mcp.json');
   try{
     let total=0;
-    const config=claudeMcpConfig(selected,cwd,(name,spec)=>{
+    const isolateEnvironment=env=>setupToken?{...env,CLAUDE_CODE_OAUTH_TOKEN:''}:env;
+    const isolated=setupToken?Object.fromEntries(Object.entries(selected).map(([name,definition])=>[name,definition.command?{...definition,env:isolateEnvironment(definition.env)}:definition])):selected;
+    const config=claudeMcpConfig(isolated,cwd,(name,spec)=>{
       const content=JSON.stringify(spec);total+=Buffer.byteLength(content);if(total>512*1024)throw new Error('Selected Claude MCP configuration is too large.');
       const specFile=path.join(directory,`launcher-${name}.json`);fs.writeFileSync(specFile,content,{mode:0o600,flag:'wx'});
-      return {command:process.execPath,args:[claudeMcpLauncher,specFile],env:{ELECTRON_RUN_AS_NODE:'1'}};
+      return {command:process.execPath,args:[claudeMcpLauncher,specFile],env:isolateEnvironment({ELECTRON_RUN_AS_NODE:'1'})};
     });
     const content=JSON.stringify(config);total+=Buffer.byteLength(content);if(total>512*1024)throw new Error('Selected Claude MCP configuration is too large.');fs.writeFileSync(file,content,{mode:0o600,flag:'wx'});return {file,dispose:()=>fs.rmSync(directory,{recursive:true,force:true})};
   }
@@ -155,7 +157,8 @@ export class ClaudeRPC extends EventEmitter {
     // Runtime stderr may contain private prompt/credential material. Do not persist it in errors.
     this.child.stderr.on('data',()=>{});
     const end=error=>{if(this.ended)return;this.ended=true;for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(error);}this.pending.clear();this.emit('closed',error);};
-    createInterface({input:this.child.stdout}).on('line',line=>{let m;try {m=JSON.parse(line);}catch{return;}
+    const protectedToken=env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB==='1'?env.CLAUDE_CODE_OAUTH_TOKEN:null;
+    createInterface({input:this.child.stdout}).on('line',line=>{let m;try {m=JSON.parse(protectedToken?line.replaceAll(protectedToken,'[Redacted]'):line);}catch{return;}
       if(m.type==='control_response'){const r=m.response,p=this.pending.get(r.request_id);if(p){clearTimeout(p.timer);this.pending.delete(r.request_id);r.subtype==='error'?p.reject(new Error(r.error)):p.resolve(r.response);}}
       else if(m.type==='control_request')this.emit('request',m);else this.emit('message',m);
     });
@@ -173,8 +176,22 @@ export class ClaudeRPC extends EventEmitter {
 }
 export class ClaudeProvider {
   dataDirectory() { return this.options.env?.CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'); }
-  constructor(options={}, {context,browser}={}) {this.browser=browser;this.options=options;this.supportsManagedConnections=true;this.context=context;this.active=null;this.cleanupClients=new Set();this.cleanupError=null;this.acceptedMediaTypes=Object.freeze(['image/png','image/jpeg','image/gif','image/webp','text/plain']);this.acceptedSteeringMediaTypes=this.acceptedMediaTypes;}
-  client(args=[],cwd,mcpConfigPath=null,envOverrides={}){const env={...(this.options.env||process.env),...envOverrides};return this.options.clientFactory ? this.options.clientFactory({args,cwd,mcpConfigPath,env}) : new ClaudeRPC({...this.options,args,cwd,mcpConfigPath,env});}
+  constructor(options={}, {context,browser}={}) {this.browser=browser;this.options=options;this.supportsManagedConnections=true;this.context=context;this.active=null;this.cleanupClients=new Set();this.cleanupError=null;this.runtimeGeneration=0;this.acceptedMediaTypes=Object.freeze(['image/png','image/jpeg','image/gif','image/webp','text/plain']);this.acceptedSteeringMediaTypes=this.acceptedMediaTypes;}
+  client(args=[],cwd,mcpConfigPath=null,envOverrides={}){
+    const env={...(this.options.env||process.env),...envOverrides};
+    if(envOverrides.CLAUDE_CODE_OAUTH_TOKEN){
+      for(const name of ['ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_USE_BEDROCK','CLAUDE_CODE_USE_VERTEX','CLAUDE_CODE_USE_FOUNDRY'])delete env[name];
+    }
+    return this.options.clientFactory ? this.options.clientFactory({args,cwd,mcpConfigPath,env}) : new ClaudeRPC({...this.options,args,cwd,mcpConfigPath,env});
+  }
+  setupEnvironment(){
+    if(this.options.setupToken?.status().mode!=='setup-token')return null;
+    const generation=this.runtimeGeneration;
+    return this.options.setupToken.runtimeEnvironment(this.options.command||claudeExecutable()).then(environment=>{
+      if(generation!==this.runtimeGeneration)throw Error('Claude stopped while the setup token was being read.');
+      return environment;
+    });
+  }
   selectedMcp(run){const snapshot=run.schedule.context,managed=snapshot&&this.context?(this.context.providerMcpContext?.(snapshot)||this.context.providerContext(snapshot)):null;return managed?{...Object.fromEntries(Object.entries(snapshot.includeDefaults!==false?run.schedule.mcpServers||{}:{}).filter(([name])=>!managed.disabledLegacyMcp.includes(name))),...managed.mcpServers}:run.schedule.mcpServers||{};}
   withMcpSelectionBatch(callback){return this.context?.withMcpSelectionBatch?this.context.withMcpSelectionBatch(callback):callback();}
   async mcpState(client,names,timeout=10000,selected={}){
@@ -192,8 +209,14 @@ export class ClaudeProvider {
     if(this.cleanupError)throw this.cleanupError;
     if(this.active&&this.activeRunId===run.id)return {servers:await this.mcpState(this.active,names,10000,selected)};
     if(this.active)throw new Error('Refresh Claude MCP connections after the active Claude turn finishes.');
-    if(this.mcpProbe)throw new Error('A Claude MCP connection check is already running.');
-    const config=privateClaudeMcpConfig(selected,run.schedule.workspace.cwd);
+    if(this.mcpProbe||this.mcpProbeStarting)throw new Error('A Claude MCP connection check is already running.');
+    let tokenEnvironment=this.setupEnvironment();
+    if(tokenEnvironment){
+      this.mcpProbeStarting=true;
+      try{tokenEnvironment=await tokenEnvironment;}finally{this.mcpProbeStarting=false;}
+    }
+    if(signal?.aborted)throw cancelled();
+    const config=privateClaudeMcpConfig(selected,run.schedule.workspace.cwd,{setupToken:!!tokenEnvironment});
     let client,result,cleanupError,failure;
     const withAbort=promise=>!signal?promise:new Promise((resolve,reject)=>{
       if(signal.aborted){reject(cancelled());return;}
@@ -201,7 +224,7 @@ export class ClaudeProvider {
       Promise.resolve(promise).then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));
     });
     try{
-      client=this.client(['--no-session-persistence','--system-prompt','Proteus selected MCP connection status.'],run.schedule.workspace.cwd,config.file);this.mcpProbe=client;
+      client=this.client(['--no-session-persistence','--system-prompt','Proteus selected MCP connection status.'],run.schedule.workspace.cwd,config.file,tokenEnvironment||{});this.mcpProbe=client;
       await withAbort(client.initialize({},30000));
       const now=this.options.mcpStatusNow||(()=>performance.now()),wait=this.options.mcpStatusWait||((ms)=>new Promise(resolve=>setTimeout(resolve,ms)));
       const deadline=now()+(this.options.mcpStatusSettleMs??15000),pollMs=this.options.mcpStatusPollMs??250;
@@ -230,13 +253,16 @@ export class ClaudeProvider {
   }
   async status(){
     if(this.cleanupClients.size&&await this.retryPendingCleanup())return {provider:'claude',available:false,models:[],error:this.cleanupError.message,authenticationCommand:{executable:this.options.command||claudeExecutable(),args:['auth','login']}};
-    const client=this.client(['--no-session-persistence','--system-prompt','Proteus capability discovery.']);let status;
-    const authenticationCommand={executable:this.options.command||claudeExecutable(),args:['auth','login']};
+    const authenticationMode=this.options.setupToken?.status().mode||'claude-code';
+    const authenticationCommand={executable:this.options.command||claudeExecutable(),args:authenticationMode==='setup-token'?['setup-token']:['auth','login']};
+    let tokenEnvironment=this.setupEnvironment();
+    try{if(tokenEnvironment)tokenEnvironment=await tokenEnvironment;}catch(error){return {provider:'claude',authenticationMode,authenticationCommand,available:false,models:[],error:error.message};}
+    const client=this.client(['--no-session-persistence','--system-prompt','Proteus capability discovery.'],undefined,null,tokenEnvironment||{});let status;
     try{
       const result=await client.initialize();const account=result.account||{};
       const available=claudeAccountAvailable(account);
-      status={provider:'claude',authenticationCommand,available,models:(result.models||[]).map(m=>claudeModel(m,result)),error:available?null:'Sign in to Claude Code on this computer with claude auth login. The Claude app account is separate.',capabilities:{steering:true,steeringMode:this.options.steerMode==='interrupt'?'interrupt-and-continue':'queued',context:'Selected instructions and skills; native Claude sessions; tool approvals through Proteus.'}};
-    }catch(error){status={provider:'claude',authenticationCommand,available:false,models:[],error:error.message};}
+      status={provider:'claude',authenticationMode,authenticationCommand,available,models:(result.models||[]).map(m=>claudeModel(m,result)),error:available?null:tokenEnvironment?'The separate Claude setup token is unavailable. Replace it in Keychain or switch authentication modes.':'Sign in to Claude Code on this computer with claude auth login. The Claude app account is separate.',capabilities:{steering:true,steeringMode:this.options.steerMode==='interrupt'?'interrupt-and-continue':'queued',context:'Selected instructions and skills; native Claude sessions; tool approvals through Proteus.'}};
+    }catch(error){status={provider:'claude',authenticationMode,authenticationCommand,available:false,models:[],error:tokenEnvironment?'Claude could not initialize with the separate setup token. Check the token or update Claude Code.':error.message};}
     try{await client.close();}catch(error){this.cleanupClients.add(client);this.cleanupError=error;status={...status,available:false,error:error.message};}
     if(this.cleanupError)status={...status,available:false,error:this.cleanupError.message};
     return status;
@@ -249,7 +275,9 @@ export class ClaudeProvider {
   async readQuota(){
     const unavailable=error=>({provider:'claude',windows:[],available:false,source:'Claude Code /usage',error});
     if(this.cleanupClients.size&&await this.retryPendingCleanup())return unavailable(this.cleanupError.message);
-    const client=this.client(['--no-session-persistence','--system-prompt','Proteus read-only account usage discovery.']);this.quotaClient=client;
+    let tokenEnvironment=this.setupEnvironment();
+    try{if(tokenEnvironment)tokenEnvironment=await tokenEnvironment;}catch(error){return unavailable(error.message);}
+    const client=this.client(['--no-session-persistence','--system-prompt','Proteus read-only account usage discovery.'],undefined,null,tokenEnvironment||{});this.quotaClient=client;
     const deadline=Date.now()+(this.options.quotaTimeoutMs??8000),remaining=()=>Math.max(1,deadline-Date.now());let quota;
     try{await client.initialize({},remaining());quota=claudeQuota(await client.request({subtype:'get_usage'},remaining()));}
     catch(error){
@@ -264,12 +292,15 @@ export class ClaudeProvider {
     const content=claudeMessageContent(prompt,attachments,this.acceptedMediaTypes);
     if(this.cleanupError)throw this.cleanupError;
     if(this.active)throw new Error('A Claude turn is already active.');
-    if(this.mcpProbe)throw new Error('Wait for the Claude MCP connection check to finish before starting this chat.');
+    if(this.mcpProbe||this.mcpProbeStarting)throw new Error('Wait for the Claude MCP connection check to finish before starting this chat.');
     const snapshot=run.schedule.context,managed=snapshot&&this.context?this.context.providerContext(snapshot):null;
     const selected=mergeManagedServers(this.selectedMcp(run),managedMcp);
     if(Object.hasOwn(selected,'proteus_app'))throw new Error('The proteus_app MCP name is reserved for Proteus document tools.');
     if(run.schedule.skillDirectories?.length&&snapshot?.includeDefaults!==false)throw new Error('For Claude select individual skills; legacy skill directories cannot be isolated.');
+    let tokenEnvironment=this.setupEnvironment();
+    if(tokenEnvironment)tokenEnvironment=await tokenEnvironment;
     if(signal.aborted)throw new Error('Cancelled');
+    if(this.mcpProbe||this.mcpProbeStarting)throw new Error('Wait for the Claude MCP connection check to finish before starting this chat.');
     const instructions=`${appInstructions}\n${scopedTools.length?'Scoped schedule: use proteus_exec for all commands. The host enforces scope, captures durable command consent and denies native shells. Preserve stable invocation operation IDs.':''}\nYou are running inside Proteus. Use only the following explicitly supplied instructions and sources. Do not discover instruction, skill, agent, or memory files automatically.\nWorkspace folders: ${[run.schedule.workspace.cwd,...(run.schedule.workspace.additionalDirectories||[]),...(permissionProfile?.().mode!=='ask'?permissionProfile?.().chatFolders||[]:[]).map(folder=>folder.path)].join('\n')}\n${managed?.instructionText||''}\n${(managed?.customAgents||[]).map(a=>`Agent ${a.displayName}:\n${a.prompt}`).join('\n\n')}\nEditor context: ${JSON.stringify(run.schedule.editorContext||null)}`;
     // A custom system prompt omits Claude Code's automatic instruction context. Settings,
     // skills, MCPs and plugins are excluded independently, while native credentials stay native.
@@ -283,8 +314,8 @@ export class ClaudeProvider {
     const appTools=[...scopedTools,...questionAttachmentTools(this,run.id),...browserTools(this.browser,run.id),...integrationTools(this.integrations,run.id),...chatControlTools(this.chatControl,run.id)];captureAppCapabilities(run,appTools,update);
     const bridge=await documentBridge(this.browser,run.id,appTools.filter(tool=>tool.name!=='proteus_open_document'));
     const configured={...selected,...(bridge?{proteus_app:bridge.config}:{})};
-    let mcpConfig;try{mcpConfig=Object.keys(configured).length?privateClaudeMcpConfig(configured,run.schedule.workspace.cwd):null;}catch(error){await bridge?.close();throw error;}
-    let client;try{client=this.client(args,run.schedule.workspace.cwd,mcpConfig?.file||null,scopedTools.length?{ENABLE_TOOL_SEARCH:'false'}:{});}catch(error){mcpConfig?.dispose();await bridge?.close();throw error;}
+    let mcpConfig;try{mcpConfig=Object.keys(configured).length?privateClaudeMcpConfig(configured,run.schedule.workspace.cwd,{setupToken:!!tokenEnvironment}):null;}catch(error){await bridge?.close();throw error;}
+    let client;try{client=this.client(args,run.schedule.workspace.cwd,mcpConfig?.file||null,{...(tokenEnvironment||{}),...(scopedTools.length?{ENABLE_TOOL_SEARCH:'false'}:{})});}catch(error){mcpConfig?.dispose();await bridge?.close();throw error;}
     this.active=client;this.activeRunId=run.id;
     let resolve,reject;const done=new Promise((a,b)=>{resolve=a;reject=b;});done.catch(()=>{});
     const calls=new Map(),initialInputId=randomUUID(),lifecycle=new ClaudeTurnLifecycle(initialInputId,calls,update);let currentId='claude',resultSeen=false,steering=null,accepting=false,activitySucceeded=false,waitingTasks=0;const approved=new Map();
@@ -362,7 +393,7 @@ export class ClaudeProvider {
         for(const block of m.message?.content||[]){if(block.type==='text'){if(run.liveMessages)delete run.liveMessages[m.message.id];emit('assistant',block.text);}if(block.type==='tool_use'){
           const tool={callId:block.id,name:block.name,summary:toolSummary(block.name,block.input),arguments:displayText(block.input,6000),status:'running',startedAt:new Date().toISOString()};calls.set(block.id,tool);emit('tool',tool.summary,{tool});}}
       }
-      if(m.type==='user')for(const block of m.message?.content||[])if(block.type==='tool_result'){const tool=calls.get(block.tool_use_id);if(tool){tool.status=block.is_error?'failed':'completed';tool.output=displayText(block.content);tool.finishedAt=new Date().toISOString();tool.durationMs=Date.now()-Date.parse(tool.startedAt);update();}}
+      if(m.type==='user')for(const block of m.message?.content||[])if(block.type==='tool_result'){const tool=calls.get(block.tool_use_id);if(tool){tool.status=block.is_error?'failed':'completed';tool.output=toolOutputText(tool.name,block.content);tool.finishedAt=new Date().toISOString();tool.durationMs=Date.now()-Date.parse(tool.startedAt);update();}}
       lifecycle.observe(m);
       if(m.type==='system'&&m.subtype==='compact_boundary')emit('system','Claude compacted conversation context.');
       if(m.type==='rate_limit_event'){
@@ -411,5 +442,5 @@ export class ClaudeProvider {
       if(cleanupError)throw cleanupError;
     }
   }
-  async close(){const results=await Promise.allSettled([...new Set([this.active,this.mcpProbe,this.quotaClient,...this.cleanupClients].filter(Boolean))].map(client=>client.close()));const failed=results.find(result=>result.status==='rejected');if(failed){this.cleanupError=failed.reason;throw failed.reason;}}
+  async close(){this.runtimeGeneration++;const results=await Promise.allSettled([...new Set([this.active,this.mcpProbe,this.quotaClient,...this.cleanupClients].filter(Boolean))].map(client=>client.close()));const failed=results.find(result=>result.status==='rejected');if(failed){this.cleanupError=failed.reason;throw failed.reason;}}
 }

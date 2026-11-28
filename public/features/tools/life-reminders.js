@@ -2,11 +2,20 @@ import {fitViewportColumns} from '../../shared/ui/viewport-columns.js';
 import {mountDatePicker} from '../../shared/ui/date-picker.js';
 import {reminderListStyle} from './reminder-list-style.js';
 import {createFeatureWorkspaceTabs} from '../../shared/navigation/feature-workspace-tabs.js';
-import {reminderDue,reminderWallTime} from './reminder-dates.js';
+import {formatReminderDue,reminderDue,reminderWallTime} from './reminder-dates.js';
 import {mountReminderImport} from './reminder-import.js';
+import {obsidianLinks} from '../../shared/navigation/obsidian-links.js';
 export const reminderIcon='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 6 2 2 3-4M11 6h10M3 13h4M11 13h10M3 20h4M11 20h10"/></svg>';
 // Shared desktop/website controller. Draft and retry identity stay in memory, bound to one account.
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function noteMarkup(text) {
+  let markup = '', end = 0;
+  for (const link of obsidianLinks(text)) {
+    markup += escape(text.slice(end, link.index)) + `<a href="${escape(link.source)}">${escape(link.label)}</a>`;
+    end = link.index + link.length;
+  }
+  return markup + escape(text.slice(end));
+}
 const glyph=path=>'<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="'+path+'"/></svg>';
 const icons={open:glyph('M20 12a8 8 0 1 1-16 0a8 8 0 1 1 16 0'),completed:glyph('m5 12 4 4L20 5'),deleted:glyph('M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7'),save:glyph('M4 3h13l4 4v14H3V3h1M7 3v6h10V3M7 21v-8h10v8'),cancel:glyph('m9 4-5 5 5 5M4 9h10a6 6 0 0 1 0 12')};
 export function mountReminders(host,options){
@@ -17,7 +26,7 @@ export function mountReminders(host,options){
  const masterView=mountReminderOverview(master,{...options,isCurrent:valid,onOpen:id=>void open(id),onBrowse:listId=>void open(null,listId),onImport:options.write?()=>importer.open():null});
  const navigation=createFeatureWorkspaceTabs({title:'Reminders',label:'Reminder tabs',tabs:()=>[{id:'master',title:'Reminders'},...[...tabs].map(([id,tab])=>({id,title:tab.view?.title()||'Reminders',closable:true,reminderId:tab.reminderId||id}))],selected:()=>selected,select:show,close:id=>{const tab=tabs.get(id);if(!tab.view.canClose())return;tab.view.destroy();tabs.delete(id);if(selected===id)show('master');},resources:options.contentTabs});
  const nav=navigation.bar;host.replaceChildren(nav,body);
- if(options.write)importer=mountReminderImport(host,{write:options.write,refresh:()=>masterView.refresh(),isCurrent:valid});
+ if(options.write)importer=mountReminderImport(host,{write:options.write,read:options.read,scopes:options.scopes,refresh:()=>masterView.refresh(),isCurrent:valid});
  function drawTabs(){navigation.render();}
  function show(id){if(!valid())return;selected=id;body.replaceChildren(id==='master'?master:tabs.get(id).host);drawTabs();void(id==='master'?masterView:tabs.get(id).view).refresh();}
  async function open(id,listId){
@@ -88,8 +97,8 @@ export function mountReminderWorkbench(host,{read:readBase,write,linkFor=id=>'/l
    (query.listId&&query.listId!==data.inboxId?'<button data-list-rename>Rename list</button><button data-list-delete>Delete list (move to Inbox)</button>':'')+'</div>'+
    '<div class="life-reminder-list">'+(data.items||[]).map(r=>{
     const style=reminderListStyle(lists.find(x=>x.id===r.listId)),action=r.deletedAt?'restore':r.completedAt?'reopen':'complete',actionTitle={restore:'Restore',reopen:'Reopen',complete:'Complete'}[action];
-    const due=r.dueKind==='date'?r.dueDate+' · date only':r.dueKind==='datetime'?new Intl.DateTimeFormat(undefined,{timeZone:r.timeZone,dateStyle:'medium',timeStyle:'short'}).format(new Date(r.dueAt)):'No due date';
-    return '<article data-card="'+escape(r.id)+'" aria-current="'+(draft?.id===r.id?'true':'false')+'" class="reminder-card tone-'+style.tone+(r.completedAt?' completed':'')+'"><button class="reminder-completion" data-action="'+action+'" data-id="'+escape(r.id)+'" aria-label="'+actionTitle+'" title="'+actionTitle+' '+escape(r.title)+'"><span aria-hidden="true">'+(r.completedAt?'✓':r.deletedAt?'↶':'')+'</span></button><div class="reminder-card-content"><button class="reminder-title" data-edit="'+escape(r.id)+'" data-link-preview="'+escape(linkFor(r.id))+'">'+escape(r.title)+'</button>'+(r.notes?'<p class="reminder-notes">'+escape(r.notes)+'</p>':'')+'<div class="reminder-meta"><span class="reminder-list-badge">'+style.icon+escape(listName(r.listId))+'</span>'+scopeChip(r)+'<span>'+escape(due)+'</span></div></div></article>';
+    const due=formatReminderDue(r,data.timeZone);
+    return '<article data-card="'+escape(r.id)+'" aria-current="'+(draft?.id===r.id?'true':'false')+'" class="reminder-card tone-'+style.tone+(r.completedAt?' completed':'')+'"><button class="reminder-completion" data-action="'+action+'" data-id="'+escape(r.id)+'" aria-label="'+actionTitle+'" title="'+actionTitle+' '+escape(r.title)+'"><span aria-hidden="true">'+(r.completedAt?'✓':r.deletedAt?'↶':'')+'</span></button><div class="reminder-card-content"><button class="reminder-title" data-edit="'+escape(r.id)+'" data-link-preview="'+escape(linkFor(r.id))+'">'+escape(r.title)+'</button>'+(r.notes?'<p class="reminder-notes">'+noteMarkup(r.notes)+'</p>':'')+'<div class="reminder-meta"><span class="reminder-list-badge">'+style.icon+escape(listName(r.listId))+'</span>'+scopeChip(r)+'<span>'+escape(due)+'</span></div></div></article>';
    }).join('')+(!(data.items||[]).length?'<div class="reminder-empty"><span aria-hidden="true">✓</span><h3>'+escape(statuses.size===1&&statuses.has('completed')?'No completed reminders':'A little room to breathe')+'</h3><p>'+escape(statuses.size===1&&statuses.has('open')?'No open reminders in this view. Change the list or Status filter to see other items.':'No reminders match these filters.')+'</p></div>':'')+'</div>'+
    '<div class="actions reminder-pagination"><button data-previous '+((data.page||1)<=1?'disabled':'')+'>Previous</button><span>'+escape(data.total)+' reminders · page '+escape(data.page||1)+'</span><button data-next '+((data.page||1)*100>=data.total?'disabled':'')+'>Next</button></div>'+'</div><aside class="reminder-detail"><p role="status" aria-live="polite"></p><div data-editor><div class="reminder-detail-empty"><h3>Choose a reminder</h3><p>Select an item to see its notes and due date, or add one to this list.</p></div></div></aside>';
   host.querySelectorAll('[data-reminder-list]').forEach(el=>el.onclick=()=>{query={...query,listId:el.dataset.reminderList,page:1};if(!query.listId)delete query.listId;void refresh();});
@@ -163,7 +172,7 @@ export function mountReminderWorkbench(host,{read:readBase,write,linkFor=id=>'/l
  const leaving=()=>saveDraft();window.addEventListener('pagehide',leaving);document.addEventListener('visibilitychange',foreground);
  const disposeViewport=fitViewportColumns(host);const timer=setInterval(foreground,30000);
  void refresh();
- return {refresh,open:selectReminder,title:()=>draft?.title,canClose(){if(busy||operation){status('Resolve the unconfirmed save before closing this tab.');return false;}if(dirty&&!confirm('Discard unsaved reminder changes and close this tab?'))return false;discarded=true;if(storageKey)localStorage.removeItem(storageKey);return true;},destroy(){disposeViewport();saveDraft();disposed=true;clearInterval(timer);document.removeEventListener('visibilitychange',foreground);window.removeEventListener('pagehide',leaving);}};
+ return {refresh,open:selectReminder,title:()=>draft?.title||(query.listId?data?.lists?.find(list=>list.id===query.listId)?.name:null)||'All Items',canClose(){if(busy||operation){status('Resolve the unconfirmed save before closing this tab.');return false;}if(dirty&&!confirm('Discard unsaved reminder changes and close this tab?'))return false;discarded=true;if(storageKey)localStorage.removeItem(storageKey);return true;},destroy(){disposeViewport();saveDraft();disposed=true;clearInterval(timer);document.removeEventListener('visibilitychange',foreground);window.removeEventListener('pagehide',leaving);}};
 }
 
 // The persistent master is a bounded dashboard, not another item editor. Counts
@@ -180,7 +189,7 @@ export function mountReminderOverview(host,{read,isCurrent=()=>true,onOpen,onBro
    const today=new Intl.DateTimeFormat('en-CA',{timeZone:open.timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
    const date=row=>row.dueKind==='date'?row.dueDate:row.dueAt?new Intl.DateTimeFormat('en-CA',{timeZone:open.timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(row.dueAt)):'';
    const due=open.items.filter(row=>date(row)),overdue=due.filter(row=>date(row)<today),todayItems=due.filter(row=>date(row)===today),upcoming=due.filter(row=>date(row)>today);
-   const cards=(rows,empty)=>rows.slice(0,6).map(row=>'<button class="reminder-overview-item" data-open="'+escape(row.id)+'"><strong>'+escape(row.title)+'</strong><span>'+escape((open.lists.find(list=>list.id===row.listId)?.name||'Inbox')+' · '+(date(row)||'No due date'))+'</span></button>').join('')||'<p class="note">'+empty+'</p>';
+   const cards=(rows,empty)=>rows.slice(0,6).map(row=>'<button class="reminder-overview-item" data-open="'+escape(row.id)+'"><strong>'+escape(row.title)+'</strong><span>'+escape((open.lists.find(list=>list.id===row.listId)?.name||'Inbox')+' · '+formatReminderDue(row,open.timeZone))+'</span></button>').join('')||'<p class="note">'+empty+'</p>';
    host.className='reminder-overview';
    host.innerHTML='<header class="heading"><div><h1>Reminders</h1><p class="muted">A clear view of what comes next.</p></div><div class="actions"><button data-browse>All Items</button><button data-refresh aria-label="Refresh reminders">↻</button></div></header><div class="reminder-summary"><button data-browse><span>Open</span><strong>'+escape(open.total)+'</strong></button><button data-browse><span>Lists</span><strong>'+open.lists.length+'</strong></button><button data-browse><span>Completed</span><strong>'+escape(done.total)+'</strong></button></div><div class="reminder-overview-grid"><section><h2>'+(overdue.length?'Needs attention':'Today')+'</h2>'+cards(overdue.length?overdue:todayItems,'Nothing due today in this view. Make space for your next step.')+'</section><section><h2>Upcoming</h2>'+cards(upcoming,'No upcoming dates in this view.')+'</section><section><h2>Lists</h2><div class="reminder-overview-lists">'+open.lists.map(list=>{const style=reminderListStyle(list);return '<button class="reminder-list-choice tone-'+style.tone+'" data-list="'+escape(list.id)+'"><span class="reminder-list-icon">'+style.icon+'</span>'+escape(list.name)+'</button>';}).join('')+'</div></section><section><h2>Next steps</h2>'+cards(open.items,'No open reminders. Add one in All Items.')+'</section></div>';
    if(onImport&&!open.readOnly){const button=document.createElement('button');button.textContent='Import reminders';button.onclick=onImport;host.querySelector('.heading .actions').prepend(button);}

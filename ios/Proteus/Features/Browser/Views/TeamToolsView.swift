@@ -113,6 +113,7 @@ struct TeamBrowserView: View {
     // A containing project/chat/main strip owns its selected child. Render that
     // identity directly rather than waiting for a second scoped-selection value.
     var tabID: String? = nil
+    var orderedBrowserIDs: [String]? = nil
     var featureChrome = false
     var onBackToList: (() -> Void)? = nil
     var newTabOptions: [NativeNewTabAction] = []
@@ -148,29 +149,24 @@ struct TeamBrowserView: View {
     private var accountRefreshIdentity: String { [scope, selectedID ?? "", life.accountIdentity, String(addressFocused)].joined(separator: ":") }
 
     @ViewBuilder private func browserTabMenu(_ tab: BrowserDescriptor) -> some View {
-                            NativeBrowserDuplicateActions(id: tab.id)
+                            NativeBrowserTabActions(id: tab.id)
                             Button("Move left", systemImage: "arrow.left") { shared.shiftBrowser(tab.id, by: -1) }.disabled(tabs.first?.id == tab.id)
                             Button("Move right", systemImage: "arrow.right") { shared.shiftBrowser(tab.id, by: 1) }.disabled(tabs.last?.id == tab.id)
-                            if !tab.incognito { Button(tab.persist ? "Do not persist tab" : "Persist tab", systemImage: "pin") { shared.persistBrowser(tab.id, enabled: !tab.persist) } }
-                            Button("Unload") { shared.unload(tab.id) }
-                            Button("Close") { shared.close(tab.id) }
-                            Button("Close other tabs") { for other in tabs where other.id != tab.id { shared.close(other.id) } }.disabled(tabs.count < 2)
-                            Button("Close tabs to the right") { if let index = tabs.firstIndex(where: { $0.id == tab.id }) { for other in tabs.dropFirst(index + 1) { shared.close(other.id) } } }.disabled(tabs.last?.id == tab.id)
                             }
     private func browserTabChip(_ tab: BrowserDescriptor) -> some View {
                     HStack(spacing: 8) {
-                        Button { shared.select(tab.id, in: scope) } label: { NativeContentTabLabel(title: shared.browserLabel(tab), symbol: "globe", icon: shared.browserFavicon(tab.id)) }
+                        NativeTabSelectButton(id: tab.id) { shared.select(tab.id, in: scope) } label: { NativeContentTabLabel(title: shared.browserLabel(tab), symbol: "globe", icon: shared.browserFavicon(tab.id)) }
                             .lineLimit(1).accessibilityIdentifier("browser-tab-select-" + tab.id).accessibilityLabel(tab.title.isEmpty ? "New tab" : tab.title)
                             .accessibilityValue(selectedID == tab.id ? "Active" : "Inactive")
                             .accessibilityAddTraits(selectedID == tab.id ? .isSelected : [])
                         Button { shared.close(tab.id) } label: { Image(systemName: "xmark").font(.caption2) }.accessibilityLabel("Close " + (tab.title.isEmpty ? "browser tab" : tab.title))
-                    }.id(tab.id).padding(12).background(selectedID == tab.id ? NativeTheme.accent.opacity(0.08) : .clear)
-                        .overlay(alignment: .bottom) { Rectangle().fill(selectedID == tab.id ? NativeTheme.accent : .clear).frame(height: 2) }
+                    }.padding(12).background(selectedID == tab.id ? NativeTheme.accent.opacity(0.08) : .clear)
+                        .overlay(alignment: .bottom) { Rectangle().fill(selectedID == tab.id ? NativeTheme.accent : .clear).frame(height: 2) }.id(tab.id)
                         .draggable(tab.id).dropDestination(for: String.self) { ids, _ in guard let source = ids.first, tabs.contains(where: { $0.id == source }) else { return false }; shared.moveBrowser(source, before: tab.id); return true }
 .contextMenu { browserTabMenu(tab) }
     }
     @ViewBuilder private var browserTabStrip: some View {
-            if showTabs && (!NativePhonePreview.enabled || !phoneChrome.controlsHidden) { HStack(spacing: 0) { NativeTabStrip(ids: tabs.map(\.id), selection: selectedID) { HStack(spacing: 0) {
+            if showTabs && (!NativePhonePreview.enabled || !phoneChrome.controlsHidden) { HStack(spacing: 0) { NativeTabStrip(ids: tabs.map(\.id), selection: selectedID, revealRevision: phoneChrome.tabRevealRevision(in: scope, selection: selectedID)) { HStack(spacing: 0) {
                 ForEach(tabs) { tab in
                     browserTabChip(tab)
                     Divider().frame(height: 24)
@@ -306,7 +302,7 @@ struct TeamBrowserView: View {
         .onChange(of: phoneAreaActive) { _, active in if NativePhonePreview.enabled { if active { phoneChrome.browserSurfaceScope = scope } else if phoneChrome.browserSurfaceScope == scope { phoneChrome.browserSurfaceScope = nil } }; if NativePhonePreview.enabled && active { phoneChrome.currentID = selectedID.map { "browser:" + $0 } ?? ""; phoneChrome.browserOwnsBack = navigation.canGoBack } }
         .task(id: selectedID) { while !Task.isCancelled { do { try await Task.sleep(for: .seconds(20)) } catch { return }; guard phoneAreaActive else { continue }; if let selectedID { shared.scheduleBrowserPreview(selectedID) } } }
         .simultaneousGesture(DragGesture(minimumDistance: 1).onEnded { _ in if let selectedID { shared.scheduleBrowserPreview(selectedID) } })
-        .onDisappear { if NativeDesignPreview.enabled { if let selectedID { shared.captureBrowserPreview(selectedID) }; phoneChrome.browserOwnsBack = false; if phoneChrome.browserSurfaceScope == scope { phoneChrome.browserSurfaceScope = nil } } }
+        .onDisappear { if NativeDesignPreview.enabled { phoneChrome.browserOwnsBack = false; if phoneChrome.browserSurfaceScope == scope { phoneChrome.browserSurfaceScope = nil } } }
     }
     private var navigationHistorySheet: some View {
             NavigationStack {
@@ -374,10 +370,7 @@ struct TeamBrowserView: View {
                 ForEach(shared.browserProfiles, id: \.self) { profile in Button("New browser tab · " + profile["name"].string, systemImage: "plus") { shared.open(nil, scope: scope, profileId: profile["id"].string) } }
                 }
                 if let tab = selectedTab {
-                    NativeBrowserDuplicateActions(id: tab.id)
-                    if !tab.incognito { Button(tab.persist ? "Do not persist tab" : "Persist tab", systemImage: "pin") { shared.persistBrowser(tab.id, enabled: !tab.persist) } }
-                    Button("Unload page", systemImage: "pause.circle") { shared.unload(tab.id) }
-                    Button("Close tab", systemImage: "xmark") { shared.close(tab.id) }
+                    NativeBrowserTabActions(id: tab.id, orderedBrowserIDs: orderedBrowserIDs)
                 }
             } label: { Image(systemName: "ellipsis.circle").frame(maxWidth: .infinity).frame(height: 38).contentShape(Rectangle()) }.accessibilityLabel("More browser options").accessibilityIdentifier("phone-browser-more")
             if !featureChrome { Button { showOverview() } label: { NativeTabOverviewIcon().frame(maxWidth: .infinity).frame(height: 38).contentShape(Rectangle()) }.accessibilityLabel("Tab overview").accessibilityIdentifier("browser-tab-overview") }
@@ -409,7 +402,7 @@ struct TeamBrowserView: View {
                 .highPriorityGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in historyDirection = false })
             Button { if let id = selectedID { navigation.isLoading ? shared.stopBrowser(id) : shared.refreshBrowser(id) } } label: { Image(systemName: navigation.isLoading ? "xmark" : "arrow.clockwise").frame(minWidth: 44, minHeight: 44) }.frame(width: 44, height: 44).contentShape(Rectangle()).disabled(selectedTab?.url == nil).accessibilityLabel(navigation.isLoading ? "Stop loading" : "Refresh page").accessibilityIdentifier("browser-refresh")
             }
-            TextField("Search or enter URL", text: $text).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).submitLabel(.go).focused($nativeAddressFocused)
+            TextField("Search or enter URL", text: $text).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.webSearch).submitLabel(.go).focused($nativeAddressFocused)
                 .modifier(NativeAddressGhost(text: $text, sites: addressSites, focused: addressFocused, submit: { navigate() }))
                 .font(.system(size: 14)).foregroundStyle(colorScheme == .dark ? Color.white : Color.primary).padding(.horizontal, 10).frame(height: 34).background(field, in: RoundedRectangle(cornerRadius: 6)).accessibilityIdentifier("browser-address")
             Button { if let tab = selectedTab { shared.webView(tab).findInteraction?.presentFindNavigator(showingReplace: false) } } label: { Image(systemName: "magnifyingglass") }.accessibilityLabel("Find in page").keyboardShortcut("f", modifiers: .command).disabled(selectedTab?.url == nil)
@@ -471,7 +464,7 @@ struct TeamBrowserView: View {
                     }
                 }
                 HStack {
-                    TextField("https://example.com", text: $text).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).submitLabel(.go).focused($homeAddressFocused).modifier(NativeAddressGhost(text: $text, sites: addressSites, focused: homeAddressFocused, submit: { navigate() })).accessibilityLabel("Website address or filter history").accessibilityIdentifier("new-tab-address")
+                    TextField("https://example.com", text: $text).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.webSearch).submitLabel(.go).focused($homeAddressFocused).modifier(NativeAddressGhost(text: $text, sites: addressSites, focused: homeAddressFocused, submit: { navigate() })).accessibilityLabel("Website address or filter history").accessibilityIdentifier("new-tab-address")
                     Button { navigate() } label: { Image(systemName: "arrow.turn.down.right").frame(width: 44, height: 44) }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityLabel("Open address")
                 }.padding(.leading, 14).background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 12))
                 Picker("Search engine", selection: $engine) { ForEach(["Google", "DuckDuckGo", "Bing"], id: \.self) { Text($0).tag($0) } }.pickerStyle(.segmented)
@@ -615,6 +608,9 @@ struct NativeBrowser: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView { let view = shared.webView(tab); view.navigationDelegate = context.coordinator; view.uiDelegate = context.coordinator; context.coordinator.attachPinch(to: view); if pullToRefresh { context.coordinator.installRefresh(on: view) }; if let linkView = view as? NativeLinkWebView { linkView.linkActions = { [weak coordinator = context.coordinator, weak view] url in guard let coordinator, let view else { return [] }; return coordinator.linkMenuActions(url, in: view) } }; return view }
     func updateUIView(_ view: WKWebView, context: Context) { context.coordinator.onOverview = onOverview; context.coordinator.onChromeToggle = onChromeToggle; context.coordinator.onChromeVisibility = onChromeVisibility; context.coordinator.onPinchChanged = onPinchChanged; context.coordinator.onPinchEnded = onPinchEnded }
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        if coordinator.shared.isCurrentBrowserView(view, id: coordinator.id) {
+            coordinator.shared.captureBrowserPreview(coordinator.id, leavingView: true)
+        }
         if view.navigationDelegate === coordinator { view.navigationDelegate = nil }
         if view.uiDelegate === coordinator { view.uiDelegate = nil }
         coordinator.detachRefresh(from: view)
@@ -764,7 +760,24 @@ struct NativeBrowser: UIViewRepresentable {
         /// N11-25: iOS reclaims web content processes of background apps. Recover the same tab
         /// (saved snapshot or live reload, keeping its reading position) instead of a blank page.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { shared.browserContentTerminated(id, view: webView) }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { guard shared.isCurrentBrowserView(webView, id: id) else { return }; if let activeNavigation, activeNavigation !== navigation { return }; activeNavigation = navigation; initialPageZoom = webView.scrollView.zoomScale; shared.restoreBrowserReadingPosition(id); shared.captureBrowserPreview(id); if shared.browserSavedPages[id] != nil { return }; shared.captureBrowserPage(id); Task { await shared.captureBrowserFavicon(id) }; guard let url = webView.url else { return }; shared.completeBrowserNavigation(url, title: webView.title ?? url.host ?? "Browser", in: id, nativePosition: webView.backForwardList.backList.count); if shared.browserTabs.first(where: { $0.id == id })?.profileId == "default" { Task { await shared.record(url, title: webView.title ?? url.host ?? "Browser", life: life) } } }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard shared.isCurrentBrowserView(webView, id: id), let url = webView.url else { return }
+            if let activeNavigation, activeNavigation !== navigation { return }
+            activeNavigation = navigation
+            initialPageZoom = webView.scrollView.zoomScale
+            shared.restoreBrowserReadingPosition(id)
+            defer {
+                shared.captureBrowserPreview(id)
+                shared.scheduleBrowserPreview(id)
+            }
+            guard shared.browserSavedPages[id] == nil else { return }
+            shared.completeBrowserNavigation(url, title: webView.title ?? url.host ?? "Browser", in: id, nativePosition: webView.backForwardList.backList.count)
+            shared.captureBrowserPage(id)
+            Task { await shared.captureBrowserFavicon(id) }
+            if shared.browserTabs.first(where: { $0.id == id })?.profileId == "default" {
+                Task { await shared.record(url, title: webView.title ?? url.host ?? "Browser", life: life) }
+            }
+        }
         private func failed(_ navigation: WKNavigation?, view: WKWebView, error: Error) { guard shared.isCurrentBrowserView(view, id: id) else { return }; if (error as NSError).code == NSURLErrorCancelled { return }; if let activeNavigation, activeNavigation !== navigation { return }; activeNavigation = navigation; shared.failBrowserNavigation(id, currentURL: view.url) }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(navigation, view: webView, error: error) }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(navigation, view: webView, error: error) }
@@ -790,7 +803,11 @@ struct BrowserTabOverview: View {
                         VStack(alignment: .leading, spacing: 12) {
                             Button { shared.select(tab.id, in: scope); close() } label: {
                                 VStack(alignment: .leading, spacing: 12) {
-                                    Group { if let preview = shared.browserPreview(tab.id) { Image(uiImage: preview).resizable().scaledToFill() } else { Group { if let icon = shared.browserFavicon(tab.id) { Image(uiImage: icon).resizable().scaledToFit().frame(width: 32, height: 32) } else { Image(systemName: tab.url == nil ? "house" : "globe").font(.largeTitle) } } } }.frame(maxWidth: .infinity).frame(height: 110).clipped().background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                                    NativeBrowserThumbnail(id: tab.id) {
+                                        if let icon = shared.browserFavicon(tab.id) {
+                                            Image(uiImage: icon).resizable().scaledToFit().frame(width: 32, height: 32)
+                                        } else { Image(systemName: tab.url == nil ? "house" : "globe").font(.largeTitle) }
+                                    }.frame(maxWidth: .infinity).frame(height: 110).clipped().background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                                     Text(shared.browserLabel(tab)).font(.headline).lineLimit(2)
                                     Text(tab.url.flatMap { SharedAppStore.safeURL($0)?.absoluteString } ?? (tab.url == nil ? "Browsing home" : "Private page · not saved")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())

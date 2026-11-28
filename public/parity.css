@@ -300,3 +300,10 @@ body.sidebar-minimized:has(#sidebar:hover) #workspace,body.sidebar-minimized:has
 .browser-retained-page{align-self:stretch;flex:1;min-width:0;min-height:0;margin:0;overflow:auto;background:var(--proteus-bg)}
 .browser-retained-page figcaption{position:sticky;top:0;padding:6px 12px;background:var(--proteus-panel);color:var(--proteus-muted);border-bottom:1px solid var(--proteus-line);font-size:12px}
 .browser-retained-page img{display:block;width:100%;height:auto}
+.chat-resource-heading{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;margin-bottom:12px}
+.chat-resource-heading .chat-title-line{min-width:0}.chat-resource-heading h1{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}
+.chat-resource-heading .resource-heading-actions{flex:none;gap:3px;flex-wrap:nowrap}
+.chat-resource-heading [data-chat-draft-status]{min-width:0;text-align:end;overflow-wrap:anywhere}.chat-resource-heading .shared-draft-status{margin:0}
+.schedule-access-dialog{width:min(46rem,calc(100vw - 2rem));max-height:calc(100dvh - 2rem);overflow:auto}
+.schedule-access-rows{max-height:42dvh;overflow:auto}.schedule-access-rows label{display:flex;align-items:flex-start;gap:8px}
+.schedule-access-rows small{display:block;color:var(--proteus-muted)}

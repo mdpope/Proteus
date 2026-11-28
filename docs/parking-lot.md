@@ -9,13 +9,9 @@ shipped by accident: moving it into a release means adding it to that release's 
 - **Claude sign-in drops (reported Nov 15–16).** Proteus runs the Claude Code CLI/SDK and relies on
   its own Keychain credential (`Claude Code-credentials`); Proteus does not hold or refresh the
   login. Likely contributors: several Claude sessions sharing one login (concurrent refresh with
-  rotating refresh tokens), and re-login churn. Options, none implemented:
-  1. Support a long-lived token from `claude setup-token` supplied to Proteus-launched sessions
-     through the CLI's OAuth-token environment variable, stored in the Keychain by Proteus.
-  2. Serialize or reduce concurrent Claude sessions per account, and surface "sign in again" with a
-     one-click `claude auth login` instead of failing a turn.
-  3. Record the time and error of each credential failure in Logs so the cause can be established.
-  Not for the Nov 15 release.
+  rotating refresh tokens), and re-login churn. Neither cause has been confirmed. Nov 22 adds an
+  optional separate setup token on macOS. Further options include serializing sessions that use
+  the same Claude Code login and recording sanitized authentication failure categories in Logs.
 
 ## Desktop
 

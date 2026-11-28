@@ -273,7 +273,7 @@ export class PermissionStore extends PermissionProjection {
     if(request.kind==='chat-access')return operationRule(request)?[...(this.preserveInheritedDefaults?[{value:'always-tool-chat',label:'Remember this conversation access scope for this chat'}]:[]),{value:'always-tool',label:'Remember this conversation access scope for this workspace or schedule'}]:[];
     if(request.kind==='scoped-command'){
       return schedule.permissionScope?.kind==='schedule'&&isOwnerScopedCommandRequest(request)&&request.commandIdentity?.digest
-        ? [{value:'allow-schedule',label:'Allow this exact scoped command for this schedule (saved automatically)'},{value:'allow-schedule-scoped',label:'Allow command variations inside these exact sandbox folders for this schedule (saved automatically)'}] : [];
+        ? [{value:'allow-schedule',label:request.commandIdentity.input?'Allow this command with changing JSON input for this schedule':'Allow this exact scoped command for this schedule (saved automatically)'},...(request.commandIdentity.input?[]:[{value:'allow-schedule-scoped',label:'Allow command variations inside these exact sandbox folders for this schedule (saved automatically)'}])] : [];
     }
     const choices = [];
     if(schedule.permissionScope?.kind==='schedule'&&!protectedRequest(request)&&request.kind!=='shell'&&(this.folderOffer(schedule,request)||operationRule(request)&&!['chat-access','schedule-access'].includes(request.kind)))choices.push({value:'allow-schedule',label:`Allow ${this.folderOffer(schedule,request)?this.folderOffer(schedule,request).path:ruleLabel(operationRule(request))} for this schedule (saved automatically)`});
@@ -302,7 +302,7 @@ export class PermissionStore extends PermissionProjection {
     });
   }
   decide(schedule, request, profile = this.describe(schedule)) {
-    if (protectedRequest(request)) return { allowed: false, reason: request.kind==='folder-access'?'Adding folder access requires your approval.':'Enterprise policy or sandbox escape requires a direct response.' };
+    if (protectedRequest(request)) return { allowed: false, reason: request.kind==='folder-access'?'Adding folder access requires your approval.':request.kind==='terminal-access'?'Terminal access requires your approval.':'Enterprise policy or sandbox escape requires a direct response.' };
     // Connecting the selected server is a prerequisite for a specifically granted
     // tool, not permission to invoke its other tools. Each invocation still gates.
     if(request.kind==='mcp-connect'){
@@ -325,6 +325,9 @@ export class PermissionStore extends PermissionProjection {
       const target=requestedPath(request,profile);
       const folders=[...(profile.workingFolders||[]),...(profile.folders||[]),...(profile.readOnlyFolders||[]).map(path=>({path,access:'read'}))].filter(folder=>canonicalPath(folder.path,profile.cwd)===folder.path&&target&&within(target,folder.path)).sort((a,b)=>b.path.length-a.path.length||Number(a.access==='read-write')-Number(b.access==='read-write'));
       const matched=folders[0];
+      // A user-approved schedule upgrade of this exact folder supersedes its
+      // inherited read-only entry. A more specific read-only subfolder still wins.
+      if(request.kind==='write'&&matched?.access==='read'&&(profile.scheduleFolders||[]).some(folder=>folder.path===matched.path&&folder.access==='read-write'))return {allowed:true,reason:'Explicit saved schedule folder',mode:profile.mode,resolvedTarget:target,matchedRoot:matched.path,source:'schedule'};
       if(matched)return {allowed:request.kind==='read'||matched.access==='read-write',reason:matched.access==='read'?'Read-only working folder':'Workspace folder access',mode:profile.mode,resolvedTarget:target,matchedRoot:matched.path,source:'workspace'};
     }
     const scheduledRule=operationRule(request);

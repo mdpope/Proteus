@@ -14,6 +14,29 @@ function fixture(t){const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir
 test('actual host runtime denies filesystem/network escape with a clean environment',{skip:!supported},async()=>{
  const result=await qualifyScopedCommandRuntime({refresh:true});assert.equal(result.verified,true);assert.equal(result.modelTurnStarted,false);assert.equal(result.credentialIPC,'denied');
 });
+test('JSON input has separate exact consent and accepts changing data across runs',{skip:!supported},async t=>{
+ const {dir,schedule}=fixture(t);let app,step=0;const results=[];
+ t.after(async()=>{await app?.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:5});});
+ const argv=[process.execPath,'-e','const data=require("fs").readFileSync(0,"utf8");console.log(data?JSON.parse(data).receipt:"plain")'];
+ const adapter={status:async()=>({available:true,models:[{id:'fixture'}]}),run:async({scopedTools})=>{
+  const tool=scopedTools.find(tool=>tool.name==='proteus_exec');step++;
+  const result=JSON.parse(await tool.handler({operationId:randomUUID(),argv,...(step>1?{inputJson:JSON.stringify({receipt:'receipt-'+step})}:{})}));
+  assert.equal(result.exitCode,0,result.stderr);results.push(result.stdout.trim());
+ }};
+ app=await startServer({home:path.join(dir,'owner'),port:0,timers:false,withSeed:false,providers:{codex:adapter}});app.engine.schedules.save(schedule);
+ for(let i=0;i<3;i++){
+  const run=app.engine.createRun(app.engine.schedules.get(schedule.id),'manual');
+  await until(()=>run.pending||['completed','failed'].includes(run.status));
+  if(i<2){
+   assert.ok(run.pending);
+   const choices=run.pending.permissionChoices.map(choice=>choice.value);
+   if(i===0){assert.ok(choices.includes('allow-schedule-scoped'));app.engine.reply(run.id,'allow-schedule-scoped',run.pending.id);}
+   else{assert.deepEqual(choices,['allow-schedule']);app.engine.reply(run.id,'allow-schedule',run.pending.id);}
+  }else assert.equal(run.pending,null);
+  await until(()=>['completed','failed'].includes(run.status));assert.equal(run.status,'completed',JSON.stringify(run.events.slice(-2)));
+ }
+ assert.deepEqual(results,['plain','receipt-2','receipt-3']);
+});
 test('supervised native inbox command consent survives provider switch, replay and revocation',{skip:!supported},async t=>{
  const {dir,schedule}=fixture(t);let app,outputs=[],asks=0;
  t.after(async()=>{await app?.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:5});});

@@ -5,10 +5,13 @@ import {EventEmitter} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {atomicJSON,readJSON} from '../../shared/files.js';
 import {revision} from '../scheduling/schedules.js';
+import {TerminalTranscripts} from './terminal-transcripts.js';
 import {TerminalAgentAccess} from './terminal-agent.js';
+import {TerminalOutputBuffer} from './terminal-output-buffer.js';
+import {RunWriter} from '../chats/run-writer.js';
 import {ProteusTmux} from './terminal-tmux.js';
 import {defaultTerminalShell,terminalShellArgs} from './terminal-shell.js';
-const MAX_BUFFER=512*1024,MAX_INPUT=64*1024,MAX_SESSIONS=12;
+const MAX_BUFFER=512*1024,VIEW_TAIL=32*1024,MAX_INPUT=64*1024,MAX_SESSIONS=12;
 const colors=['black','red','green','yellow','blue','magenta','cyan','white','brightBlack','brightRed','brightGreen','brightYellow','brightBlue','brightMagenta','brightCyan','brightWhite'];
 const themeKeys=new Set(['background','foreground','cursor','cursorAccent','selectionBackground','selectionForeground',...colors]);
 const defaultProfile=()=>({id:'default',name:'Default shell',shell:defaultTerminalShell(),command:'',workingDirectory:'',fontFamily:'ui-monospace, SFMono-Regular, Menlo, monospace',fontSize:14,scrollback:5000,theme:{background:'#111716',foreground:'#edf2ec',cursor:'#c2e8a0'}});
@@ -42,14 +45,54 @@ export function importGhosttyProfile({configFiles=[path.join(os.homedir(),'.conf
  return {profile:validateProfile(profile),unsupported:[...unsupported].sort(),source:sources,renderer:'Ghostty VT (WebAssembly)'};
 }
 export class TerminalStore extends EventEmitter {
- constructor(home,{workspaceFiles,spawnPty,ghosttyOptions,killGroup,tmux}={}){super();if(!workspaceFiles)throw new Error('Configured workspace files are required.');this.file=path.join(home,'terminal-profiles.json');this.historyFile=path.join(home,'terminal-history.json');this.workspaceFiles=workspaceFiles;this.spawnPty=spawnPty;this.ghosttyOptions=ghosttyOptions;this.sessions=new Map();this.pendingSpawns=new Set();this.pendingCreates=new Set();this.unconfirmedStarts=new Set();this.history=new Map();this.agentAccess=new TerminalAgentAccess(this);this.historyTimer=null;this.closing=false;this.tmux=tmux||new ProteusTmux(home);this.killGroup=killGroup||((pid,signal)=>{try{process.kill(-pid,signal);}catch{}});this.loadHistory();}
+ constructor(home,{workspaceFiles,spawnPty,ghosttyOptions,killGroup,tmux}={}){
+  super();
+  if(!workspaceFiles)throw Error('Configured workspace files are required.');
+  this.file=path.join(home,'terminal-profiles.json');
+  this.historyFile=path.join(home,'terminal-history.json');
+  Object.assign(this,{workspaceFiles,spawnPty,ghosttyOptions});
+  this.sessions=new Map();this.history=new Map();
+  this.pendingSpawns=new Set();this.pendingCreates=new Set();this.unconfirmedStarts=new Set();
+  this.agentAccess=new TerminalAgentAccess(this,{home});
+  this.tmux=tmux||new ProteusTmux(home);
+  this.killGroup=killGroup||((pid,signal)=>{try{process.kill(-pid,signal);}catch{}});
+  this.closing=false;
+  this.loadHistory();
+  this.transcripts=new TerminalTranscripts(home);
+  this.pruneTranscripts();
+  const history=this.history;
+  this.historyRecord={schemaVersion:1,get items(){return [...history.values()];}};
+  Object.defineProperty(this.historyRecord,'id',{value:'terminal-history'});
+  this.historyWriter=new RunWriter({
+   fileFor:()=>this.historyFile,delayMs:2000,
+   onError:error=>this.emit('event',{type:'history-error',code:error.code||'IO_ERROR'}),
+  });
+ }
  loadHistory(){const saved=readJSON(this.historyFile,{schemaVersion:1,items:[]});if(saved.schemaVersion!==1||!Array.isArray(saved.items))return;for(const item of saved.items.slice(-32)){if(typeof item?.id!=='string'||typeof item?.profileId!=='string'||typeof item?.data!=='string')continue;this.history.set(item.id,{...item,agentShared:false,agentAccessRevision:0,data:Buffer.from(item.data).subarray(-MAX_BUFFER).toString('utf8'),status:item.status==='running'?(item.persistence==='tmux'?'detached':'exited'):item.status});}}
- saveHistory(){if(this.historyTimer){clearTimeout(this.historyTimer);this.historyTimer=null;}const items=[...this.history.values()].slice(-32);atomicJSON(this.historyFile,{schemaVersion:1,items});}
- remember(record){const {agentShared,agentAccessRevision,...saved}=this.info(record);const item={...saved,data:record.data,seq:record.seq,truncated:record.truncated};this.history.delete(record.id);this.history.set(record.id,item);while(this.history.size>32)this.history.delete(this.history.keys().next().value);if(!this.historyTimer){this.historyTimer=setTimeout(()=>this.saveHistory(),250);this.historyTimer.unref?.();}}
+ saveHistory(){this.historyWriter.writeNow(this.historyRecord);}
+ remember(record){
+  const {agentShared,agentAccessRevision,...saved}=this.info(record);
+  const captured=record.transcriptStarted&&!record.transcriptFailed;
+  const item={...saved,get data(){return captured?record.output.frame(undefined,VIEW_TAIL).data:record.output.data;},
+   seq:record.seq,truncated:record.truncated||(captured&&record.output.end>VIEW_TAIL),transcriptIncomplete:!!record.transcriptFailed};
+  this.history.delete(record.id);this.history.set(record.id,item);
+  if(this.history.size>32){this.history.delete(this.history.keys().next().value);this.pruneTranscripts();}
+  this.historyWriter.defer(this.historyRecord);
+ }
+ outputFrame(id,cursor){
+  const session=this.find(id);
+  return {...session.output.frame(cursor,VIEW_TAIL),session:this.info(session),seq:session.seq};
+ }
+ outputHistory(id,before){
+  const session=this.sessions.get(id)||this.history.get(id);
+  if(!session)throw Error('This terminal is no longer available.');
+  if(this.transcripts.outputSize(id)===null)return {...this.transcripts.legacyPageBefore(session.output?.data??session.data,before),partial:!!(session.truncated||session.transcriptFailed||session.transcriptIncomplete)};
+  return {...this.transcripts.pageBefore(id,before),partial:!!(session.transcriptFailed||session.transcriptIncomplete)};
+ }
  profiles(){const value=readJSON(this.file,{schemaVersion:1,profiles:[defaultProfile()]});if(value.schemaVersion!==1||!Array.isArray(value.profiles)||value.profiles.length<1||value.profiles.length>24)throw new Error('Invalid terminal profiles.');return {...value,profiles:value.profiles.map(validateProfile),revision:revision(value)};}
  saveProfiles(profiles,expectedRevision){if(this.profiles().revision!==expectedRevision)throw new Error('Terminal profiles changed. Reload before saving.');if(!Array.isArray(profiles)||!profiles.length||profiles.length>24)throw new Error('Keep 1–24 terminal profiles.');const value={schemaVersion:1,profiles:profiles.map(validateProfile)};if(new Set(value.profiles.map(p=>p.id)).size!==value.profiles.length)throw new Error('Terminal profile IDs must be unique.');atomicJSON(this.file,value);return this.profiles();}
  info(record){return {id:record.id,agentShared:this.agentAccess.shared(record.id),agentAccessRevision:record.agentAccessRevision||0,profileId:record.profile.id,name:record.profile.name,rootId:record.rootId,directory:record.directory,cwd:record.cwd,status:record.status,exitCode:record.exitCode,signal:record.signal,createdAt:record.createdAt,cols:record.cols,rows:record.rows,persistence:record.persistence||'process',tmuxSessionId:record.tmuxSessionId||null,tmuxSessionTag:record.tmuxSessionTag||null,appearance:{fontFamily:record.profile.fontFamily,fontSize:record.profile.fontSize,scrollback:record.profile.scrollback,theme:record.profile.theme},renderer:'Ghostty VT (WebAssembly)'};}
- list(){return [...this.history.values()].filter(item=>!this.sessions.has(item.id)).map(({data,seq,truncated,...item})=>item).concat([...this.sessions.values()].map(record=>this.info(record)));}
+ list(){return [...this.history.values()].filter(item=>!this.sessions.has(item.id)).map(item=>Object.fromEntries(Object.keys(item).filter(key=>!['data','seq','truncated'].includes(key)).map(key=>[key,item[key]]))).concat([...this.sessions.values()].map(record=>this.info(record)));}
  find(id){const session=this.sessions.get(id);if(!session)throw new Error('This terminal process is no longer available. Open a new shell to resume.');return session;}
  // Reserve before the first import/await so updates, disposal and capacity limits
  // observe the whole creation operation, not only an established PTY child.
@@ -72,7 +115,7 @@ export class TerminalStore extends EventEmitter {
    throw error;
   }finally{this.pendingCreates.delete(reservation);finish();}
  }
- async #createSession({profileId='default',rootId,directory='',cols=80,rows=24,resumeShell=false,persistence='process',tmuxSessionId=null,tmuxSessionTag=null}={},reservation){
+ async #createSession({profileId='default',rootId,directory='',cols=80,rows=24,resumeShell=false,persistence='process',tmuxSessionId=null,tmuxSessionTag=null,authorize}={},reservation){
   dimensions(cols,rows);if(typeof resumeShell!=='boolean')throw new Error('Invalid terminal restart mode.');
   if(!['process','tmux'].includes(persistence))throw new Error('Choose process or tmux persistence.');if(persistence==='process'&&tmuxSessionId)throw new Error('A tmux session needs tmux persistence.');
   const profile=this.profiles().profiles.find(p=>p.id===profileId);if(!profile)throw new Error('Choose an existing terminal profile.');
@@ -84,6 +127,7 @@ export class TerminalStore extends EventEmitter {
   const args=terminalShellArgs(profile.shell,profile.command,resumeShell);
   const spawn=this.spawnPty||(process.platform==='win32'&&persistence==='process'?(await import('./windows-terminal/proxy.js')).spawnWindowsPty:(await import('node-pty')).spawn);
   if(this.closing)throw new Error('Terminals are shutting down.');
+  authorize?.();
   if(persistence==='tmux'){
     const current=this.tmux.sessions();if(!current.available)throw new Error('tmux is not available on this computer.');
     if(tmuxSessionId){this.tmux.validate(tmuxSessionId);const selectedSession=current.managedSessions.find(item=>item.id===tmuxSessionId&&item.tag===tmuxSessionTag);if(!selectedSession)throw new Error('This Proteus tmux session identity changed or is unavailable.');if(selectedSession.attached||[...this.sessions.values()].some(item=>item.status==='running'&&item.tmuxSessionId===tmuxSessionId))throw new Error('This tmux session already has an attached viewer.');}
@@ -93,20 +137,36 @@ export class TerminalStore extends EventEmitter {
   const spawned=spawn(persistence==='tmux'?this.tmux.binary:profile.shell,persistence==='tmux'?this.tmux.attachArgs(tmuxSessionId,tmuxSessionTag):args,{name:'xterm-256color',cols,rows,cwd:selected.resolved,env,encoding:'utf8'});
   // Async guardian startup is included in disposal and capacity accounting.
   let child=spawned;if(spawned?.then){const pending=Promise.resolve(spawned).then(async value=>{if(value.ownsProcessTree&&this.closing){await value.close();throw Error('Terminals are shutting down.');}return value;});this.pendingSpawns.add(pending);try{child=await pending;}finally{this.pendingSpawns.delete(pending);}}
-  const record={id:randomUUID(),agentAccessRevision:0,profile,rootId:selected.root.id,directory:selected.relative,cwd:selected.resolved,cols,rows,child,status:'running',persistence,tmuxSessionId,tmuxSessionTag,createdAt:new Date().toISOString(),data:'',seq:0,truncated:false};this.sessions.set(record.id,record);reservation.started=true;this.remember(record);
-  record.dataSub=child.onData(data=>{if(typeof data!=='string')return;for(let i=0;i<data.length;i+=32768){const chunk=data.slice(i,i+32768);record.data+=chunk;if(Buffer.byteLength(record.data)>MAX_BUFFER){record.data=Buffer.from(record.data).subarray(-MAX_BUFFER).toString('utf8');record.truncated=true;}record.seq++;this.emit('event',{type:'data',id:record.id,seq:record.seq,data:chunk});}this.remember(record);});
-  record.exitSub=child.onExit(({exitCode,signal})=>{if(record.exitHandled)return;record.exitHandled=true;record.status='exited';if(record.closeFailed)record.closePromise=null;this.agentAccess.revoke(record.id,{closed:true});record.exitCode=exitCode;record.signal=signal;this.remember(record);this.emit('event',{type:'exit',id:record.id,session:this.info(record)});record.resolveExit?.();if(!child.ownsProcessTree){if(process.platform==='win32'){try{child.kill();}catch{}}this.killGroup(child.pid,'SIGTERM');record.killTimer=setTimeout(()=>this.killGroup(child.pid,'SIGKILL'),1000);record.killTimer.unref?.();}});
+  const record={id:randomUUID(),agentAccessRevision:0,profile,rootId:selected.root.id,directory:selected.relative,cwd:selected.resolved,cols,rows,child,status:'running',persistence,tmuxSessionId,tmuxSessionTag,createdAt:new Date().toISOString(),output:new TerminalOutputBuffer(MAX_BUFFER),seq:0,truncated:false};this.sessions.set(record.id,record);reservation.started=true;this.remember(record);
+  record.dataSub=child.onData(data=>{
+   if(typeof data!=='string'||!data)return;
+   this.transcripts.remember(record,data);
+   for(let start=0;start<data.length;){
+    let end=Math.min(data.length,start+32768);
+    if(/^[\uDC00-\uDFFF]$/.test(data[end]||''))end--;
+    const slice=data.slice(start,end);
+    // Large callback strings must not stay alive through small retained slices.
+    const chunk=data.length>MAX_BUFFER?Buffer.from(slice).toString('utf8'):slice;
+    start=end;
+    record.output.append(chunk);
+    record.truncated=record.output.start>0;
+    record.seq++;
+    this.emit('event',{type:'data',id:record.id,seq:record.seq,data:chunk});
+   }
+   this.remember(record);
+  });
+  record.exitSub=child.onExit(({exitCode,signal})=>{if(record.exitHandled)return;record.exitHandled=true;record.status='exited';this.transcripts.release(record);if(record.closeFailed)record.closePromise=null;this.agentAccess.revoke(record.id);record.exitCode=exitCode;record.signal=signal;this.remember(record);this.emit('event',{type:'exit',id:record.id,session:this.info(record)});record.resolveExit?.();if(!child.ownsProcessTree){if(process.platform==='win32'){try{child.kill();}catch{}}this.killGroup(child.pid,'SIGTERM');record.killTimer=setTimeout(()=>this.killGroup(child.pid,'SIGKILL'),1000);record.killTimer.unref?.();}});
   for(const item of [...this.sessions.values()])if(this.sessions.size>32&&item.status!=='running'&&item!==record){clearTimeout(item.killTimer);item.dataSub?.dispose();item.exitSub?.dispose();this.sessions.delete(item.id);}
   return this.info(record);
  }
- snapshot(id){const s=this.sessions.get(id);if(s)return {session:this.info(s),data:s.data,seq:s.seq,truncated:s.truncated,live:s.status==='running'};const archived=this.history.get(id);if(archived){const {data,seq,truncated,...session}=archived;const result={session,data,seq,truncated,live:false};if(archived.persistence==='tmux'&&archived.status!=='ended'&&archived.tmuxSessionId&&archived.tmuxSessionTag){try{result.detachedOutput=this.tmux.capture(archived.tmuxSessionId,archived.tmuxSessionTag);}catch(error){result.detachedOutputError=error.message;}}return result;}throw new Error('This terminal is no longer available.');}
+ snapshot(id,tail=false){const s=this.sessions.get(id);if(s)return {...(tail?s.output.frame(undefined,VIEW_TAIL):{data:s.output.data}),session:this.info(s),seq:s.seq,truncated:s.truncated,live:s.status==='running'};const archived=this.history.get(id);if(archived){const {data,seq,truncated,...session}=archived;const result={session,data:tail?data.slice(-VIEW_TAIL):data,seq,truncated,live:false};if(archived.persistence==='tmux'&&archived.status!=='ended'&&archived.tmuxSessionId&&archived.tmuxSessionTag){try{result.detachedOutput=this.tmux.capture(archived.tmuxSessionId,archived.tmuxSessionTag);}catch(error){result.detachedOutputError=error.message;}}return result;}throw new Error('This terminal is no longer available.');}
  write(id,data){const s=this.find(id);if(s.status!=='running')throw new Error('This terminal has exited.');if(typeof data!=='string'||Buffer.byteLength(data)>MAX_INPUT)throw new Error('Terminal input is limited to 64 KiB per message.');s.child.write(data);return {ok:true};}
  resize(id,cols,rows){const s=this.find(id);dimensions(cols,rows);if(s.status==='running'){s.child.resize(cols,rows);s.cols=cols;s.rows=rows;}return {ok:true};}
  async close(id){
-  this.agentAccess.revoke(id,{closed:true});
+  this.agentAccess.revoke(id);
   const session=this.sessions.get(id);
   if(!session){
-   if(this.history.delete(id)){this.saveHistory();return {ok:true};}
+   if(this.history.delete(id)){this.saveHistory();this.pruneTranscripts();return {ok:true};}
    throw new Error('This terminal is no longer available.');
   }
   if(session.closePromise)return session.closePromise;
@@ -130,7 +190,7 @@ export class TerminalStore extends EventEmitter {
    }
    if(session.killTimer)this.killGroup(session.child.pid,'SIGKILL');
    clearTimeout(session.killTimer);
-   session.dataSub?.dispose();session.exitSub?.dispose();
+   session.dataSub?.dispose();session.exitSub?.dispose();this.transcripts.release(session);
    this.sessions.delete(id);session.status=session.persistence==='tmux'?'detached':'closed';
    this.remember(session);
    return {ok:true,detached:session.persistence==='tmux',tmuxSessionId:session.tmuxSessionId||null};
@@ -144,8 +204,10 @@ export class TerminalStore extends EventEmitter {
   }
  }
  async end(id){const item=this.sessions.get(id)||this.history.get(id);if(!item)throw new Error('This terminal is no longer available.');if(item.persistence!=='tmux'||!item.tmuxSessionId)throw new Error('Only a Proteus tmux session can be ended this way.');this.tmux.end(item.tmuxSessionId,item.tmuxSessionTag);if(this.sessions.has(id))await this.close(id);const archived=this.history.get(id);if(archived){archived.status='ended';this.saveHistory();}return {ok:true,ended:true,tmuxSessionId:item.tmuxSessionId};}
- forget(id){if(this.sessions.has(id))throw new Error('Close the terminal viewer before removing its local history.');if(!this.history.delete(id))throw new Error('This terminal history is no longer available.');this.saveHistory();return {ok:true};}
- async handle(value={}){switch(value.action){case 'state':return {profiles:this.profiles(),roots:this.workspaceFiles.roots().roots,sessions:this.list(),tmux:await (this.tmux.statusAsync?.()??this.tmux.status())};case 'tmux-sessions':return this.tmux.statusAsync?.()??this.tmux.status();case 'save-profiles':return this.saveProfiles(value.profiles,value.expectedRevision);case 'import-ghostty':return importGhosttyProfile(this.ghosttyOptions);case 'create':return this.create(value);case 'agent-access':return this.agentAccess.set(value.id,value.enabled,value.expectedRevision);case 'snapshot':return this.snapshot(value.id);case 'write':return this.write(value.id,value.data);case 'resize':return this.resize(value.id,value.cols,value.rows);case 'close':return this.close(value.id);case 'end':return this.end(value.id);case 'forget':return this.forget(value.id);default:throw new Error('Unknown terminal action.');}}
+ pruneTranscripts(){const ids=new Set([...this.history.keys(),...this.sessions.keys()]);this.transcripts.prune(ids);this.agentAccess.receipts.prune(ids);}
+ saveTranscript(id,target){return this.transcripts.save(this.snapshot(id),this.sessions.get(id),target);}
+ forget(id){if(this.sessions.has(id))throw new Error('Close the terminal viewer before removing its local history.');if(!this.history.delete(id))throw new Error('This terminal history is no longer available.');this.saveHistory();this.pruneTranscripts();return {ok:true};}
+ async handle(value={}){switch(value.action){case 'state':return {profiles:this.profiles(),roots:this.workspaceFiles.roots().roots,sessions:this.list(),tmux:await (this.tmux.statusAsync?.()??this.tmux.status())};case 'tmux-sessions':return this.tmux.statusAsync?.()??this.tmux.status();case 'save-profiles':return this.saveProfiles(value.profiles,value.expectedRevision);case 'import-ghostty':return importGhosttyProfile(this.ghosttyOptions);case 'create':return this.create(value);case 'agent-access':return this.agentAccess.set(value.id,value.enabled,value.expectedRevision);case 'snapshot':return this.snapshot(value.id,value.tail===true);case 'output-frame':return this.outputFrame(value.id,value.cursor);case 'output-history':return this.outputHistory(value.id,value.before);case 'write':return this.write(value.id,value.data);case 'resize':return this.resize(value.id,value.cols,value.rows);case 'close':return this.close(value.id);case 'end':return this.end(value.id);case 'forget':return this.forget(value.id);default:throw new Error('Unknown terminal action.');}}
  updateBlockers(){
   const blockers=[];
   if(this.pendingCreates.size)blockers.push('A local terminal is still opening. Wait for startup before updating.');
@@ -159,6 +221,6 @@ export class TerminalStore extends EventEmitter {
   if(this.pendingCreates.size)await Promise.all([...this.pendingCreates].map(item=>item.finished));
   if(this.unconfirmedStarts.size)throw new Error('Terminal process cleanup is not confirmed.');
   await Promise.all([...this.sessions.keys()].map(id=>this.close(id)));
-  if(this.historyTimer)this.saveHistory();this.removeAllListeners();
+  await this.historyWriter.close(()=>this.historyRecord);this.agentAccess.receipts.close();this.removeAllListeners();
  }
 }

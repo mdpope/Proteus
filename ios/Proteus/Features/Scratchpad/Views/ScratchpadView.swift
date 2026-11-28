@@ -62,11 +62,12 @@ struct ScratchpadSidebarRecents<Row: View>: View {
         destinations.destinations.filter { destinations.remote(for: $0.id)?.connected == true }
     }
     private var recents: [Recent] {
-        owners.flatMap { host in (recentByOwner[host.id] ?? []).map { Recent(host: host, row: $0) } }
+        var seen = Set<String>()
+        return owners.flatMap { host in (recentByOwner[host.id] ?? []).map { Recent(host: host, row: $0) } }
             .enumerated().sorted {
                 let left = $0.element.row["visitedAt"].string, right = $1.element.row["visitedAt"].string
                 return left == right ? $0.offset < $1.offset : left > right
-            }.map(\.element)
+            }.map(\.element).filter { !$0.row["id"].string.isEmpty && seen.insert($0.id).inserted }
     }
     var body: some View {
         row.background {
@@ -93,13 +94,15 @@ struct ScratchpadSidebarRecents<Row: View>: View {
                     onOpen()
                 }
             } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Label(item.row["title"].string, systemImage: "note.text").lineLimit(2)
-                    Text(item.host.label).foregroundStyle(.secondary)
-                }.font(.caption)
-            }.padding(.leading).listRowBackground(Color.clear)
+                NativeSidebarRecentLabel(title: item.row["title"].string, icon: "note.text", owner: item.host.label,
+                    date: ProviderAllowance.date(item.row["visitedAt"].string))
+            }.buttonStyle(.plain).listRowBackground(Color.clear)
+                .accessibilityIdentifier("sidebar-recent-scratch-" + item.id)
         }
-        if recents.count > limit { Button("More…") { limit += 4 }.font(.caption).padding(.leading).listRowBackground(Color.clear) }
+        if recents.count > limit {
+            Button { limit += 4 } label: { NativeSidebarRecentLabel(title: "More", icon: "ellipsis") }
+                .buttonStyle(.plain).listRowBackground(Color.clear)
+        }
     }
 }
 struct LifeReminderSidebarRecents: View {
@@ -107,8 +110,24 @@ struct LifeReminderSidebarRecents: View {
     var onOpen: () -> Void
     @State private var limit = 7
     var body: some View {
-        ForEach(Array(life.reminderRecents.prefix(limit)), id: \.self) { row in Button { Task { do { let value = try await life.data(section: "reminders", query: ["id": row["id"]]); life.reminderWorkspace.openResource(value["record"]); onOpen() } catch { life.error = error.localizedDescription } } } label: { Label(row["title"].string, systemImage: "checklist").font(.caption).lineLimit(2) }.padding(.leading).listRowBackground(Color.clear) }
-        if life.reminderRecents.count > limit { Button("More…") { limit += 4 }.font(.caption).padding(.leading).listRowBackground(Color.clear) }
+        ForEach(Array(life.reminderRecents.prefix(limit)), id: \.self) { row in
+            Button {
+                Task {
+                    do {
+                        let value = try await life.data(section: "reminders", query: ["id": row["id"]])
+                        life.reminderWorkspace.openResource(value["record"])
+                        onOpen()
+                    } catch { life.error = error.localizedDescription }
+                }
+            } label: {
+                NativeSidebarRecentLabel(title: row["title"].string, icon: "checklist",
+                    date: ProviderAllowance.date(row["visitedAt"].string))
+            }.buttonStyle(.plain).listRowBackground(Color.clear)
+        }
+        if life.reminderRecents.count > limit {
+            Button { limit += 4 } label: { NativeSidebarRecentLabel(title: "More", icon: "ellipsis") }
+                .buttonStyle(.plain).listRowBackground(Color.clear)
+        }
     }
 }
 private struct ScratchpadContent: View {

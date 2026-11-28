@@ -5,10 +5,15 @@ namespace App\Services;
 use App\Models\User;
 use App\Models\Workspace;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\RecordNotFoundException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Ramsey\Uuid\Uuid;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 /** Account-owned source of truth. All callers share revisions, retry receipts and tombstones. */
 class LifeReminders
@@ -148,6 +153,9 @@ class LifeReminders
 
     public function run(User $user, string $action, array $input, string $operationId): array
     {
+        if ($action === 'bulk.update') {
+            return $this->bulkUpdate($user, $input, $operationId);
+        }
         abort_unless(in_array($action, ['create', 'update', 'complete', 'reopen', 'delete', 'restore', 'list.create', 'list.update', 'list.delete'], true), 422, 'Unknown reminder action.');
 
         return DB::transaction(function () use ($user, $action, $input, $operationId) {
@@ -250,5 +258,51 @@ class LifeReminders
 
             return $result;
         });
+    }
+
+    private function bulkUpdate(User $user, array $input, string $operationId): array
+    {
+        Validator::make($input, [
+            'items' => 'required|array|list|min:1|max:100',
+            'items.*' => 'required|array:id,expectedRevision,title,notes,listId,workspaceId,projectId,dueKind,dueDate,dueAt,timeZone',
+            'items.*.id' => 'required|uuid|distinct:ignore_case',
+            'items.*.expectedRevision' => 'required|integer|min:1',
+        ])->validate();
+        // Keep fields that the existing update path validates and applies.
+        $rows = $input['items'];
+        $hash = hash('sha256', json_encode(['bulk.update', $rows], JSON_THROW_ON_ERROR));
+
+        return DB::transaction(function () use ($user, $rows, $operationId, $hash) {
+            User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            $key = ['user_id' => $user->id, 'operation_id' => $operationId];
+            $prior = DB::table('life_reminder_operations')->where($key)->first();
+            if ($prior) {
+                abort_unless(hash_equals($prior->request_hash, $hash), 409, 'This operation ID belongs to different reminder changes.');
+
+                return json_decode($prior->result_json, true, flags: JSON_THROW_ON_ERROR);
+            }
+            $results = [];
+            foreach ($rows as $item) {
+                $id = $item['id'];
+                $itemOperation = Uuid::uuid5(Uuid::NAMESPACE_URL, 'proteus-reminder-bulk:'.$operationId.':'.strtolower($id))->toString();
+                try {
+                    $updated = $this->run($user, 'update', $item, $itemOperation);
+                    $results[] = ['id' => $id, 'ok' => true, 'record' => $updated['record']];
+                } catch (ValidationException $error) {
+                    $results[] = ['id' => $id, 'ok' => false, 'status' => 422, 'error' => $error->getMessage()];
+                } catch (ModelNotFoundException|RecordNotFoundException) {
+                    $results[] = ['id' => $id, 'ok' => false, 'status' => 404, 'error' => 'Reminder or list not found.'];
+                } catch (HttpExceptionInterface $error) {
+                    if (! in_array($error->getStatusCode(), [404, 409, 422], true)) {
+                        throw $error;
+                    }
+                    $results[] = ['id' => $id, 'ok' => false, 'status' => $error->getStatusCode(), 'error' => $error->getMessage()];
+                }
+            }
+            $result = ['ok' => true, 'results' => $results];
+            DB::table('life_reminder_operations')->insert($key + ['request_hash' => $hash, 'result_json' => json_encode($result, JSON_THROW_ON_ERROR)]);
+
+            return $result;
+        }, 3);
     }
 }

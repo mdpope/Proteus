@@ -26,6 +26,17 @@ try{
  for(const page of [first,second])await choose(page,fixture.user[0].id);
  await first.locator('#followup').fill('Unsent reply continued on another device');await until(async()=>(await second.locator('#followup').inputValue())==='Unsent reply continued on another device','existing chat reply crosses windows');
  for(const page of [first,second]){assert.equal(await page.locator('#main > .heading .shared-draft-status').count(),1);assert.equal(await page.locator('.composer .shared-draft-status').count(),0);}
- assert.deepEqual(errors,[]);console.log(JSON.stringify({passed:true,actualWindows:2,emptySetupMembership:true,setupText:true,replyText:true,conflictsRetained:true,draftTextAbsentFromInventory:true,noProviderExecution:true}));
+ const submitted='Unsent reply continued on another device plus the final keystrokes';
+ await first.locator('#followup').evaluate((composer,text)=>{
+  composer.value=text;
+  composer.dispatchEvent(new Event('input',{bubbles:true}));
+  composer.closest('.composer').querySelector('#continue').click();
+ },submitted);
+ await first.locator('.message.user').getByText(submitted,{exact:true}).waitFor();
+ const composers=async()=>Promise.all([first,second].map(page=>page.locator('#followup').inputValue()));
+ await until(async()=>(await composers()).every(text=>text===''),'accepted send clears both composers')
+  .catch(async error=>{throw new Error(error.message+' '+JSON.stringify({composers:await composers(),owner:await native((main,id)=>main.getService().sharedDrafts.get({kind:'reply',id}),fixture.user[0].id)}));});
+ assert.equal(await native((main,id)=>main.getService().sharedDrafts.get({kind:'reply',id}).text,fixture.user[0].id),'');
+ assert.deepEqual(errors,[]);console.log(JSON.stringify({passed:true,actualWindows:2,emptySetupMembership:true,setupText:true,replyText:true,conflictsRetained:true,draftTextAbsentFromInventory:true,acceptedSendClearsBothDrafts:true}));
 }catch(error){console.error(JSON.stringify({errors}));throw error;}
 finally{await app?.close().catch(()=>{});await fixture.cleanup();}

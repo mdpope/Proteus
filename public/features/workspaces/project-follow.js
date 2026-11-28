@@ -4,11 +4,23 @@
 // presentation can predate a click while a project join hydrates asynchronously.
 // Paired computers retain same-scope presentation following.
 export function acceptsProjectPresentation(value,scope){return !!scope.hostId||!value?.actor?.startsWith('local:');}
-export function createProjectFollower({ current, read, apply, request, sync, now=Date.now, clientId=crypto.randomUUID(), acceptPresentation=()=>true, onError=()=>{} }) {
+export function createProjectFollower({ current, read, apply, request, sync, now=Date.now, clientId=crypto.randomUUID(), shared=false, onControl=()=>{}, acceptPresentation=()=>true, onError=()=>{} }) {
   let active=null, generation=0, sequence=0, revision=0, epoch=null, signature='', timer, lease, busy=false, dirty=false, applying=false, disposed=false, intent=0,settledIntent=0, pendingEvent=null,pendingIntent=0,lastPresentation=0,seed=false;
+  let control=null, controlEpoch=null, changingControl=false;
   const unsupported=new Set(),humanOperations=new Set();
   const key=scope=>scope?JSON.stringify([scope.hostId||'',scope.scope,scope.id]):'';
-  const call=(scope,action,extra={})=>Promise.resolve(request(scope,{...scope,hostId:undefined,action,clientId,...extra})).then(value=>acceptPresentation(value,scope)?value:{...value,state:null,ignored:true});
+  const isController=()=>!!control?.enabled&&control.controller?.endsWith(':'+clientId);
+  const applicable=(value,scope)=>shared&&(!value.control?.enabled||isController())?false:acceptPresentation(value,scope);
+  const call=(scope,action,extra={})=>Promise.resolve(request(scope,{...scope,hostId:undefined,action,clientId,...extra}));
+  function observeControl(value,scope){
+    if(!shared||!value?.control||key(scope)!==key(active)||key(current())!==key(active))return false;
+    if(value.epoch===controlEpoch&&control&&value.control.revision<control.revision)return false;
+    if(value.epoch!==controlEpoch||value.control.revision!==control?.revision){
+      control=value.control;controlEpoch=value.epoch;signature='';pendingEvent=null;seed=isController();
+      onControl();schedule(true);
+    }
+    return true;
+  }
   const identity=state=>JSON.stringify([state?.tabId,state?.childTabId,state?.page,state?.browser?.url,state?.browser?.entryId]);
   const needsSync=state=>!signature||identity(state)!==identity(JSON.parse(signature));
   // Passive descriptor changes cannot overwrite positions for the same presentation.
@@ -18,8 +30,8 @@ export function createProjectFollower({ current, read, apply, request, sync, now
     if(disposed||humanOperations.size||expectedIntent!==intent||!scope||key(scope)!==key(active)||key(current())!==key(active)||!value?.state)return;
     if(value.epoch===epoch&&value.revision<=revision)return;
     epoch=value.epoch;revision=value.revision;
-    const appliedGeneration=generation;
-    const isCurrent=()=>!disposed&&!humanOperations.size&&appliedGeneration===generation&&expectedIntent===intent&&key(current())===key(scope)&&key(active)===key(scope)&&epoch===value.epoch&&revision===value.revision;
+    const appliedGeneration=generation, appliedControl=control;
+    const isCurrent=()=>!disposed&&!humanOperations.size&&appliedGeneration===generation&&appliedControl===control&&expectedIntent===intent&&key(current())===key(scope)&&key(active)===key(scope)&&epoch===value.epoch&&revision===value.revision;
     applying=true;
     try { await apply(scope,value.state,{current:isCurrent});if(isCurrent()){const state=await read(scope);if(isCurrent()){signature=JSON.stringify(state);settledIntent=expectedIntent;}} }
     finally { applying=false; }
@@ -32,21 +44,35 @@ export function createProjectFollower({ current, read, apply, request, sync, now
       if(scope&&unsupported.has(key(scope)))return;
       if(key(scope)!==key(active)) {
         const old=active;active=scope;const token=++generation;revision=0;epoch=null;signature='';pendingEvent=null;seed=false;clearInterval(lease);
+        control=null;controlEpoch=null;onControl();
         workGeneration=generation;
-        if(old){void call(old,'leave').catch(()=>{});await sync(old);}
+        if(old){void call(old,'leave').catch(()=>{});if(!shared)await sync(old);}
         if(!scope||disposed)return;
-        const before=intent;const value=await call(scope,'join');
+        const before=intent;const value=await call(scope,shared?'watch':'join');
         if(token!==generation||key(current())!==key(scope))return;
-        await sync(scope);
+        if(shared&&!value?.control)throw Error('Unsupported shared Follow on this owner.');
+        if(shared)observeControl(value,scope);
+        if(!shared||value.state&&applicable(value,scope))await sync(scope);
         if(disposed||token!==generation||key(current())!==key(scope))return;
-        if(before===intent&&value.state)await accept(value,scope);
-        else if(!value.state&&!value.ignored){seed=true;dirty=true;}
+        if(before===intent&&value.state&&applicable(value,scope)&&(!shared||value.control?.revision===control?.revision))await accept(value,scope);
+        else if(!shared&&!value.state){seed=true;dirty=true;}
         if(disposed||token!==generation||key(current())!==key(scope))return;
         // An ignored local or empty lease reply has no presentation to hydrate.
         // Keep renewal off the scroll path; real remote states retain their barrier.
-        lease=setInterval(()=>{if(disposed)return;if(key(current())!==key(active)){schedule(true);return;}const before=intent;void call(scope,'join').then(value=>{if(!disposed&&token===generation&&key(active)===key(scope)&&before===intent&&value.state){pendingEvent=value;pendingIntent=before;schedule();}}).catch(error=>{if(!disposed&&token===generation)onError(error);});},15000);
+        lease=setInterval(()=>{if(disposed)return;if(key(current())!==key(active)){schedule(true);return;}const before=intent;void call(scope,shared?'watch':'join').then(value=>{if(disposed||token!==generation||key(active)!==key(scope))return;if(shared&&!observeControl(value,scope))return;if(before===intent&&value.state&&applicable(value,scope)&&!(value.epoch===epoch&&value.revision<=revision)){pendingEvent=value;pendingIntent=before;schedule();}}).catch(error=>{if(!disposed&&token===generation)onError(error);});},15000);
       }
       if(disposed||!active||key(current())!==key(active))return;
+      if(shared&&!control?.enabled)return;
+      if(shared&&!isController()){
+        if(!pendingEvent)return;
+        const value=pendingEvent,scope=active,expectedIntent=pendingIntent,expectedControl=control;
+        pendingEvent=null;
+        if(needsSync(value.state))await sync(scope);
+        if(expectedControl===control)await accept(value,scope,expectedIntent);
+        lastPresentation=now();
+        return;
+      }
+      const selectedControl=control;
       const readScope=active,readGeneration=generation;let readIntent=intent;
       let state=await read(readScope), next=JSON.stringify(state);
       if(disposed||humanOperations.size||readGeneration!==generation||readIntent!==intent||key(current())!==key(readScope)||key(active)!==key(readScope)){dirty=!disposed;return;}
@@ -66,9 +92,10 @@ export function createProjectFollower({ current, read, apply, request, sync, now
         }
         // A remote event may have arrived during the awaited read or sync.
         if(!pendingPresentation(state)){
-          if(seed||readIntent!==settledIntent){
-            const value=await call(scope,'update',{sequence:++sequence,state});
+          if((!shared||selectedControl===control&&isController())&&(seed||readIntent!==settledIntent)){
+            const value=await call(scope,'update',{sequence:++sequence,state,...(shared?{epoch:controlEpoch,controlRevision:control.revision}:{})});
             if(disposed||workGeneration!==generation)return;
+            if(shared){observeControl(value,scope);if(selectedControl!==control)return;}
             epoch=value.epoch;revision=Math.max(revision,value.revision);settledIntent=readIntent;seed=false;
             lastPresentation=now();
           }
@@ -76,7 +103,7 @@ export function createProjectFollower({ current, read, apply, request, sync, now
         }
       }
       if(pendingEvent){const value=pendingEvent,scope=active,expectedIntent=pendingIntent;pendingEvent=null;if(needsSync(value.state))await sync(scope);if(workGeneration!==generation||key(active)!==key(scope)){dirty=!disposed;return;}await accept(value,scope,expectedIntent);lastPresentation=now();}
-    } catch(error) { if(disposed||workGeneration!==generation)return;dirty=false;if(/Unsupported|Unknown.*command|Unknown.*method/i.test(error.message)&&active)unsupported.add(key(active));active=null;clearInterval(lease);onError(error); }
+    } catch(error) { if(disposed||workGeneration!==generation)return;dirty=false;if(/Unsupported|Unknown.*command|Unknown.*method/i.test(error.message)&&active)unsupported.add(key(active));active=null;control=null;onControl();clearInterval(lease);onError(error); }
     finally { busy=false;if(dirty&&!disposed)schedule(); }
   }
   function schedule(immediate=false){if(disposed)return;dirty=true;if(applying||busy)return;if(timer&&!immediate)return;clearTimeout(timer);timer=setTimeout(flush,immediate?60:Math.max(60,250-(now()-lastPresentation)));}
@@ -87,7 +114,16 @@ export function createProjectFollower({ current, read, apply, request, sync, now
       const operation={};humanOperations.add(operation);intent++;pendingEvent=null;
       return ()=>{if(!humanOperations.delete(operation)||disposed)return;intent++;pendingEvent=null;schedule(true);};
     },
-    async receive(scope,value){if(!acceptPresentation(value,scope)||key(scope)!==key(active)||key(current())!==key(active))return;pendingEvent=value;pendingIntent=intent;schedule(needsSync(value.state));},
+    async receive(scope,value){if(key(scope)!==key(active)||key(current())!==key(active))return;if(shared&&!observeControl(value,scope))return;if(!value.state||!applicable(value,scope)||value.epoch===epoch&&value.revision<=revision)return;pendingEvent=value;pendingIntent=intent;schedule(needsSync(value.state));},
+    async setEnabled(enabled){
+      if(!shared||!control||changingControl||key(current())!==key(active))return;
+      const scope=active,token=generation;changingControl=true;onControl();
+      try{const result=await call(scope,'set-enabled',{enabled,epoch:controlEpoch,controlRevision:control.revision});if(!disposed&&token===generation)await this.receive(scope,result);}
+      finally{changingControl=false;onControl();}
+    },
+    get control(){return key(current())===key(active)?control:null;},
+    get controlling(){return key(current())===key(active)&&isController();},
+    get changingControl(){return changingControl;},
     async refresh(scope){if(key(scope)!==key(active)||key(current())!==key(active))return;await sync(scope);},
     reconnect(hostId){for(const scope of unsupported)if(JSON.parse(scope)[0]===hostId)unsupported.delete(scope);if(active?.hostId!==hostId&&current()?.hostId!==hostId)return;generation++;active=null;clearInterval(lease);schedule(true);},
     dispose(){disposed=true;clearTimeout(timer);clearInterval(lease);if(active)void call(active,'leave').catch(()=>{});active=null;generation++;},

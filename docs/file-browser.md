@@ -5,7 +5,9 @@ replication. Desktop and web share a draggable/keyboard-resizable split, indepen
 preview, a custom green SVG icon set, lazy folder disclosure, selectable columns, sorting before
 paging, search, keyboard arrows/Enter, platform modifier/Shift selection and drag-to-folder moves.
 The breadcrumb toolbar and file context menu provide create, rename, copy path/name, duplicate,
-move and native system trash. Existing destination names are rejected. File snapshots are checked
+move and native system trash. The tab shows the current folder. On desktop and web, use Copy
+or Cut on a selection, then Paste into folder on a destination in the same client and owner.
+Dragging between Files windows on that owner moves the selection. Existing destination names are rejected. File snapshots are checked
 before mutation; roots, linked paths and protected control metadata cannot be changed through it.
 Batch failure returns completed results and stops, so the client must refresh rather than retry.
 
@@ -14,6 +16,27 @@ Obsidian raster embeds and referenced local raster images. External images remai
 Plain text/source files are displayed as text. PDFs load Chromium/Electron's built-in viewer only
 when viewed; its controls supply text search and page thumbnails. Desktop PDFs are capped at
 32 MB, images at 4 MB and text at 1 MB. Unsupported formats report that no preview is available.
+
+**Chat references.** Copy files or folders in Workspace Files and paste them into a chat on
+the same owning computer. The composer lists the exact items before **Share and send**. A
+message grants the chat read-only access to those items through `proteus_file_references`.
+Choose a file chip to preview it or a folder chip to open it in Workspace Files. A paired
+device still needs its normal Workspace Files viewing grant to preview references. If an
+item is replaced or its workspace root is removed, copy it again from its current location.
+
+**Obsidian Bases.** Open a Markdown note with an inline `base` block, a `.base` file,
+or an embed such as `![[Tasks.base#Active tasks]]`. Tables use the matching notes’ file
+properties, frontmatter, and tags. The current viewer supports folder and tag filters,
+property checks, simple comparisons and `contains`, named table views, displayed columns,
+sort directions, and row limits. Click a file cell to open the original note on its owner.
+Use **Refresh Base** to pick up changes from disk.
+
+The owner scans the authorized root on demand and narrows the scan for a folder filter.
+The viewer reports incomplete scans and unsupported expressions or view types. Formulas,
+grouping, custom layouts and table editing are outside this first version. Editing a Markdown
+note uses its original text, so the inline Base definition stays compatible with Obsidian.
+A standalone `.base` preview includes the source YAML. A chat document grant covers only its
+approved document. Use Workspace Files access to evaluate a Base across notes.
 
 The native iPhone/iPad view uses the encrypted paired-owner request path. Connections → Browse
 files grants one device read access to selected workspaces. Connections → Edit files is a new,
@@ -42,7 +65,9 @@ Owner methods: files.roots, files.browse, files.preview, files.resolve-link, fil
 files.open and files.mutate. Opening registers only an already-authorized source reference;
 navigation metadata never grants file bytes. Mutations require explicit Edit files in addition to Browse files. The operation
 schema includes workspaceId/rootId, action, relative directory/name, and items with path/identity.
-Supported actions: create, mkdir, rename, duplicate, move, trash. No permission is inferred from
+Supported actions: create, mkdir, rename, duplicate, move, copy, trash. A copy or move may
+specify its source workspace and root. Copy requires Browse files at the source and Edit files
+at the destination. Move requires both grants at each end. No permission is inferred from
 agent folder grants, chat placement, a document approval or another device's connection.
 
 Validation distinguishes disposable source/UI tests, simulator tests and installed acceptance.

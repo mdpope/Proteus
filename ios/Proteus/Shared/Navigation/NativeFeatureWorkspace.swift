@@ -26,10 +26,7 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
     @State private var files = false
     @State private var documents: [JSON] = []
     @State private var order: [String] = []
-    @State private var previousSelection = "master"
     @State private var resourceError = ""
-    @State private var renameBrowserID: String?
-    @State private var renameTitle = ""
     private var digest: String { SHA256.hash(data: Data(namespace.utf8)).map { String(format: "%02x", $0) }.joined() }
     private var scope: String { scopeOverride ?? "feature:" + (destinations.selectedID ?? "offline") + ":" + digest }
     private var storageKey: String { "proteus.feature-tabs." + scope + (scopeOverride == nil ? "" : ":" + digest) }
@@ -43,23 +40,24 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
         VStack(spacing: 0) {
             if !resourceError.isEmpty { Text(resourceError).font(.callout).foregroundStyle(.secondary).padding(8) }
             if areaActive {
-            NativeFeatureStrip(sidebar: registersFeatureOverview, add: { addBrowser() }, addIdentifier: title == "Team Tools" ? "team-new-browser-tab" : "feature-new-tab-" + digest, ids: ["master"] + children.map(\.id), selection: selected) {
+            NativeFeatureStrip(sidebar: registersFeatureOverview, add: { addBrowser() }, addIdentifier: title == "Team Tools" ? "team-new-browser-tab" : "feature-new-tab-" + digest, addTitle: "Add \(title) tab", overviewTitle: "\(title) tab overview", ids: ["master"] + children.map(\.id), selection: selected, revealRevision: phoneChrome.tabRevealRevision(in: scope, selection: selected)) {
                     HStack(spacing: 0) {
-                        NativeFeatureTab(title: title, symbol: symbol, identifier: title == "Team Tools" ? "team-section-overview" : nil, selected: selected == "master", action: { choose("master") }).id("master")
+                        NativeFeatureTab(tabID: "master", title: title, symbol: symbol, identifier: title == "Team Tools" ? "team-section-overview" : nil, selected: selected == "master", action: { choose("master") }).id("master")
                         ForEach(children) { tab in
-                            NativeFeatureTab(title: tab.title, symbol: tab.kind == "scratch" ? "note.text" : tab.kind == "reminder" ? "checklist" : NativeTabSymbol.name(kind: tab.kind), icon: tab.kind == "browser" ? shared.browserFavicon(tab.id) : nil, identifier: title == "Team Tools" ? tab.kind == "browser" ? "browser-tab-select-" + tab.id : tab.id == "Standup" ? "team-section-standup" : nil : nil, selected: selected == tab.id, action: { choose(tab.id) }, close: pinnedRecordIDs.contains(tab.id) ? nil : { close(tab.id) })
+                            NativeFeatureTab(tabID: tab.id, title: tab.title, symbol: tab.kind == "scratch" ? "note.text" : tab.kind == "reminder" ? "checklist" : NativeTabSymbol.name(kind: tab.kind), icon: tab.kind == "browser" ? shared.browserFavicon(tab.id) : nil, identifier: title == "Team Tools" ? tab.kind == "browser" ? "browser-tab-select-" + tab.id : tab.id == "Standup" ? "team-section-standup" : nil : nil, selected: selected == tab.id, action: { choose(tab.id) }, close: pinnedRecordIDs.contains(tab.id) ? nil : { close(tab.id) })
                                 .id(tab.id)
                                 .contextMenu {
                                     if tab.kind == "browser" {
-                                        NativeBrowserDuplicateActions(id: tab.id)
-                                        Button("Rename tab", systemImage: "pencil") { renameBrowserID = tab.id; renameTitle = tab.title }
-                                        Button("Unload tab", systemImage: "pause.circle") { shared.unload(tab.id) }
-                                        if let browser = browsers.first(where: { $0.id == tab.id }), !browser.incognito { Button(browser.persist ? "Do not persist tab" : "Persist tab", systemImage: "pin") { shared.persistBrowser(tab.id, enabled: !browser.persist) } }
+                                        NativeBrowserTabActions(id: tab.id, close: { close(tab.id) }, showsBulkClose: false)
                                     }
                                     Button("Move left", systemImage: "arrow.left") { shift(tab.id, by: -1) }
                                     Button("Move right", systemImage: "arrow.right") { shift(tab.id, by: 1) }
-                                    if !pinnedRecordIDs.contains(tab.id) { Button("Close tab", systemImage: "xmark") { close(tab.id) } }
+                                    if tab.kind != "browser", !pinnedRecordIDs.contains(tab.id) { Button("Close tab", systemImage: "xmark") { close(tab.id) } }
                                     Button("Close other tabs") { for other in children where other.id != tab.id && !pinnedRecordIDs.contains(other.id) { close(other.id) } }
+                                    if tab.kind == "browser", let index = children.firstIndex(where: { $0.id == tab.id }) {
+                                        let toRight = children.dropFirst(index + 1).filter { !pinnedRecordIDs.contains($0.id) }
+                                        Button("Close tabs to the right", role: .destructive) { toRight.forEach { close($0.id) } }.disabled(toRight.isEmpty)
+                                    }
                                 }
                         }
                     }
@@ -67,13 +65,17 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
                 .accessibilityElement(children: .contain).accessibilityIdentifier(title.lowercased() + "-navigation-tabs")
             }
             if areaActive, let browser = browsers.first(where: { $0.id == selected }) {
-                TeamBrowserView(scope: scope, showTabs: false, tabID: browser.id, featureChrome: true, onBackToList: { choose("master") }, newTabOptions: [NativeNewTabAction(title: "Reminders", symbol: "checklist", run: addReminder), NativeNewTabAction(title: "Scratch", symbol: "note.text", replacesBlank: false, run: addScratch), NativeNewTabAction(title: "Workspace files", symbol: "folder", replacesBlank: false, run: openWorkspaceFiles), NativeNewTabAction(title: "Markdown or other file", symbol: "doc.text", replacesBlank: false, run: { files = true })])
+                TeamBrowserView(scope: scope, showTabs: false, tabID: browser.id, orderedBrowserIDs: children.filter { $0.kind == "browser" }.map(\.id), featureChrome: true, onBackToList: { choose("master") }, newTabOptions: [NativeNewTabAction(title: "Reminders", symbol: "checklist", run: addReminder), NativeNewTabAction(title: "Scratch", symbol: "note.text", replacesBlank: false, run: addScratch), NativeNewTabAction(title: "Workspace files", symbol: "folder", replacesBlank: false, run: openWorkspaceFiles), NativeNewTabAction(title: "Markdown or other file", symbol: "doc.text", replacesBlank: false, run: { files = true })])
             } else if areaActive, let resource = documents.first(where: { $0["tabID"].string == selected }), resource["kind"].string == "reminder", resource["accountID"].string == life.accountIdentity {
                 LifeReminderWorkbenchView(workspace: reminderWorkspace(selected), selectedRecord: { row in updateResource(selected, title: row["title"].string) }).id(selected)
             } else if areaActive, let resource = documents.first(where: { $0["tabID"].string == selected }), resource["kind"].string == "scratch" {
                 ScratchpadResourceTab(id: selected, reference: resource, changed: { row in updateReference(row) }).id(selected)
             } else if areaActive, let document = documents.first(where: { $0["tabID"].string == selected }), let remote = destinations.remote(for: document["hostID"].string) {
-                NativeFileBrowser(workspaceID: document["workspaceId"].string, initialFile: document["kind"].string == "files" ? nil : document, onOpenFile: openFile).environment(remote).id(selected)
+                let isBrowser = document["kind"].string == "files"
+                NativeFileBrowser(workspaceID: document["workspaceId"].string, initialFile: isBrowser ? nil : document, initialLocation: isBrowser && document["rootId"] != .null ? document : nil, onOpenFile: openFile, onOpenLocation: { openFileLocation($0, host: document["hostID"].string) }, onFolderChanged: { location in
+                    let updated = JSON.object(document.object.merging(location.object) { _, new in new })
+                    if updated != document { updateReference(updated) }
+                }).environment(remote).id(selected)
             } else if selected == "master" { master() }
             else { detail(selected) }
         }.background(NativeTheme.background).accessibilityHidden(!areaActive)
@@ -82,20 +84,21 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
             if !documents.contains(where: { $0["tabID"].string == id }) { documents.append(row) }
             selected = id; save()
         })
-        .alert("Rename tab", isPresented: Binding(get: { renameBrowserID != nil }, set: { if !$0 { renameBrowserID = nil } })) {
-            TextField("Tab name", text: $renameTitle)
-            Button("Save") { if let id = renameBrowserID { shared.renameBrowser(id, title: renameTitle) }; renameBrowserID = nil }
-            Button("Cancel", role: .cancel) { renameBrowserID = nil }
-        }
         .sheet(isPresented: $files) { NavigationStack {
             if let remote = destinations.selected {
                 NativeFeatureFilePicker { reference in openFile(reference); files = false }.environment(remote)
             } else { ContentUnavailableView("Connect a computer", systemImage: "network") }
         } }
         .task(id: storageKey) { restore(); syncOverview() }
-        .onChange(of: children.map { $0.id + "|" + $0.title }) { _, _ in if areaActive { reconcileOrder(children.map(\.id), after: previousSelection) }; syncOverview() }
-        .onChange(of: selected) { old, next in if areaActive { reconcileOrder(children.map(\.id), after: old); previousSelection = next; save() }; syncOverview() }
-        .onChange(of: areaActive) { _, active in if active { reconcileOrder(children.map(\.id), after: selected); syncOverview() } }
+        .onChange(of: children) { old, current in
+            if areaActive {
+                if old.contains(where: { $0.id == selected && $0.kind == "browser" }), !current.contains(where: { $0.id == selected }) { choose("master") }
+                reconcileOrder(current.map(\.id))
+            }
+            syncOverview()
+        }
+        .onChange(of: selected) { _, _ in if areaActive { reconcileOrder(children.map(\.id)); save() }; syncOverview() }
+        .onChange(of: areaActive) { _, active in if active { reconcileOrder(children.map(\.id)); syncOverview() } }
         .onChange(of: life.accountIdentity) { _, _ in syncOverview() }
         .onDisappear { phoneChrome.removeFeatureTabs(overviewGroup) }
         // Browser close/profile callbacks can arrive after a New Tab tile has
@@ -107,10 +110,10 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
     private func choose(_ id: String) { phoneChrome.captureCurrent(); selected = id; if browsers.contains(where: { $0.id == id }) { shared.select(id, in: scope) } else if id == "master" || records.contains(where: { $0.id == id }) { selectRecord(id) } }
     private func syncOverview() {
         let group = overviewGroup
-        let master = NativePhoneTab(id: "resource:" + scope + ":master", title: title, symbol: symbol, detail: "Overview", section: title, sectionID: group, preview: nil, select: { if registersFeatureOverview { phoneChrome.activateArea?(title == "Team Tools" ? "Team" : title) }; choose("master") })
+        let master = NativePhoneTab(id: "resource:" + scope + ":master", title: title, symbol: symbol, detail: "Overview", section: title, sectionID: group, preview: nil, select: { if registersFeatureOverview { phoneChrome.activateArea?(title == "Team Tools" ? "Team" : title) }; phoneChrome.revealTab("master", in: scope); choose("master") })
         let items = [master] + children.map { tab in
             let browser = browsers.first { $0.id == tab.id }
-            return NativePhoneTab(id: browser == nil ? "resource:" + scope + ":" + tab.id : "browser:" + tab.id, title: tab.title, symbol: browser?.incognito == true ? "eye.slash" : NativeTabSymbol.name(kind: tab.kind), detail: title, section: title, sectionID: group, preview: browser == nil ? nil : shared.browserPreview(tab.id), select: { if registersFeatureOverview { phoneChrome.activateArea?(title == "Team Tools" ? "Team" : title) }; choose(tab.id) }, close: pinnedRecordIDs.contains(tab.id) ? nil : { close(tab.id) }, browserID: browser == nil ? nil : tab.id)
+            return NativePhoneTab(id: browser == nil ? "resource:" + scope + ":" + tab.id : "browser:" + tab.id, title: tab.title, symbol: browser?.incognito == true ? "eye.slash" : NativeTabSymbol.name(kind: tab.kind), detail: title, section: title, sectionID: group, select: { if registersFeatureOverview { phoneChrome.activateArea?(title == "Team Tools" ? "Team" : title) }; phoneChrome.revealTab(tab.id, in: scope); choose(tab.id) }, close: pinnedRecordIDs.contains(tab.id) ? nil : { close(tab.id) }, browserID: browser == nil ? nil : tab.id)
         }
         let id = browsers.contains(where: { $0.id == selected }) ? "browser:" + selected : "resource:" + scope + ":" + selected
         phoneChrome.replaceFeatureTabs(group, items: items, current: areaActive ? id : nil)
@@ -150,9 +153,15 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
         order.removeAll { $0 == id }; if selected == id { choose("master") }; save()
     }
     private func addBrowser(profile: String = "default", incognito: Bool = false) { if let id = shared.open(nil, scope: scope, profileId: profile, afterSourceID: selected, incognito: incognito) { selected = id } }
-    private func reconcileOrder(_ ids: [String], after anchor: String) {
+    private func reconcileOrder(_ ids: [String]) {
         var next = order.filter(ids.contains)
-        for id in ids where !next.contains(id) { next.append(id) }
+        for id in ids where !next.contains(id) {
+            if let origin = shared.takeBrowserInsertionOrigin(id) {
+                if let index = next.firstIndex(of: origin.sourceID) { next.insert(id, at: index + (origin.before ? 0 : 1)) }
+                else { next.append(id) }
+                if shared.selected(in: scope) == id { selected = id }
+            } else { next.append(id) }
+        }
         if order != next { order = next; save() }
     }
     private func shift(_ id: String, by offset: Int) {
@@ -177,6 +186,11 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
         documents.append(.object(["tabID": .string(id), "kind": .string("files"), "title": .string("Workspace files"), "hostID": .string(host), "workspaceId": .string(workspace)]))
         selected = id; save()
     }
+    private func openFileLocation(_ reference: JSON, host: String) {
+        let id = "files:" + UUID().uuidString
+        var entry = reference.object; entry["tabID"] = .string(id); entry["hostID"] = .string(host)
+        documents.append(.object(entry)); selected = id; save()
+    }
     private func save() {
         let privateIDs = Set(browsers.filter(\.incognito).map(\.id))
         // Only scoped references are retained. Contents and private browser
@@ -193,7 +207,31 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
     }
 }
 
+/// A feature index has a selected label and no tab action. Keep its visible
+/// text independent of Button's menu and accessibility label presentation.
+struct NativeCurrentFeatureTab: View {
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        Label(title, systemImage: symbol)
+            .font(.subheadline.weight(.medium))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .foregroundStyle(NativeTheme.accent)
+            .background(NativeTheme.surface)
+            .overlay(alignment: .bottom) { Rectangle().fill(NativeTheme.accent).frame(height: 2) }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isSelected)
+            .accessibilityIdentifier("current-feature-tab")
+    }
+}
+
 struct NativeFeatureTab: View {
+    let tabID: String
     let title: String
     let symbol: String
     var icon: UIImage? = nil
@@ -203,7 +241,7 @@ struct NativeFeatureTab: View {
     var close: (() -> Void)? = nil
     var body: some View {
         HStack(spacing: 0) {
-            Button(action: action) { NativeContentTabLabel(title: title, symbol: symbol, icon: icon).accessibilityHidden(true).frame(maxWidth: 220).padding(.leading, 12).padding(.trailing, close == nil ? 12 : 4).frame(height: 44).nativeTabHover() }.accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel(title).accessibilityValue(selected ? "Selected" : "").accessibilityIdentifier(identifier ?? "")
+            NativeTabSelectButton(id: tabID, action: action) { NativeContentTabLabel(title: title, symbol: symbol, icon: icon).accessibilityHidden(true).frame(maxWidth: 220).padding(.leading, 12).padding(.trailing, close == nil ? 12 : 4).frame(height: 44).nativeTabHover() }.accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel(title).accessibilityValue(selected ? "Selected" : "").accessibilityIdentifier(identifier ?? "")
             if let close { Button(action: close) { Image(systemName: "xmark").font(.caption2).frame(width: 32, height: 44).nativeTabHover() }.accessibilityLabel("Close " + title) }
             Rectangle().fill(NativeTheme.line).frame(width: 1, height: 24)
         }.buttonStyle(.plain).background(selected ? NativeTheme.surface : .clear).overlay(alignment: .bottom) { Rectangle().fill(selected ? NativeTheme.accent : .clear).frame(height: 2) }
@@ -216,6 +254,7 @@ struct NativeStandaloneResourceTab: View {
     @EnvironmentObject private var life: LifeStore
     @EnvironmentObject private var destinations: DestinationStore
     @EnvironmentObject private var chrome: NativePhoneChrome
+    @Environment(\.nativeOpenFileLocation) private var openLocation
     let tab: NativeContentTab
     let changed: (JSON) -> Void
     let select: () -> Void
@@ -228,7 +267,10 @@ struct NativeStandaloneResourceTab: View {
             } else if tab.kind == "scratch" {
                 ScratchpadResourceTab(id: tab.id, reference: tab.resource ?? .null, changed: changed)
             } else if let host = tab.hostID, let remote = destinations.remote(for: host) {
-                NativeFileBrowser(workspaceID: tab.resource?["workspaceId"].string ?? "").environment(remote)
+                NativeFileBrowser(workspaceID: tab.resource?["workspaceId"].string ?? "", initialLocation: tab.resource?["rootId"] == .null ? nil : tab.resource, onOpenLocation: { openLocation?($0, host) }, onFolderChanged: { location in
+                    let updated = JSON.object((tab.resource ?? .null).object.merging(location.object) { _, new in new })
+                    if updated != tab.resource { changed(updated) }
+                }).environment(remote)
             } else { ContentUnavailableView("Reconnect its computer", systemImage: "network") }
         }.onAppear {
             chrome.register(NativePhoneTab(id: "resource:" + tab.id, title: tab.title, symbol: NativeTabSymbol.name(kind: tab.kind), detail: "App tab", preview: nil, select: select))

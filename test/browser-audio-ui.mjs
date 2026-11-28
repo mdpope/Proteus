@@ -61,6 +61,15 @@ try{
  await native(async(main,id)=>{const b=main.getBrowser();await b.command({action:'mute',id,muted:true});await b.reload(id);},id);
  assert.equal(await native((main,id)=>main.getBrowser().get(id).view.webContents.isAudioMuted(),id),true);
  const saved=await until(async()=>{const session=await page.evaluate(()=>window.desktop.workspaceSession({action:'get'}));return session.tabs.find(tab=>tab.id===id&&tab.audioMuted);},'mute saved in window session');assert.equal(saved.audioMuted,true);
+ const second=await native(async(main,origin)=>(await main.getBrowser().create(origin)).id,origin);
+ await until(()=>native((main,id)=>main.getBrowser().get(id).view.webContents.executeJavaScript('Notification.permission'),second).then(value=>value==='granted'),'second tab uses the same site permission');
+ await native(async(main,ids)=>{
+  const browser=main.getBrowser();
+  for(const id of ids)await browser.get(id).view.webContents.executeJavaScript('new Notification("Repeated site alert",{body:"The same message",tag:"same-event"});true');
+  await browser.get(ids[1]).view.webContents.executeJavaScript('new Notification("Unrelated site alert",{body:"A different message"});true');
+ },[id,second]);
+ await until(()=>native(main=>main.getService().activity.data.notifications.some(item=>item.title.endsWith('Unrelated site alert'))),'second tab delivered its distinct notification');
+ assert.equal(await native(main=>main.getService().activity.data.notifications.filter(item=>item.title.endsWith('Repeated site alert')).length),1);
  console.log(JSON.stringify({passed:true,webAudio:true,speakerBeforeClose:true,actualContextMenuMute:true,visualNotificationsWhileMuted:true,notificationSoundIntent:true,unloadDoesNotLoad:true,muteSurvivesReloadAndWindowSession:true}));
  }
 }finally{await app?.close().catch(()=>{});await new Promise(resolve=>server.close(resolve));await fixture.cleanup();}

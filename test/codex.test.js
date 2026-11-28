@@ -272,6 +272,26 @@ test('new Codex desktop observations use MCP images and one exact native approva
   f.rpc.notice('turn/completed',{turn:{status:'completed'}});await task;await assert.rejects(invoke(args));
  }finally{await f.provider.close();}
 });
+
+test('Codex folder reviews use the fresh owner bridge with time for an explicit decision',async t=>{
+ const f=fixture(),root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'codex-folder-review-')));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const turn={controller:new AbortController()},run=f.run;run.trigger='chat';
+ let decide,request,running;
+ const engine={running:new Map([[run.id,turn]]),getRun:()=>run,describePermissions:()=>({id:'synthetic'}),persist(){},now:()=>Date.now(),ask:(_run,value)=>{request=value;return new Promise(resolve=>{decide=resolve;});}};
+ f.provider.chatControl={service:{engine}};
+ try{
+  running=f.provider.run(f.args);await until(()=>f.rpc.turn===1);
+  const params=f.rpc.calls.find(item=>item.method==='thread/start').params,config=params.config.mcp_servers.proteus_app;
+  assert.equal(config.tool_timeout_sec,1800);assert.match(params.developerInstructions,/proteus_app MCP tool for folder-access/);
+  assert.ok(!params.dynamicTools.some(tool=>tool.name==='proteus_folder_access'));
+  const operation=fetch(config.env.PROTEUS_DOCUMENT_ENDPOINT,{method:'POST',headers:{authorization:config.env.PROTEUS_DOCUMENT_CAPABILITY},body:JSON.stringify({action:'call',name:'proteus_folder_access',arguments:{action:'request',folder:root,access:'read',operationId:'842f2453-4abb-462a-be48-481f1c28bb7e',reason:'Read synthetic fixture'}})});
+  await until(()=>request);assert.equal(request.details.managedApprovalRequired,true);
+  assert.match(request.question,/for this chat/);assert.equal(run.folderAccessRequests['842f2453-4abb-462a-be48-481f1c28bb7e'].status,'pending');
+  decide('deny');const result=await (await operation).json();assert.equal(result.status,'denied');
+  f.rpc.notice('turn/completed',{turn:{status:'completed'}});await running;
+ }finally{decide?.('deny');await f.provider.close();await running?.catch(()=>{});}
+});
 test('resumed browser approval cannot perform an action after its turn ends',async()=>{
  const f=fixture();let approve,calls=0;f.run.providerSessionId='thread';f.provider.browser={agent:async()=>{calls++;return {};}};f.args.ask=()=>new Promise(resolve=>{approve=resolve;});
  try{

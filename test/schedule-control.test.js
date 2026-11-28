@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {startServer} from '../src/server.js';import {revision} from '../src/services/scheduling/schedules.js';import {ScheduleControl} from '../src/services/scheduling/schedule-control.js';import {scheduleAccessRule} from '../src/services/settings/schedule-access-rule.js';import {privateTemporaryDirectory} from '../src/shared/private-paths.cjs';import {until} from './remote-client.mjs';
 import {scheduleControlTools} from '../src/services/scheduling/schedule-control-tools.js';
 import {managedWorkspace} from '../src/services/integrations/managed-requirements.js';
+import {addScheduleAccess} from '../src/services/scheduling/access-overlay.js';
 async function fixture(t){
  const home=fs.realpathSync(privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-schedule-control-')));fs.writeFileSync(path.join(home,'settings.json'),JSON.stringify({schemaVersion:1,provider:'copilot',model:'fixture',timezone:'UTC',workspace:{cwd:home,additionalDirectories:[]},skillDirectories:[],mcpServers:{unrelated:{command:'never-start',env:{PRIVATE_FIXTURE_SECRET:'not-returned'}}}}));
  const provider={status:async()=>({available:true,models:[{id:'fixture',controls:{reasoningEfforts:['low','high']}}]}),run:async({prompt,emit,ask,signal})=>{if(prompt==='hold')await new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('Stopped')),{once:true}));else if(prompt==='permission')await ask({type:'permission',question:'Synthetic tool requires human',details:{kind:'custom-tool',toolName:'fixture',managedApprovalRequired:true}});else emit('assistant','Synthetic completion');}};
@@ -68,6 +69,39 @@ test('resolved schedule reads and source discovery expose metadata without sourc
  const read=await control.handle(request('read'));assert.equal((await control.handle(request('list'))).schedules.find(row=>row.id===read.id).revision,read.revision);assert.equal(read.executionPermissions,null);assert.equal(read.workspace.cwd,home);assert.ok(read.resolved.sources.some(source=>source.id===entry.id&&source.kind==='instruction'));assert.ok(read.resolved.effectivePermissions.mode);
  assert.ok(!JSON.stringify(read).includes('PRIVATE_SOURCE_BODY'));assert.ok(!JSON.stringify(read).includes('PRIVATE_FIXTURE_SECRET'));
  const schema=scheduleControlTools(control)[0].parameters;assert.ok(schema.properties.action.enum.includes('preview'));assert.ok(schema.properties.changes.properties.executionPermissions.properties.folders);
+});
+test('schedule tool reports preflight failures with a safe code and stage',async t=>{
+ const {app,control,request,schedule}=await fixture(t);
+ const tool=scheduleControlTools(control)[0];
+ const failed=await tool.handler(request('preview',{
+  settingsScope:'future-runs',changes:{contextSelection:{includeDefaults:false,selectedIds:['absent']}}
+ }));
+ assert.equal(failed.resultType,'failure');
+ assert.deepEqual(JSON.parse(failed.textResultForLlm).error,{
+  code:'SCHEDULE_SOURCE_NOT_IN_CATALOG',stage:'source-selection',
+  message:'An explicit source ID is absent from the execution catalog. Refresh the catalog and compare the selected IDs.'
+ });
+ assert.equal(app.engine.schedules.get(schedule.id).contextSelection.selectedIds.length,0);
+ const cause='PRIVATE_PROVIDER_ERROR_WITH_INTERNAL_DETAILS';
+ t.mock.method(app.catalogs.copilot,'get',async()=>{throw Error(cause);});
+ const unavailable=await tool.handler(request('preflight'));
+ assert.equal(unavailable.resultType,'failure');
+ assert.equal(JSON.parse(unavailable.textResultForLlm).error.stage,'provider-model');
+ assert.doesNotMatch(JSON.stringify(unavailable),new RegExp(cause));
+});
+test('changed sources surface a saved access review requirement while retaining existing grants',async t=>{
+ const {app,control,request,schedule}=await fixture(t);
+ const authorized=addScheduleAccess(schedule,{rule:{kind:'mcp',server:'calendar',tool:'get_events'}});
+ app.engine.schedules.save(authorized,revision(schedule));
+ const tool=scheduleControlTools(control)[0];
+ const result=await tool.handler(request('preview',{
+  settingsScope:'future-runs',changes:{contextSelection:{includeDefaults:true,selectedIds:[]}}
+ }));
+ assert.equal(result.resultType,'failure');
+ const {error}=JSON.parse(result.textResultForLlm);
+ assert.equal(error.code,'SCHEDULE_SAVED_ACCESS_REVIEW_REQUIRED');
+ assert.equal(error.stage,'saved-access');
+ assert.deepEqual(app.engine.schedules.get(schedule.id),authorized);
 });
 test('permission previews preserve source-owned schedules and runs; test receipts retain the start-time configuration',async t=>{
  const {home,app,control,request,schedule}=await fixture(t),before=revision(app.engine.schedules.get(schedule.id));
@@ -229,4 +263,54 @@ test('future permission edits require their own exact scope and reject blanket t
  await assert.rejects(control.handle(request('update',{settingsScope:'future-runs',changes:{executionPermissions:{mode:'custom',rules:[]}}}),caller.id),/not authorized/);
  await assert.rejects(control.handle(request('update',{settingsScope:'future-runs',changes:{executionPermissions:{mode:'custom',rules:[{kind:'mcp',server:'workflow',tool:'*'}]}}})),/constrained/);
  await assert.rejects(control.handle(request('update',{settingsScope:'future-runs',changes:{executionPermissions:{mode:'custom',rules:[{kind:'shell',command:'python3'}]}}})),/constrained/);app.engine.cancel(caller.id);
+});
+
+test('agent reset reviews exact future access, requires human approval, and replays without clearing new grants',async t=>{
+ const {app,control,request,hostId,schedule}=await fixture(t),engine=app.engine;
+ const configured={...schedule,executionPermissions:{mode:'custom',readOnlyTools:true,folders:[{path:schedule.workspace.cwd,access:'read'}]},source:{system:'fixture',manifest:path.join(schedule.workspace.cwd,'workflow.json')}};
+ const grant={rule:{kind:'mcp',server:'fixture',tool:'find'}};
+ const withGrant=addScheduleAccess(configured,grant);
+ engine.schedules.save(withGrant,revision(schedule));
+ const past=engine.createRun(schedule,'manual');await until(()=>past.status==='completed');
+ const caller=engine.createRun(await app.buildChatSchedule({provider:'copilot',model:'fixture',prompt:'hold',includeDefaults:false}),'chat');
+ await until(()=>engine.running.has(caller.id));
+ const actions=['schedule-read'],scope={hostId,scheduleIds:[schedule.id],actions};
+ control.access.grants.push({actor:caller.id,contextId:app.chatControl.context(caller.id),scope});
+ const review=await control.handle(request('review-access'),caller.id);
+ assert.equal(review.rows.length,1);assert.equal(review.configured.folders,1);
+ const reset=request('reset-access',{settingsScope:'future-runs',reviewDigest:review.digest,operationId:randomUUID()});
+ await assert.rejects(control.handle(reset),/schedule editor or request it from an active chat/);
+ await assert.rejects(control.handle(reset,caller.id),/not authorized/);
+ actions.push('schedule-configure-permissions');
+ const denied=assert.rejects(control.handle(reset,caller.id),/was denied/);
+ await until(()=>caller.pending?.details.kind==='schedule-access-reset');
+ assert.equal(caller.pending.details.managedApprovalRequired,true);assert.deepEqual(caller.pending.permissionChoices,[]);
+ assert.match(caller.pending.question,/Synthetic serial test.*1 saved approval/);
+ engine.reply(caller.id,'deny',caller.pending.id);await denied;
+ await assert.rejects(control.handle(reset,caller.id),/was denied/);assert.equal(caller.pending,null);
+ assert.deepEqual(engine.schedules.get(schedule.id),withGrant);
+ const stale={...reset,operationId:randomUUID()};
+ const rejected=assert.rejects(control.handle(stale,caller.id),/Schedule changed/);
+ await until(()=>caller.pending?.details.kind==='schedule-access-reset');
+ const changed={...withGrant,name:'Changed while reviewing'};
+ engine.schedules.save(changed,reset.expectedRevision);
+ engine.reply(caller.id,'approve',caller.pending.id);await rejected;
+ assert.deepEqual(engine.schedules.get(schedule.id),changed);
+ const current=await control.handle(request('review-access'),caller.id);
+ const confirmed=request('reset-access',{settingsScope:'future-runs',reviewDigest:current.digest,operationId:randomUUID()});
+ const result=control.handle(confirmed,caller.id);
+ const duplicate=control.handle(confirmed,caller.id);
+ await until(()=>caller.pending?.details.kind==='schedule-access-reset');
+ assert.deepEqual(engine.schedules.get(schedule.id),changed);
+ engine.reply(caller.id,'approve',caller.pending.id);
+ const receipt=await result;assert.deepEqual(await duplicate,receipt);
+ const {accessOverlay,...expected}=changed;
+ assert.deepEqual(engine.schedules.get(schedule.id),expected);
+ assert.equal(engine.getRun(past.id).status,'completed');
+ const grantedAgain=addScheduleAccess(expected,grant);engine.schedules.save(grantedAgain,receipt.revision);
+ fs.writeFileSync(control.accessFile,JSON.stringify(control.access));
+ const reopened=new ScheduleControl(app);
+ assert.deepEqual(await reopened.handle(confirmed,caller.id),{...receipt,replayed:true});
+ assert.deepEqual(engine.schedules.get(schedule.id),grantedAgain);
+ engine.cancel(caller.id);
 });

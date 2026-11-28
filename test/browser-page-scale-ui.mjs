@@ -12,6 +12,22 @@ try{
  await page.locator(`[data-chat-subtab="${first}"]`).click();await page.getByRole('button',{name:'Page menu',exact:true}).waitFor();
  const native=()=>app.evaluate(({app},id)=>{const browser=process.mainModule.require(app.getAppPath()+'/desktop/main.cjs').getBrowser(),tab=browser.get(id);return {id:tab.id,active:browser.active,zoom:tab.view?.webContents.getZoomFactor(),shell:browser.window.webContents.getZoomFactor(),visible:tab.view?.getVisible()};},first);
  const initial=await until(async()=>{const value=await native();return value.visible&&value.active===first?value:null;});assert.equal(initial.zoom,1);
+ const tabButton=page.locator(`[data-chat-subtab="${first}"]`);
+ const fullTitle='Full title for a long synthetic browser tab with enough text to extend across the edge of its website view';
+ await tabButton.evaluate((node,title)=>{node.dataset.tabHint=title;node.dataset.tabUrl='https://example.test/a/long/synthetic/address/for/the/tab/tooltip';},fullTitle);
+ await tabButton.hover();
+ const shownHint=()=>app.evaluate(({app,BrowserWindow},id)=>{
+  const browser=process.mainModule.require(app.getAppPath()+'/desktop/main.cjs').getBrowser(),popup=BrowserWindow.getAllWindows().find(win=>win.getTitle()==='Tab tooltip'&&win.isVisible());
+  if(!popup)return null;
+  const hint=popup.getBounds(),parent=popup.getParentWindow(),offset=parent.getContentBounds(),view=browser.get(id).view,bounds=view.getBounds();
+  return {id:popup.id,parent:parent.id,owner:browser.window.id,focusable:popup.isFocusable(),visible:view.getVisible(),overlap:hint.y+hint.height>offset.y+bounds.y};
+ },first);
+ const hint=await until(shownHint);
+ assert.equal(hint.parent,hint.owner);assert.equal(hint.focusable,false);assert.equal(hint.visible,true);assert.equal(hint.overlap,true);
+ const hintPage=await until(()=>app.windows().find(window=>window.url().startsWith('data:text/html')&&window.url().includes('Full%20title%20for%20a%20long')));
+ assert.equal(await hintPage.locator('strong').textContent(),fullTitle);
+ await page.getByRole('button',{name:'Page menu',exact:true}).hover();await until(async()=>!await shownHint());
+ assert.equal((await native()).visible,true);
  const open=async()=>{await page.getByRole('button',{name:'Page menu',exact:true}).click();const menu=await until(()=>app.windows().find(window=>window.url().endsWith('/browser-page-menu.html')));await menu.locator('#choices [role="menuitem"]').first().waitFor();return menu;};
  const dismiss=async menu=>{try{await menu.keyboard.press('Escape');}catch(error){if(!menu.isClosed())throw error;}await until(()=>menu.isClosed());};
  let menu=await open();assert.equal(await menu.locator('#percent').textContent(),'100%');assert.equal((await native()).visible,true,'Native website stays visible under the menu');

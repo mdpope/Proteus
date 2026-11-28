@@ -1,4 +1,4 @@
-import {mountFileBrowser,mountFileDocument} from '../../../public/features/workspaces/file-browser.js';
+import {fileBrowserLocation,mountFileBrowser,mountFileDocument} from '../../../public/features/workspaces/file-browser.js';
 import '../../../public/features/workspaces/file-browser.css';
 import {updateWebState} from './remote-state.js';
 import {acceptWebTabs as acceptTabs} from "./workspace-tab-state.js";
@@ -40,6 +40,15 @@ export function createWebWorkspaces(ui){
  const record=()=>active?saved.views[viewIdentity()]:null;
  const current=()=>active?ui.sessions.get(active.hostId):null;
  const viewTabs=()=>[...(record()?.tabs?.tabs||[]),...(record()?.fileTabs||[])];
+ function nearbyTab(id){const tabs=viewTabs().filter(row=>row.id===id||!row.hidden&&!row.navigationClosed),index=tabs.findIndex(row=>row.id===id);return index<0?null:(tabs[index-1]||tabs[index+1])?.id||null;}
+ async function retainSourceAfterChatMove(source,chatId,neighbor){
+  if(!source||active?.hostId!==source.hostId||active?.id!==source.id||active?.projectId!==source.projectId)return false;
+  if(record().selected&&record().selected!=='chat:'+chatId)return true;
+  await sync();
+  const target=viewTabs().find(row=>row.id===neighbor);
+  if(target?.type==='chat'){await openChat(target.chatId,target.title);return true;}
+  record().selected=target?.id||null;persist();ui.setView('workspaces');ui.render();return true;
+ }
  function suspendFiles(){disposeFiles?.();disposeFiles=null;lastRender=null;leaveScratchpad();}
  document.addEventListener('proteus:section',event=>{if(event.detail?.key!=='workspaces')suspendFiles();});
  const catalog=()=>record()?.catalog||current()?.state?.context;
@@ -93,7 +102,7 @@ export function createWebWorkspaces(ui){
   container.querySelector('[data-workspace-home]')?.addEventListener('click',()=>selectWorkspace(record().page));
   container.querySelectorAll('[data-workspace-child]').forEach(button=>button.onclick=attempt(async()=>{const tab=viewTabs().find(t=>t.id===button.dataset.workspaceChild);if(!tab)return;if(tab.setup){record().selected=tab.id;persist();await ui.newChat(tab.setup.kind==='internet',{...active,setupId:tab.id});return;}if(tab.type==='chat'){await openChat(tab.chatId,tab.title);return;}ui.preserve();record().selected=tab.id;persist();ui.setView('workspaces');ui.render();}));
   container.querySelectorAll('[data-workspace-child]').forEach(button=>button.oncontextmenu=event=>{const tab=viewTabs().find(t=>t.id===button.dataset.workspaceChild);if(tab?.type!=='chat')return;void openContextMenu(event,[{id:'copy-chat-link',label:'Copy chat link'}]).then(async choice=>{if(choice)await navigator.clipboard.writeText(chatLink({id:tab.chatId,hostId:active.hostId},{origin:location.origin}));}).catch(error=>ui.notify(error.message));});
-  container.querySelectorAll('[data-workspace-close]').forEach(button=>button.onclick=attempt(async()=>{const id=button.dataset.workspaceClose;if((record().fileTabs||[]).some(tab=>tab.id===id)){record().fileTabs=record().fileTabs.filter(tab=>tab.id!==id);persist();}else await mutateTabs([{action:'close',id}]);if(record().selected===id)selectWorkspace();else ui.render();}));
+  container.querySelectorAll('[data-workspace-close]').forEach(button=>button.onclick=attempt(async()=>{const id=button.dataset.workspaceClose;if((record().fileTabs||[]).some(tab=>tab.id===id)){record().fileTabs=record().fileTabs.filter(tab=>tab.id!==id);if(record().fileLocationStates)delete record().fileLocationStates[id];persist();}else await mutateTabs([{action:'close',id}]);if(record().selected===id)selectWorkspace();else ui.render();}));
   container.querySelectorAll('[data-workspace-new]').forEach(button=>button.onclick=attempt(async()=>{const kind=button.dataset.workspaceNew;button.closest('details').open=false;if(kind==='browser'){const id=crypto.randomUUID();await mutateTabs([{action:'open',tab:{id,type:'browser',url:'',title:'New browser tab'}}]);record().selected=id;ui.setView('workspaces');ui.render();return;}record().selected='new';persist();await ui.newChat(kind==='internet',{...active});}));
  }
  async function editConfig(value){const context=await request('context.update',value);record().catalog=context;updateWebState(current(),{context:{...current().state.context,workspaces:context.workspaces}});persist();emit();return context;}
@@ -137,6 +146,10 @@ export function createWebWorkspaces(ui){
  function render(container){
   renderRecents();const stamp=active?JSON.stringify([active.hostId,active.id,active.projectId,projectCatalog()?.revision,record().selected,record().page,tabStamp(record().tabs),record().fileTabs,record().catalog?.revision,record().catalog?.refreshedAt,ui.rows().filter(row=>row.hostId===active.hostId&&row.workspaceId===active.id).map(row=>[row.id,row.updatedAt,row.title,row.status,row.archivedAt])]):null;if(active&&lastRender?.container===container&&lastRender.stamp===stamp&&container.querySelector('[data-workspace-page]'))return;const addOpen=!!container.querySelector('.remote-inner-add')?.open;lastRender={container,stamp};if(!active){const catalogs=[...ui.sessions].map(([hostId,s])=>({hostId,hostName:ui.hosts.get(hostId)?.label||'computer',online:s.client?.status==='online',context:s.state?.context}));renderWorkspaceList(container,{catalogs,recent:saved.recent.map(key=>'workspace:'+key),open:attempt((row,page)=>enter(row,page==='chats'&&ui.sessions.get(row.hostId)?.state?.capabilities?.includes('projects.v1')?'projects':page)),copy,create,notify:ui.notify});return;}
   const tab=viewTabs().find(t=>t.id===record().selected);leaveScratchpad();disposeFiles?.();disposeFiles=null;container.innerHTML=nav()+'<div data-workspace-page></div>';bindNav(container);container.querySelector('.remote-inner-add').open=addOpen;const page=container.querySelector('[data-workspace-page]');
+  if(tab?.type==='files-location'){
+   const locations=record().fileLocationStates||={};
+   renderFileBrowser(page,tab.workspaceId,locations[tab.id]||={...tab.location},tab);return;
+  }
   if(tab?.type==='workspace-file'){renderFileTab(page,tab);return;}
   if(tab?.type==='document'&&tab.workspaceFile){renderFileTab(page,{...tab,...tab.workspaceFile});return;}
   if(tab&&tab.type!=='chat'){
@@ -144,12 +157,46 @@ export function createWebWorkspaces(ui){
    else page.innerHTML=`<section class="card"><h2>${e(browserLabel(tab)||tab.type)}</h2><p>${tab.type==='terminal'?'Terminal session '+e(tab.terminalId||'')+' belongs to '+e(current().host.label)+'. Open it on that computer to reconnect; no command is replayed.':'Open this workspace document on its owning computer. Chat-linked approved documents remain available from their chat.'}</p></section>`;return;
   }
   page.innerHTML=`<div class="workspace-button-pages actions"><button data-workspace-page-button="chats" class="${record().page==='chats'?'primary':''}">Chats</button><button data-workspace-page-button="tabs" class="${record().page==='tabs'?'primary':''}">Tabs</button><button data-workspace-page-button="files">Files</button><button data-workspace-page-button="configuration" class="${record().page==='configuration'?'primary':''}">Configuration</button><button data-workspace-delete class="danger">Delete workspace</button></div><div data-workspace-content></div>`;page.querySelectorAll('[data-workspace-page-button]').forEach(button=>button.onclick=()=>selectWorkspace(button.dataset.workspacePageButton));page.querySelector('[data-workspace-delete]').onclick=attempt(deleteWorkspace);if(projectEnabled())page.querySelector('.workspace-button-pages').remove();const target=page.querySelector('[data-workspace-content]');if(projectEnabled()){const heading=document.createElement('header');heading.className='web-workspace-heading heading';heading.innerHTML=`<div><h1>${e(project()?.name||workspace()?.name||'Workspace')}</h1><p class="muted">${e(current().host.label)}${project()?' · '+e(workspace()?.name):''}</p></div>`;target.before(heading);const files=document.createElement('button');files.textContent='Workspace files';files.onclick=()=>selectWorkspace('files');heading.append(files);}if(record().page==='files'){
-    const owner=current(),binding=active.id;
-    disposeFiles=mountFileBrowser(target,{workspaceId:binding,escape:e,remote:true,state:record().filesState||={},request:(action,args)=>ui.request(owner,'files.'+action,args),open:value=>openFileTab({rootId:value.rootId,file:value.relativePath,title:value.title||value.relativePath.split('/').pop()})
-    });
+    renderFileBrowser(target,active.id,record().filesState||={});
    }else if(record().page==='scratches'){renderScratchpad(target);}else if(record().page==='reminders'){renderScopedReminders(target);}else if(record().page==='projects'&&projectEnabled()){renderProjects(target);}else if(record().page==='tabs'){mountWorkspaceTabs(target,{tabs:managedTabs(),preview:projectEnabled(),allowReorder:!!active.projectId,act:manageTab,refresh:managedTabs,notify:ui.notify,reorder:async(source,target,after)=>{const tabs=reorderWorkspaceTabSiblings(managedTabs(),{id:source.id,targetId:target.id,parentId:source.parentId,after});await mutateTabs([{action:'reorder',ids:tabs.map(t=>t.id)}]);}});}else if(record().page==='configuration')configuration(target);else ui.renderIndex(target,{workspaceId:active.id,projectId:active.projectId,hostId:active.hostId,name:workspace()?.name,projectName:project()?.name,rows:projectRows(),open:(id,hostId)=>attempt(openChat)(id,ui.rows().find(r=>r.id===id&&r.hostId===hostId)?.title)});
  }
 
+ function renderFileBrowser(target,workspaceId,state,tab){
+  const owner=current(),view=record(),request=(action,args)=>ui.request(owner,'files.'+action,args);
+  disposeFiles=mountFileBrowser(target,{workspaceId,escape:e,remote:true,ownerId:owner.host.hostId,state,request,
+   onFolderChanged:({name})=>{
+    if(!tab||tab.title===name||record()!==view)return;
+    tab.title=name;persist();
+    const button=document.querySelector('[data-workspace-child="'+CSS.escape(tab.id)+'"]');
+    if(button){button.title=name;button.querySelector('.web-tab-title').textContent=name;}
+   },
+   onLocation:async location=>openFileLocation(owner,view,workspaceId,(await request('roots',{workspaceId})).roots,location),
+   open:value=>openFileTab({workspaceId,rootId:value.rootId,file:value.relativePath})});
+ }
+ function openFileLocation(owner,view,workspaceId,roots,location){
+  if(current()!==owner||record()!==view)return;
+  const tab={id:'files-location:'+crypto.randomUUID(),type:'files-location',title:'Workspace files',workspaceId,location:fileBrowserLocation(roots,location)};
+  view.fileTabs=[...(view.fileTabs||[]),tab];view.selected=tab.id;persist();ui.setView('workspaces');ui.render();
+ }
+ async function openDocumentLocation(owner,run,location){
+  const workspaceId=run.workspaceId||run.context?.workspaceId||run.schedule?.context?.workspaceId;
+  if(!workspaceId)throw Error('This chat has no shared Workspace Files location.');
+  const {roots}=await ui.request(owner,'files.roots',{workspaceId});
+  fileBrowserLocation(roots,location);
+  if(active?.hostId!==owner.host.hostId||active?.id!==workspaceId){
+   await enter({hostId:owner.host.hostId,id:workspaceId,projectId:run.projectId,name:run.workspaceName},'files');
+  }
+  openFileLocation(owner,record(),workspaceId,roots,location);
+ }
+
+ async function openReferenceFolder(owner,run,folder){
+  if(active?.hostId!==owner.host.hostId||active?.id!==folder.workspaceId)await enter({hostId:owner.host.hostId,id:folder.workspaceId,projectId:run.workspaceId===folder.workspaceId?run.projectId:undefined},'files');
+  const view=record();
+  const existing=(view.fileTabs||[]).findLast(tab=>tab.workspaceId===folder.workspaceId&&tab.location?.rootId===folder.rootId&&tab.location?.directory===folder.directory);
+  const tab=existing||{id:'files-location:'+crypto.randomUUID(),type:'files-location',title:folder.name,workspaceId:folder.workspaceId,location:{rootId:folder.rootId,directory:folder.directory}};
+  if(!existing)view.fileTabs=[...(view.fileTabs||[]),tab];
+  view.selected=tab.id;persist();ui.setView('workspaces');ui.render();
+ }
 
  // The owner registers file navigation. Every viewer still needs its current
  // paired workspace grant; opening a tab never grants another device file access.
@@ -171,8 +218,8 @@ export function createWebWorkspaces(ui){
    try{
     const [value,roots]=await Promise.all([request('preview',{file:tab.file}),request('roots',{})]);
     if(disposed||mine!==generation||!target.isConnected||document.hidden)return;
-    target.innerHTML='<header class="heading"><h2>'+e(tab.title)+'</h2><span class="muted">File view · '+e(owner.host.label)+'</span></header><p role="status" data-file-error></p><article class="markdown-preview file-text-tab"></article>';
-    documentView=mountFileDocument(target.querySelector('article'),{value,request,canWrite:roots.canWrite===true,state:{...memory[key]},open:entry=>openFileTab({workspaceId,rootId:tab.rootId,file:entry.path,title:entry.name}),onError:error=>{if(!disposed&&mine===generation)target.querySelector('[data-file-error]').textContent=error.message;}});
+    target.innerHTML='<p role="status" data-file-error></p><article class="file-text-tab"></article>';
+    documentView=mountFileDocument(target.querySelector('article'),{value,request,canWrite:roots.canWrite===true,state:{...memory[key]},onLocation:location=>openFileLocation(owner,record(),workspaceId,roots.roots,location),open:entry=>openFileTab({workspaceId,rootId:tab.rootId,file:entry.path}),onError:error=>{if(!disposed&&mine===generation)target.querySelector('[data-file-error]').textContent=error.message;}});
    }catch(error){if(!disposed&&mine===generation&&target.isConnected)target.textContent=error.message;}
   };
   const visibility=()=>{void render();};document.addEventListener('visibilitychange',visibility);
@@ -186,7 +233,7 @@ export function createWebWorkspaces(ui){
   if(action==='open'){if(tab.hidden)await mutateTabs([{action:'visibility',id:tab.id,hidden:false}]);if(tab.setup){record().selected=tab.id;persist();await ui.newChat(tab.setup.kind==='internet',{...active,setupId:tab.id});return;}if(tab.type==='chat'){await openChat(tab.chatId,tab.title);return;}ui.preserve();record().selected=tab.id;persist();ui.setView('workspaces');ui.render();return;}
   if(['up','down'].includes(action)){const ids=record().tabs.tabs.map(row=>row.id),index=ids.indexOf(tab.id),other=index+(action==='up'?-1:1);if(other>=0&&other<ids.length){[ids[index],ids[other]]=[ids[other],ids[index]];await mutateTabs([{action:'reorder',ids}]);}return;}
   if(action==='move'){
-   const owner=current(),location={...active},sourceScope=ownerScope(),sourceView=record();
+   const owner=current(),location={...active},sourceScope=ownerScope(),sourceView=record(),neighbor=nearbyTab(tab.id);
    const [context,projectSnapshot,source]=await Promise.all([ui.request(owner,'context.get',{}),projectEnabled()?ui.request(owner,'projects.get',{}):null,ui.request(owner,'tabs.get',sourceScope)]);
    if(!source.tabs.some(item=>item.id===tab.id&&item.type===tab.type))throw Error('This tab changed or closed. Refresh before moving.');
    const workspaceNames=new Map(context.workspaces.map(row=>[row.id,row.name]));
@@ -199,7 +246,7 @@ export function createWebWorkspaces(ui){
     const destination=destinations.find(row=>row.scope+':'+row.id===dialog.querySelector('select').value);if(destination?.scope===sourceScope.scope&&destination?.id===sourceScope.id){dialog.close();return;}if(!destination)throw Error('Choose an available destination.');
     const target=await ui.request(owner,'tabs.get',{scope:destination.scope,id:destination.id});
     const result=await ui.request(owner,'tabs.manage',{action:'move',...sourceScope,tabId:tab.id,expectedRevision:source.revision,destination:{scope:destination.scope,id:destination.id,expectedRevision:target.revision}});
-    if(result.source)acceptTabs(sourceView,result.source);if(sourceView.selected===tab.id)sourceView.selected=null;persist();dialog.close();
+    if(result.source)acceptTabs(sourceView,result.source);if(sourceView.selected===tab.id)sourceView.selected=neighbor;persist();dialog.close();
     if(active?.hostId===location.hostId&&active?.id===location.id&&active?.projectId===location.projectId){await sync();lastRender=null;ui.render();}
    }catch(error){dialog.querySelector('[data-error]').textContent=error.message;}finally{moving=false;dialog.querySelector('[type=submit]').disabled=false;}};
    document.body.append(dialog);dialog.showModal();return;
@@ -222,5 +269,5 @@ export function createWebWorkspaces(ui){
  const pendingChats=new Set();
  async function adoptChat(run){if(!active)return;const member=membership(run);if(projectEnabled()&&member.projectId&&member.projectId!==active.projectId){await enter({...active,projectId:member.projectId},'chats');}const tab=record().tabs?.tabs?.find(t=>t.type==='chat'&&t.chatId===run.id);record().selected=tab?.id||'chat:'+run.id;if(!tab&&!pendingChats.has(run.id)){pendingChats.add(run.id);void attempt(async()=>{await mutateTabs([{action:'open',tab:{type:'chat',id:'chat:'+run.id,chatId:run.id,title:run.title||'Chat'}}]);ui.render();})().finally(()=>pendingChats.delete(run.id));}persist();emit();}
  document.addEventListener('proteus:workspace-close',event=>{if(active?.id===event.detail?.id&&active?.hostId===event.detail?.hostId){leave();ui.setView('workspaces');ui.render();}});
- return {get active(){return active;},get route(){return active?{...active,page:record()?.page,tab:record()?.selected}:null;},get profile(){return workspace();},get project(){return project();},refresh:sync,async openResource(id){const tab=viewTabs().find(tab=>tab.id===id);if(tab?.type==='workspace-file'){record().selected=id;ui.setView('workspaces');ui.render();}else if(tab)await manageTab('open',tab);},enter,leave,changed,restore,selectSetup(id){if(active){record().selected=id;persist();emit();}},selectChat(id){if(active){delete active.setupId;record().selected='chat:'+id;}},isChatCurrent(scope,id){return active?.hostId===scope.hostId&&active?.id===scope.id&&active?.projectId===scope.projectId&&record()?.selected==='chat:'+id;},render,nav,bindNav,openChat,sendChat,adoptChat,renderRecents,selectWorkspace,clear(){leaveScratchpad();scratchpads.clear();active=null;saved={recent:[],views:{}};localStorage.removeItem(key);renderRecents();}};
+ return {get active(){return active;},get route(){return active?{...active,page:record()?.page,tab:record()?.selected}:null;},get profile(){return workspace();},get project(){return project();},refresh:sync,nearbyTab,openDocumentLocation,openReferenceFolder,retainSourceAfterChatMove,async openResource(id){const tab=viewTabs().find(tab=>tab.id===id);if(tab?.type==='workspace-file'){record().selected=id;ui.setView('workspaces');ui.render();}else if(tab)await manageTab('open',tab);},enter,leave,changed,restore,selectSetup(id){if(active){record().selected=id;persist();emit();}},selectChat(id){if(active){delete active.setupId;record().selected='chat:'+id;}},isChatCurrent(scope,id){return active?.hostId===scope.hostId&&active?.id===scope.id&&active?.projectId===scope.projectId&&record()?.selected==='chat:'+id;},render,nav,bindNav,openChat,sendChat,adoptChat,renderRecents,selectWorkspace,clear(){leaveScratchpad();scratchpads.clear();active=null;saved={recent:[],views:{}};localStorage.removeItem(key);renderRecents();}};
 }

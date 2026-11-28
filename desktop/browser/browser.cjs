@@ -19,6 +19,7 @@ const { connectPage } = require('./playwright-bridge.cjs');
 const { acquireDebugger } = require('./debugger-session.cjs');
 const { loadURLWithTimeout, cancelNavigation } = require('../windows/navigation.cjs');
 const { BrowserActions } = require('./browser-actions.cjs');
+const {closeBrowserTabHint,updateBrowserTabHint}=require('./browser-tab-hint.cjs');
 const { pageWebPreferences } = require('./browser-page-preferences.cjs');
 const { retirementCandidates } = require('./browser-retention.cjs');
 const {retainPageForLoad,retainedAddress,retainedImage,unavailable}=require('./browser-retained-page.cjs');
@@ -116,7 +117,7 @@ class BrowserTabs {
   }
   installWindowContexts(registry,window){
     this.windowRegistry=registry;
-    const fields=['active','bounds','overlays','rendererEpoch','rendererStartedAt','selectionRevision','selectionId','selection','transition','overviewOpen','swipeCooldown','swipeReopen','rendererFocusSelection'];
+    const fields=['active','bounds','overlays','rendererEpoch','rendererStartedAt','selectionRevision','selectionId','selectionActivation','selection','transition','overviewOpen','swipeCooldown','swipeReopen','rendererFocusSelection'];
     this.windowDefaults=Object.fromEntries(fields.map(field=>[field,this[field]]));
     this.addWindow(window,registry.current()?.id||'main');
     for(const field of fields)Object.defineProperty(this,field,{configurable:true,get:()=>registry.current()?.browserFields?.[field]??this.windowDefaults[field],set:value=>{const ctx=registry.current();if(ctx)ctx.browserFields[field]=value;else this.windowDefaults[field]=value;}});
@@ -224,10 +225,11 @@ class BrowserTabs {
        !Number.isSafeInteger(revision) || revision < 1 || revision < this.selectionRevision ||
        (id !== null && (typeof id !== 'string' || !this.tabs.has(id))) ||
        (revision === this.selectionRevision && id !== this.selectionId)) return false;
+    if(id!==this.selectionId)this.selectionActivation=Symbol();
     this.selectionRevision = revision; this.selectionId = id;
     return true;
   }
-  prepareShutdown() { this.shuttingDown = true;this.siteSettings.flush();if(this.windowRegistry){for(const ctx of this.windowRegistry.contexts.values())ctx.browserFields?.transition?.cancel();}else this.transition?.cancel();for(const tab of this.tabs.values())tab.faviconResolver?.close(); }
+  prepareShutdown() { this.shuttingDown = true;this.siteSettings.flush();if(this.windowRegistry){for(const ctx of this.windowRegistry.contexts.values()){ctx.browserFields?.transition?.cancel();closeBrowserTabHint(ctx.window);}}else{this.transition?.cancel();closeBrowserTabHint(this.window);}for(const tab of this.tabs.values())tab.faviconResolver?.close(); }
   updateThrottling() {
     for (const tab of this.tabs.values()) {
       const wc=tab.view?.webContents;if(!wc||wc.isDestroyed())continue;
@@ -238,9 +240,11 @@ class BrowserTabs {
     }
   }
   async releaseRun(runId) {
+    this.livePlaywrightActivity?.delete(runId);
     for(const tab of this.tabs.values())if(tab.owner===runId||tab.automationRuns?.has(runId)){
       if(tab.owner===runId){tab.resumeOwner=runId;tab.owner=null;}
       tab.automationRuns?.delete(runId);
+      tab.livePlaywrightActivity?.delete(runId);
       await this.disconnect(tab);
     }
     this.changed();
@@ -586,8 +590,8 @@ class BrowserTabs {
     } finally {backgroundFocus.finish();}
   }
   address(value) { const url = normalizeURL(value); if (new URL(url).origin === this.appOrigin) throw new Error('The application is not a browser target.'); return url; }
-  async navigate(id, url, { logicalSelection = false } = {}) {
-    const owner=this.tabs.get(id)?.windowId;if(this.windowRegistry&&owner&&owner!==this.windowId())return this.windowRegistry.run(owner,()=>this.navigate(id,url,{logicalSelection}));
+  async navigate(id, url, { logicalSelection = false, historyTraversal = false } = {}) {
+    const owner=this.tabs.get(id)?.windowId;if(this.windowRegistry&&owner&&owner!==this.windowId())return this.windowRegistry.run(owner,()=>this.navigate(id,url,{logicalSelection,historyTraversal}));
     const address=this.address(url),navigation=Symbol(),initial=this.get(id);
     this.transition?.cancel();
     this.navigationRequests.set(id,navigation);
@@ -597,6 +601,7 @@ class BrowserTabs {
       if(!initial.view)await this.reload(id,false,{background:true});
       if(!latest())return this.state(this.get(id));
       const tab=this.get(id),wc=tab.view.webContents;
+      if(historyTraversal)cancelNavigation(wc,'Navigation replaced by a browser command.');
       tab.applyingShared=logicalSelection;
       if(logicalSelection){
         const selected=tab.logicalHistory?.entries[tab.logicalHistory.index];
@@ -610,7 +615,15 @@ class BrowserTabs {
       if(!latest())return this.state(this.get(id));
       const entry=commitNavigation(tab,address,'',{force:true});if(entry)tab.inflightEntryId=entry.id;
       tab.navigation=navigation;tab.navigationURL=address;tab.error=null;
-      try{await loadURLWithTimeout(wc,address);}
+      try{
+        await loadURLWithTimeout(wc,address);
+        if(historyTraversal&&latest()&&!wc.isDestroyed()&&this.active===id){
+          const landing=wc.getURL();
+          if(landing!==address&&!isAuthenticationURL(address)&&isAuthenticationURL(landing)){
+            this.actions.send({type:'notice',message:'The site redirected this history entry to sign-in. Sign in to reopen the page.'});
+          }
+        }
+      }
       catch(error){if(!latest()||wc.isDestroyed())return this.state(this.get(id));this.reportLoadError(tab,error,address);}
       if(tab.navigation===navigation){tab.inflightEntryId=null;tab.navigationURL=null;}
       this.changed();return this.state(tab);
@@ -628,6 +641,7 @@ class BrowserTabs {
     this.window.webContents.send('proteus:new-tab');
   }
   show(id, bounds) {
+    if(id!==this.active||!id||(bounds&&this.bounds&&['x','y','width','height'].some(key=>Math.round(bounds[key])!==this.bounds[key])))closeBrowserTabHint(this.window);
     if(id&&((this.options.projects&&this.get(id).hidden)||!this.profileAvailable(this.get(id)))){for(const tab of this.windowTabs())if(!tab.videoPopout)tab.view?.setVisible(false);this.active=null;return;}
     const previousActive=this.active;
     const returnRendererFocus=!id&&!!previousActive&&this.window.isFocused?.()===true;
@@ -663,7 +677,7 @@ class BrowserTabs {
     tab.closePromise=(async()=>{
       if(!tab.incognito&&!this.shuttingDown&&!preserveCache&&!presentationOnly)await this.options.closeLogicalTab?.(tab);
       this.navigationRequests.delete(id);
-      if(id===this.active)this.transition?.cancel();this.videoPopout.close(tab);
+      if(id===this.active){this.transition?.cancel();closeBrowserTabHint(this.window);}this.videoPopout.close(tab);
       tab.shared=false;tab.owner=null;tab.resumeOwner=null;tab.faviconResolver?.close();clearTimeout(tab.thumbnailTimer);if(!this.shuttingDown&&!preserveCache)this.thumbnails?.delete(this.thumbnailKey(tab));
       if(tab.view){const wc=tab.view.webContents;cancelNavigation(wc,'Browser tab closed during navigation.');await this.disconnect(tab);if(!wc.isDestroyed()){this.window.contentView.removeChildView(tab.view);wc.close();}}
       if(tab.incognito){const partition=this.sessions.get(tab.profileId);await this.incognito.close(tab.profileId,partition);this.certificates.forget(partition);this.certificateReview.forget(tab,partition);this.siteSettings.forget(this.sessionNames.get(tab.profileId));this.permissions.forget(tab.profileId);for(const [key,value]of this.siteData.snapshots)if(value.profileId===tab.profileId)this.siteData.snapshots.delete(key);this.sessions.delete(tab.profileId);this.sessionNames.delete(tab.profileId);}
@@ -699,6 +713,7 @@ class BrowserTabs {
     try{const result=await pending;this.get(id).resumeOwner=tab.resumeOwner;return result;}finally{this.reloading.delete(id);this.changed();}
   }
   setOverlay(token, visible) {
+    if(visible)closeBrowserTabHint(this.window);
     if(visible)this.overlays.add(token);else this.overlays.delete(token);
     this.transition?.cancel();
     for(const tab of this.windowTabs())if(!tab.videoPopout)tab.view?.setVisible(!this.overlays.size&&!this.overviewOpen&&tab.id===this.active&&!!this.bounds&&!tab.retainedPage&&!!tab.view.webContents.getURL());
@@ -750,9 +765,15 @@ class BrowserTabs {
     try { const connection = await tab.connecting; await connection?.close(); } catch { /* A closing page may already have disconnected. */ }
     tab.connection = null; tab.connecting = null;
   }
+  async navigateHistory(tab,index) {
+    const entry=traverseNavigation(tab,index);
+    if(!entry)return this.state(tab);
+    this.touch(tab,true);
+    return this.navigate(tab.id,entry.url,{logicalSelection:true,historyTraversal:true});
+  }
   historyMenu(tab, value) {
     if (!['back', 'forward'].includes(value.direction) || this.active !== tab.id) return;
-    const wc = tab.view.webContents, history = wc.navigationHistory;
+    const wc = tab.view.webContents, history = wc.navigationHistory, activation=this.selectionActivation;
     const logical=tab.logicalHistory,activeIndex=logical?.index??history.getActiveIndex(),entries=logical?.entries||history.getAllEntries(),openedURL=entries[activeIndex]?.url;
     const indices = value.direction === 'back'
       ? Array.from({length: activeIndex}, (_, offset) => activeIndex - offset - 1)
@@ -763,10 +784,22 @@ class BrowserTabs {
       return {label: title.replace(/&/g, '&&'), sublabel: entry.url.slice(0, 240).replace(/&/g, '&&'),
         accessibilityLabel: `${title} — ${entry.url}`, toolTip: entry.url,
         click: () => this.withTabWindow(tab, () => {
-          if (this.shuttingDown || wc.isDestroyed() || this.active !== tab.id || !this.selectionMatches(value,tab.id) || value.expectedGroup !== tab.group) return;
+          // A redraw can send a newer layout revision for the same tab while its native
+          // menu is open. Real selection changes and renderer reloads still invalidate it.
+          if(this.shuttingDown||wc.isDestroyed()||this.active!==tab.id||this.selectionId!==tab.id||
+            value.rendererEpoch!==this.rendererEpoch||activation!==this.selectionActivation||value.expectedGroup!==tab.group)return;
           // Reject a changed navigation while accepting owner-assigned entry IDs
           // arriving for the same history position after the popup opened.
-          if(logical){const current=tab.logicalHistory;if(!current||current.index!==activeIndex||current.entries[current.index]?.url!==openedURL)return;let target=current.entries.findIndex(item=>item.id===entry.id&&item.url===entry.url);if(target<0&&current.entries.length===entries.length&&current.entries.every((item,i)=>item.url===entries[i].url))target=index;if(target<0)return;const selected=traverseNavigation(tab,target);if(selected){if(this.options.projects)this.touch(tab,true);void this.navigate(tab.id,selected.url,{logicalSelection:true}).catch(()=>{});}return;}
+          if(logical){
+            const current=tab.logicalHistory;
+            if(!current||current.index!==activeIndex||current.entries[current.index]?.url!==openedURL)return;
+            let target=current.entries.findIndex(item=>item.id===entry.id&&item.url===entry.url);
+            if(target<0&&current.entries.length===entries.length&&current.entries.every((item,i)=>item.url===entries[i].url))target=index;
+            if(target>=0)void this.navigateHistory(tab,target).catch(error=>{
+              if(!wc.isDestroyed()&&this.active===tab.id)this.actions.send({type:'error',message:error.message});
+            });
+            return;
+          }
           const current = history.getAllEntries();
           if (history.getActiveIndex() !== activeIndex || current.length !== entries.length || current.some((item, i) => item.url !== entries[i].url)) return;
           this.transition?.cancel(); cancelNavigation(wc, 'Navigation replaced by history selection.');
@@ -839,6 +872,11 @@ class BrowserTabs {
       });
     }
     if(action==='overlay'){if(typeof value.token!=='string'||value.token.length>100)throw new Error('Invalid overlay.');this.setOverlay(value.token,value.visible===true);return;}
+    if(action==='tab-hint'){
+      const parent=this.window,tab=this.tabs.get(this.active),view=tab?.view;
+      const valid=()=>!this.shuttingDown&&!parent.isDestroyed()&&parent.isVisible()&&!tab.videoPopout&&tab.view===view&&!view.webContents.isDestroyed()&&view.getVisible();
+      return updateBrowserTabHint(parent,value,{view,valid});
+    }
     if(action==='selection-init') return this.initRendererSelection(value);
     if(action==='copy-url') {
       const tab=this.get(id),url=tab.view?.webContents?.getURL()||tab.snapshot?.url||'';
@@ -1004,10 +1042,11 @@ class BrowserTabs {
     }
     if(action==='mute'){const tab=this.get(id);if(!this.profileAvailable(tab))throw Error('Browser profile unavailable.');if(typeof value.muted!=='boolean')throw Error('Choose whether to mute this tab.');tab.audioMuted=value.muted;const wc=tab.view?.webContents;if(wc&&!wc.isDestroyed())wc.setAudioMuted(tab.audioMuted);this.changed();return this.state(tab,true);}
     if(!this.get(id).view)await this.reload(id);
-    const tab = this.get(id); this.touch(tab,['back','forward','reload'].includes(action)); const wc = tab.view.webContents;
+    const tab = this.get(id); const wc = tab.view.webContents;
+    if (['back','forward'].includes(action)&&tab.logicalHistory)return this.navigateHistory(tab,tab.logicalHistory.index+(action==='back'?-1:1));
+    this.touch(tab,['back','forward','reload'].includes(action));
     if (['back', 'forward', 'reload'].includes(action)) cancelNavigation(wc, 'Navigation replaced by a browser command.');
-    if (['back','forward'].includes(action)&&tab.logicalHistory){const entry=traverseNavigation(tab,tab.logicalHistory.index+(action==='back'?-1:1));if(entry)await this.navigate(tab.id,entry.url,{logicalSelection:true});}
-    else if (action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+    if (action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
     else if (action === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
     else if (action === 'reload') {
       if(tab.retainedPage){
@@ -1095,6 +1134,13 @@ class BrowserTabs {
     if(tab.retainedPage&&!['load','navigate'].includes(value.action))throw Error('Only a saved view is available. Refresh the tab when the website is reachable.');
     if(tab.view.webContents.isDevToolsOpened())throw new Error('The human inspector is using this tab. Close it to resume agent control.');
     tab.automationRuns??=new Set();tab.automationRuns.add(runId);
+    if(value.backend==='playwright'&&value.action==='mcp-call'){
+      this.livePlaywrightActivity??=new Map();
+      tab.livePlaywrightActivity??=new Map();
+      const activity=this.livePlaywrightActivity.get(runId)||randomUUID();
+      this.livePlaywrightActivity.set(runId,activity);
+      tab.livePlaywrightActivity.set(runId,{id:activity,at:Date.now()});
+    }
     if(!['snapshot','screenshot','mcp-list','mcp-call'].includes(value.action))this.touch(tab);
     tab.agentActions=(tab.agentActions||0)+1;tab.lastAgentProgressAt=Date.now();this.changed();
     try {

@@ -1,3 +1,13 @@
+## Run details on desktop and web
+
+Run details shows total AI runtime and the provider’s input and output totals in separate
+rows. Permissions shows the current mode, inherited settings, and folder action together.
+Folder lists and remembered actions expand when needed. Context & tools keeps context
+selection and connection management visible. The context gauge uses the latest request and
+window size when the provider reports both. The session’s cumulative token totals are separate.
+Run tools contains automatic continuation, exports, and diagnostics. Copilot Fusion stays
+visible when selected or used. Its availability note lives under Model & session for other runs.
+
 ## Send a macOS screenshot to Proteus
 
 Choose **Send to Proteus** from the screenshot thumbnail’s Share menu. Enable
@@ -332,3 +342,21 @@ Same-view state projections wait for the in-flight generation before capturing a
 renderer refresh callers share one request. Content-free error codes and active queue counts are
 exposed in performance diagnostics, distinguishing cache pressure, churn, worker timeout/exit and
 assembly failure. The historical live cause remains unproven until installed diagnostics observe it.
+
+### iPhone photos and folder approvals
+
+iPhone Photos and Paste stage PNGs. An image that exceeds the provider's inline limit can
+still be uploaded and kept with the chat. macOS and Windows owners can send a bounded JPEG
+preview to a provider that accepts JPEG, using the verified attachment. The original remains
+available in the chat. iPhone's file picker recognizes HEIC and HEIF; owners use the same
+preview path when their image decoder supports the file.
+
+When a folder approval is pending on iPhone or iPad, **Review folder access** jumps to
+the current decision in the conversation. Codex uses the owner MCP bridge for folder
+requests, with up to 30 minutes to review a pending tool call. Approving still applies
+the reviewed scope and the normal next-turn behavior.
+
+After a chat-only folder approval, the next turn can use the verified originals from
+the preceding turn's attachment batch. The owner restores them from chat history for
+the same provider, including when a queued text message starts the next turn. A fresh
+attachment batch takes precedence.

@@ -1,5 +1,5 @@
 // Refresh transport readiness without replacing connection fields or a pasted code.
-export function watchRemoteConnection(root, { api, initial, interval = 3000 }) {
+export function watchRemoteConnection(root, { api, initial, onUpdate, interval = 3000 }) {
   const status = root.querySelector('[data-remote-status]');
   const pair = root.querySelector('#remote-pair');
   const pairAsk = root.querySelector('#remote-pair-ask');
@@ -25,6 +25,7 @@ export function watchRemoteConnection(root, { api, initial, interval = 3000 }) {
           : 'This computer is not connected to its relay. Check the connection message or choose Check connection.'+(managed?'':' You can still pair to another computer above.'));
     root.querySelector('#remote-disable').disabled = !data.enabled;
     text(root.querySelector('#remote-enable'), data.enabled ? 'Apply connection' : 'Enable access');
+    onUpdate?.(data);
   }
   const schedule = () => { if (alive()) timer = setTimeout(() => void check(), interval); };
   function check() {

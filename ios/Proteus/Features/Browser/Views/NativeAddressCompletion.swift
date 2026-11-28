@@ -119,7 +119,7 @@ struct NativeSingleLineAddressEditor: UIViewRepresentable {
         let field = UITextField(); field.delegate = context.coordinator
         field.font = .systemFont(ofSize: 14); field.textColor = .label; field.borderStyle = .none; field.backgroundColor = .clear
         field.spellCheckingType = .no; field.smartQuotesType = .no; field.smartDashesType = .no; field.smartInsertDeleteType = .no
-        field.keyboardType = .URL; field.returnKeyType = .go; field.autocapitalizationType = .none; field.autocorrectionType = .no
+        field.keyboardType = .webSearch; field.returnKeyType = .go; field.autocapitalizationType = .none; field.autocorrectionType = .no
         field.clearButtonMode = .whileEditing; field.placeholder = "Search or enter URL"
         field.setContentHuggingPriority(.defaultLow, for: .horizontal); field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
@@ -193,7 +193,7 @@ struct NativeWrappingAddressEditor: UIViewRepresentable {
         let view = UITextView(); view.delegate = context.coordinator
         view.font = .systemFont(ofSize: 14); view.textColor = .label; view.backgroundColor = .clear
         view.spellCheckingType = .no; view.smartQuotesType = .no; view.smartDashesType = .no; view.smartInsertDeleteType = .no
-        view.keyboardType = .URL; view.returnKeyType = .go; view.autocapitalizationType = .none; view.autocorrectionType = .no
+        view.keyboardType = .webSearch; view.returnKeyType = .go; view.autocapitalizationType = .none; view.autocorrectionType = .no
         view.textContainerInset = .zero; view.textContainer.lineFragmentPadding = 0
         view.textContainer.lineBreakMode = .byCharWrapping; view.isScrollEnabled = false
         view.accessibilityIdentifier = "browser-address-editor"

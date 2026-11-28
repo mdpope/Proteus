@@ -440,6 +440,10 @@ test('workspace file browsing needs its own exact grant and rechecks revocation 
  const roots=await client.request('files.roots',{workspaceId}),rootId=roots.roots.find(root=>root.path===workspace).id;
  const result=await client.request('files.preview',{workspaceId,rootId,file:'file-preview.md'});
  assert.equal(result.content,'# Synthetic file');assert.equal(result.relativePath,'file-preview.md');
+ const base='views: [{type: table, name: Notes, order: [file.name]}]';
+ fs.writeFileSync(path.join(workspace,'Notes.base'),base);
+ const table=await client.request('files.preview',{workspaceId,rootId,file:'Notes.base'});
+ assert.equal(table.content,base);assert.equal(table.editable,false);assert.match(table.renderContent,/\[file-preview\]\(\.\/file-preview\.md\)/);
  await assert.rejects(client.request('files.preview',{workspaceId:'ungranted',rootId,file:'file-preview.md'}));
  await assert.rejects(client.request('files.preview',{workspaceId,rootId,file:'../file-preview.md'}));
  await assert.rejects(client.request('files.mutate',{workspaceId,rootId,action:'create',name:'denied.txt'}),/editing/);

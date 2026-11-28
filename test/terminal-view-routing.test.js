@@ -13,13 +13,13 @@ test('workspace terminal aliases receive live events and dispose by their actual
   initTerminals({});
   const output=[],disposed=[];
   const status={textContent:''};
-  const view={id:'workspace:local:one:terminal:shell',tab:{terminal:{id:'shell'}},loading:false,seq:1,host:{querySelector:selector=>selector==='[data-terminal-share]'?null:status},output:{push:data=>output.push(data),dispose:()=>disposed.push('output')},term:{dispose:()=>disposed.push('term')},resize:{disconnect:()=>disposed.push('resize')}};
+  const view={id:'workspace:local:one:terminal:shell',tab:{terminal:{id:'shell'}},loading:false,host:{querySelector:selector=>selector==='[data-terminal-share]'?null:status},readOutput(){output.push(this.outputDirty);},output:{dispose:()=>disposed.push('output')},term:{dispose:()=>disposed.push('term')},resize:{disconnect:()=>disposed.push('resize')}};
   views.set(view.id,view);
-  const remote={...view,id:'workspace:remote:one:terminal:shell',tab:{terminal:{id:'shell'},hostId:'remote'},output:{push:()=>assert.fail('remote identity must not receive local events')}};
+  const remote={...view,id:'workspace:remote:one:terminal:shell',tab:{terminal:{id:'shell'},hostId:'remote'},readOutput:()=>assert.fail('remote identity must not receive local events')};
   views.set(remote.id,remote);
-  listener({id:'shell',type:'data',seq:2,data:'live output'});
-  listener({id:'shell',type:'data',seq:1,data:'duplicate'});
-  assert.deepEqual(output,['live output']);
+  listener({type:'output',ids:['shell']});
+  listener({type:'output',ids:['another-shell']});
+  assert.deepEqual(output,[true]);
   listener({id:'shell',type:'exit',session:{status:'exited',exitCode:0}});
   assert.equal(view.session.exitCode,0);
   disposeTerminalUi(view.id);

@@ -1,5 +1,9 @@
 // Match the native feature and resource symbols without depending on platform fonts.
+import {folderIconPath} from '../../../public/features/workspaces/file-icons.js';
+
 const paths={
+ files:folderIconPath,
+ 'files-location':folderIconPath,
  chat:'<path d="M3 4h10a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H8l-4 3v-4a3 3 0 0 1-1-2V4Z M17 8h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3l-3 2v-4"/>',
  folder:'<path d="M3 7V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v11H3Z"/>',
  workspace:'<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18M9 9v12"/>',

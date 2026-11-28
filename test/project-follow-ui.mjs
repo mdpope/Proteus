@@ -134,8 +134,15 @@ try{
  await a.page.screenshot({path:path.join(screenshots,'project-dialog.png')});await a.page.locator('#close-dialog').click();
  console.log(JSON.stringify({appearance,screenshots}));
  await delayedSharedScroll(a.page);
+ const followButton=app=>app.page.getByRole('button',{name:'Follow',exact:true});
+ const followIs=async expected=>until(async()=>(await Promise.all(apps.map(app=>followButton(app).getAttribute('aria-pressed')))).every(value=>value===String(expected)),'both Follow buttons show '+expected);
+ await followIs(false);
  const first=await a.page.evaluate(async url=>{const info=await window.desktop.browser({action:'create',url,parentId:followFixture.state.tab});followFixture.openTab({id:info.id,type:'browser',info,label:'First',parentId:followFixture.state.tab});return info.id;},origin+'/one');
- await until(()=>b.page.evaluate(()=>followFixture.state.tabs.find(tab=>tab.id===followFixture.state.tab)?.info?.url?.endsWith('/one')),'browser selection follows');
+ await until(()=>b.page.evaluate(()=>followFixture.state.tabs.some(tab=>tab.info?.url?.endsWith('/one'))),'independent desktop still hydrates tabs');
+ assert.equal(await b.page.evaluate(()=>followFixture.state.tabs.find(tab=>tab.id===followFixture.state.tab)?.type),'workspace','selection stays local while Follow is off');
+ await followButton(a).click();
+ await followIs(true);
+ await until(()=>b.page.evaluate(()=>followFixture.state.tabs.find(tab=>tab.id===followFixture.state.tab)?.info?.url?.endsWith('/one')),'browser selection follows after one toggle');
  await Promise.all(apps.map(app=>nativeReady(app,origin+'/one')));
  for(const [app,name]of [[a,'owner'],[b,'client']])await app.evaluate(async({app},{origin,name})=>{const browser=process.mainModule.require(app.getAppPath()+'/desktop/main.cjs').getBrowser(),tab=[...browser.tabs.values()].find(tab=>tab.view?.webContents.getURL().startsWith(origin));await tab.view.webContents.session.cookies.set({url:origin,name:'localIdentity',value:name});},{origin,name});
  await a.page.locator('#browser-url').fill(origin+'/two');await a.page.locator('#browser-url').press('Enter');
@@ -155,8 +162,12 @@ try{
 
  for(const app of apps)await app.page.evaluate(()=>{window.followFixtureAddressTrace=[];for(const name of ['input','submit','keydown','focusin','focusout'])document.addEventListener(name,event=>{if(!event.target.closest?.('#browser-form'))return;followFixtureAddressTrace.push({name,key:event.key,value:document.querySelector('#browser-url')?.value,active:document.activeElement?.id,defaultPrevented:event.defaultPrevented});if(followFixtureAddressTrace.length>30)followFixtureAddressTrace.shift();},true);});
  }
+ await followButton(b).click();await followIs(false);
+ await followButton(b).click();await followIs(true);
  await b.page.locator('#browser-url').click();await b.page.locator('#browser-url').fill(origin+'/three');assert.equal(await b.page.locator('#browser-url').inputValue(),origin+'/three');await b.page.locator('#browser-url').press('Enter');await until(()=>a.page.evaluate(()=>followFixture.state.tabs.find(tab=>tab.id===followFixture.state.tab)?.info?.url?.endsWith('/three')),'reverse URL follows');
  const history=await a.page.evaluate(id=>followFixture.state.tabs.find(tab=>tab.id===id)?.info?.history,first);assert.ok(history.entries.some(row=>row.url.endsWith('/one')),'session beginning retained');
+ await followButton(a).click();await followIs(false);
+ await followButton(a).click();await followIs(true);
  await b.page.evaluate(()=>{followFixture.state.tab='overview';followFixture.state.page='home';followFixture.projectFollower.changed();});await new Promise(resolve=>setTimeout(resolve,200));
  await a.page.locator('#browser-url').fill(origin+'/four');await a.page.locator('#browser-url').press('Enter');await new Promise(resolve=>setTimeout(resolve,700));assert.equal(await b.page.evaluate(()=>followFixture.state.tab),'overview');
  // Membership/navigation metadata now stays current for every open project;
@@ -170,11 +181,33 @@ try{
  catch(error){for(const [name,app]of [['owner',a],['client',b]])console.log(JSON.stringify({name,selection:await app.page.evaluate(()=>({active:followFixture.state.tab,tabs:followFixture.state.tabs.map(tab=>({id:tab.id,type:tab.type,parentId:tab.parentId,contentTabId:tab.contentTabId,runId:tab.runId,url:tab.info?.url}))}))}));throw error;}
  // A real click back to a chat must survive idle native/descriptor refresh and
  // the 15-second follow lease. Only the next explicit remote selection may win.
+ const independentChat=await b.page.evaluate(()=>followFixture.state.tab);
+ await followButton(b).click();await followIs(false);
  await a.page.locator(`[data-chat-subtab="${first}"]`).click();
+ await b.page.locator('#peer-conversation').waitFor();
+ await pause(750);
+ assert.equal(await b.page.evaluate(()=>followFixture.state.tab),independentChat,'disabling follow keeps the remote chat selected');
+ await followButton(a).click();await followIs(true);
  await until(()=>b.page.evaluate(()=>followFixture.state.tabs.find(tab=>tab.id===followFixture.state.tab)?.type==='browser'),'explicit browser selection follows');
  const clientChat=await b.page.evaluate(()=>followFixture.state.tabs.find(tab=>tab.type==='remote-run')?.id);
  await b.page.locator(`[data-chat-subtab="${clientChat}"]`).click();
- await until(()=>a.page.evaluate(()=>followFixture.state.tabs.find(tab=>tab.id===followFixture.state.tab)?.type==='run'),'reverse chat selection follows');
+ await pause(750);
+ assert.equal(await a.page.evaluate(()=>followFixture.state.tab),first,'the follower cannot move the controlling window');
+ await a.page.locator(`[data-chat-subtab="${chat}"]`).click();
+ await until(()=>a.page.evaluate(()=>followFixture.state.tabs.find(tab=>tab.id===followFixture.state.tab)?.type==='run'),'controller can browse the project');
+ const clientOrder=()=>b.page.evaluate(projectId=>{
+  const project=followFixture.state.tabs.find(tab=>tab.hostId&&tab.projectId===projectId&&tab.type==='workspace');
+  return followFixture.state.tabs.filter(tab=>tab.parentId===project.id).map(tab=>tab.id);
+ },owner.projectId);
+ const placedOrder=await clientOrder();assert.ok(placedOrder.length>=2);
+ await service(a,async(s,id)=>{
+  const current=await s.contentTabs.getAsync('project',id);
+  const ids=current.tabs.map(tab=>tab.id).reverse();
+  await s.contentTabs.mutateAsync({scope:'project',id,expectedRevision:current.revision,operations:[{action:'reorder',ids}]});
+ },owner.projectId);
+ await b.page.evaluate(scope=>followFixture.contentTabSync.sync(scope),{scope:'project',id:owner.projectId,hostId:pairing.hostId});
+ assert.deepEqual(await clientOrder(),placedOrder,'owner reorder must preserve the paired window order');
+ console.log('PASS paired desktop keeps independent selection and tab order while shared tabs synchronize');
  const idleUntil=Date.now()+16500;
  while(Date.now()<idleUntil){
   await Promise.all(apps.map(app=>app.page.evaluate(()=>followFixture.refresh(true))));
@@ -190,6 +223,8 @@ try{
  await delayedNativeScroll(a,b);
  await service(a,s=>{const command=s.remote.command;s.remote.followFixtureCounts={};s.remote.command=function(peer,message){const key=message.method+(message.method==='tabs.follow'?':'+message.args?.action:'');this.followFixtureCounts[key]=(this.followFixtureCounts[key]||0)+1;return command.call(this,peer,message);};});
  await sustainedScroll(a,b,a,'owner to client');
+ await followButton(b).click();await followIs(false);
+ await followButton(b).click();await followIs(true);
  await sustainedScroll(b,a,a,'client to owner');
  assert.deepEqual(errors,[]);console.log('PASS two isolated desktops: scoped selection, URL both directions, sustained nested-browser scrolling both directions, independent cookies, full navigation beginning, inactive scope stays inactive, re-entry catchup, chat/nested browser selection and production interface');
 }catch(error){

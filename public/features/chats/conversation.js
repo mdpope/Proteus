@@ -1,3 +1,4 @@
+import {fileReferenceChips} from './file-references.js';
 import {navigateQuestion} from './question-navigation.js';
 import {mountSubagentViewer} from './subagent-view.js';
 import {chatQuestions,mountQuestionCard,mountQuestionQueue,questionPromptVisible,questionMessageText} from './user-questions.js';
@@ -273,6 +274,21 @@ export function conversation(target, run, options) {
     if(entry.data?.question){roleLabel=`${agentName(run)} · Question · ${entry.data.question.status||'pending'}${entry.at?' · '+options.time(entry.at):''}`;setData(node,'requestId',entry.data.question.id);}
     if(entry.data?.questionReply)setData(node,'requestId',entry.data.questionReply.requestId);
     if(entry.data?.agentFeedback)roleLabel=`Task feedback${entry.at?' · '+options.time(entry.at):''}`;
+    if(entry.data?.taskDeliveryHeld){
+     roleLabel=`Task feedback held${entry.at?' · '+options.time(entry.at):''}`;
+     // Held deliveries are never retried automatically; the operator decides here.
+     if(options.resolveTaskDelivery&&!node.querySelector('.task-delivery-actions')){
+      const actions=document.createElement('div');actions.className='actions task-delivery-actions';
+      for(const [decision,label] of [['retry','Retry'],['abandon','Abandon']]){
+       const button=document.createElement('button');button.type='button';button.textContent=label;button.dataset.taskDelivery=decision;
+       button.onclick=async()=>{const buttons=[...actions.querySelectorAll('button')];buttons.forEach(item=>item.disabled=true);
+        try{await options.resolveTaskDelivery(entry.data.taskDeliveryHeld.taskId,decision);button.textContent=decision==='retry'?'Delivered':'Abandoned';}
+        catch(error){options.notify?.(error.message);buttons.forEach(item=>item.disabled=false);}};
+       actions.append(button);
+      }
+      node.append(actions);
+     }
+    }
     const turn=entry.role==='assistant'?turnsById.get(entry.data?.turnId)||(entry.streaming?run.turns?.at(-1):null):null;
     const roleTimer=labelWithTimer(node.firstChild,roleLabel,entry.role==='assistant'&&firstAssistants.has(entry.key)?'':null);
     if(roleTimer)bindRuntimeTimer(roleTimer,()=>durationText(turnDuration(turn,now(),view.verified))+(turn?.incomplete?' · partial':''),!!turn?.activeSince);
@@ -297,6 +313,14 @@ export function conversation(target, run, options) {
         files.append(chip);
       }
     }else files?.remove();
+    node.querySelector('.workspace-reference-chips')?.remove();
+    if(entry.data?.fileReferences?.length&&entry.data?.delivery?.state!=='removed'){
+      (files||body).insertAdjacentHTML('afterend',fileReferenceChips(entry.data.fileReferences));
+      for(const button of node.querySelectorAll('[data-open-file-reference]')){
+        button.disabled=!options.openFileReference;
+        button.onclick=()=>void options.openFileReference(button.dataset.openFileReference).catch(error=>options.notify?.(error.message));
+      }
+    }
     // Fusion attribution updates in place as routing, phases and completion arrive.
     const fusionTurn=entry.role==='assistant'?fusionTurnFor(run,entry.data?.fusion?.fusionId):null;let fusionNode=node.querySelector(':scope>.fusion-attribution-host');
     if(fusionTurn){const html=fusionAttributionHTML(run,fusionTurn,escapeHTML);if(!fusionNode){fusionNode=document.createElement('div');fusionNode.className='fusion-attribution-host';(node.querySelector('.message-attachments')||body).after(fusionNode);}if(fusionNode.fusionHTML!==html){const open=fusionNode.querySelector('details')?.open;fusionNode.innerHTML=html;fusionNode.fusionHTML=html;if(open)fusionNode.querySelector('details').open=true;}}else fusionNode?.remove();

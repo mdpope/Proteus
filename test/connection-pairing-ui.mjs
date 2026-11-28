@@ -10,7 +10,7 @@ fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ schemaVersio
 const inherited = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'TMPDIR'];
 const env = Object.fromEntries(inherited.filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
 Object.assign(env, { PROTEUS_HOME: home, PORT: '0', COPILOT_HOME: path.join(home, 'copilot'), COPILOT_CLI_PATH: path.join(home, 'unavailable-copilot'), PROTEUS_CODEX_PATH: path.join(home, 'unavailable-codex'), PROTEUS_CLAUDE_PATH: path.join(home, 'unavailable-claude'), CLAUDE_CONFIG_DIR: path.join(home, 'claude') });
-const remote = { enabled: false, status: 'disabled', error: null, label: 'Synthetic computer', mode: 'external', relayURL: 'wss://synthetic-relay.example', publicURL: 'wss://synthetic-relay.example', addresses: [], port: 4318, devices: [], documentRequests: [] };
+const remote = { enabled: false, status: 'disabled', error: null, label: 'Synthetic computer', mode: 'external', relayURL: 'wss://synthetic-relay.example', publicURL: 'wss://synthetic-relay.example', addresses: [], port: 4318, devices: [], documentRequests: [], workspaces: [{id:'fixture',name:'Synthetic workspace'}] };
 let app, gets = 0, pairRequests = 0, failStatus = false;
 const errors = [];
 try {
@@ -24,6 +24,12 @@ try {
       return route.fulfill({ status: failStatus ? 503 : 200, contentType: 'application/json', body: JSON.stringify(failStatus ? { error: 'Synthetic status unavailable' } : remote) });
     }
     const body = route.request().postDataJSON();
+    if(body.action==='document-access'){
+      const device=remote.devices.find(item=>item.id===body.id);
+      assert.ok(device);
+      device.documentAccess=body.enabled;
+      return route.fulfill({contentType:'application/json',body:JSON.stringify(remote)});
+    }
     if (body.action === 'configure') {
       remote.enabled = body.enabled; remote.status = 'connecting'; remote.error = null;
       setTimeout(() => { remote.status = 'online'; }, 100);
@@ -58,6 +64,27 @@ try {
   await page.locator('#remote-management').check();await pair.click(); await page.locator('#remote-code').waitFor();
   assert.equal(await page.locator('#remote-code').inputValue(), 'proteus://pair?data=synthetic-ui-fixture');
   assert.equal(pairRequests, 1);
+  const deviceList=page.locator('#paired-device-list');
+  await deviceList.getByText('No paired devices yet.').waitFor();
+  const name=page.locator('#remote-label');
+  await name.fill('Unapplied name after creating the invite');
+  remote.devices.push({id:'synthetic-phone',name:'Synthetic iPhone',online:true,pairedAt:new Date().toISOString()});
+  const phone=deviceList.locator('[data-device-id="synthetic-phone"]');
+  await phone.getByText('Synthetic iPhone').waitFor();
+  assert.equal(await name.inputValue(),'Unapplied name after creating the invite');
+  assert.equal(await name.evaluate(input=>document.activeElement===input),true);
+  assert.equal(await page.locator('#remote-code').inputValue(),'proteus://pair?data=synthetic-ui-fixture');
+  await phone.locator('[data-document-access]').check();
+  await phone.getByText('Permission saved.').waitFor();
+  const workspaceDetails=phone.locator('details.device-workspace-list');
+  await workspaceDetails.locator('summary').click();
+  const next={id:'synthetic-tablet',name:'Synthetic iPad',online:true,pairedAt:new Date().toISOString()};
+  remote.devices.push(next);
+  await deviceList.getByText('Synthetic iPad').waitFor();
+  assert.equal(await workspaceDetails.evaluate(node=>node.open),true);
+  assert.equal(await phone.locator('[data-document-access]').isChecked(),true);
+  remote.devices=remote.devices.filter(device=>device.id!==next.id);
+  await deviceList.getByText('Synthetic iPad').waitFor({state:'detached'});
   remote.status = 'offline'; remote.error = 'Synthetic registration rejection';
   await page.locator('#remote-label').fill('Still editing this name');
   await page.locator('#remote-check-connection').click();
@@ -86,7 +113,11 @@ try {
     const layout=await page.evaluate(()=>{
       const screen=document.querySelector('#remote-screen'),outgoing=document.querySelector('.desktop-destinations'),grid=screen.querySelector(':scope>.grid');
       const bounds=node=>{const b=node.getBoundingClientRect();return {x:b.x,y:b.y,right:b.right,bottom:b.bottom,width:b.width};};
-      return {screen:bounds(screen),gap:bounds(grid).y-bounds(outgoing).bottom,overflow:screen.scrollWidth-screen.clientWidth,cards:[...screen.querySelectorAll('.card')].map(bounds),buttons:[...screen.querySelectorAll('.desktop-peer-actions button')].map(bounds),rows:[...screen.querySelectorAll('.device-row')].map(row=>({height:row.clientHeight,content:row.scrollHeight})),actionGaps:[...screen.querySelectorAll('.desktop-peer-actions')].map(group=>{const buttons=[...group.children];return buttons.slice(1).filter((node,i)=>node.getBoundingClientRect().y===buttons[i].getBoundingClientRect().y).map((node,i)=>node.getBoundingClientRect().x-buttons[i].getBoundingClientRect().right);}).flat()};
+      const actionGaps=[...screen.querySelectorAll('.desktop-peer-actions')].flatMap(group=>{
+        const buttons=[...group.children].map(bounds);
+        return buttons.slice(1).flatMap((button,index)=>button.y===buttons[index].y?[button.x-buttons[index].right]:[]);
+      });
+      return {screen:bounds(screen),gap:bounds(grid).y-bounds(outgoing).bottom,overflow:screen.scrollWidth-screen.clientWidth,cards:[...screen.querySelectorAll('.card')].map(bounds),buttons:[...screen.querySelectorAll('.desktop-peer-actions button')].map(bounds),rows:[...screen.querySelectorAll('.device-row')].map(row=>({height:row.clientHeight,content:row.scrollHeight})),actionGaps};
     });
     assert.ok(layout.gap>=19,'Outgoing and incoming cards have a consistent gap at '+width);
     assert.ok(layout.overflow<=1,'No horizontal overflow at '+width);
@@ -99,5 +130,5 @@ try {
   const prior = gets; await page.locator('[data-page="home"]').click(); await page.waitForTimeout(3300);
   assert.equal(gets, prior, 'Leaving Connections stops status requests.');
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ passed: true, synthetic: true, checks: ['code source and pairing direction guidance', 'outgoing pairing available with incoming access disabled', 'failed pairing preserves pasted code', 'automatic relay readiness enables code generation', 'status refresh preserves input drafts and never creates an invitation', 'visible connection failures and manual recovery', 'polling stops after navigation'], screenshot }));
+  console.log(JSON.stringify({ passed: true, synthetic: true, checks: ['code source and pairing direction guidance', 'outgoing pairing available with incoming access disabled', 'failed pairing preserves pasted code', 'automatic relay readiness enables code generation', 'new paired devices appear while the page stays open', 'automatic refresh preserves focus, drafts, invite and expanded device controls', 'visible connection failures and manual recovery', 'polling stops after navigation'], screenshot }));
 } finally { await app?.close(); fs.rmSync(home, { recursive: true, force: true }); }

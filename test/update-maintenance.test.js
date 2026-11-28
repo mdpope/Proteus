@@ -162,6 +162,32 @@ test('update rotation retains two intact copies instead of a damaged historical 
  const intent=JSON.parse(fs.readFileSync(path.join(path.dirname(f.latest.file),'recovery-retirement-intent.json')));
  assert.equal(intent.damaged[0].id,f.middle.id);assert.match(intent.damaged[0].actualTree.hash,/^[a-f0-9]{64}$/);
 });
+test('Windows retirement defers a sharing violation and maintenance resumes the exact intent', t=>{
+ for (const partial of [false,true]) {
+  const f=attentionFixture(t);
+  const job=packages.writeJob(f.latest.file,{platform:'win32',browserHome:f.options.browserHome,phase:'verifying',error:null});
+  const result=helper.retire(f.policyFile,job,{...f.dependencies,removeDirectory:directory=>{
+   assert.equal(directory,f.old.directory);
+   if(partial)fs.unlinkSync(path.join(directory,'data-0','private'));
+   throw Object.assign(Error('Synthetic deletion blocked'),{code:'EPERM'});
+  }});
+  assert.equal(result.pendingRetirement.code,'EPERM');
+  assert.equal(result.pendingRetirement.partial,partial);
+  assert.equal(result.generations.length,3);
+  packages.writeJob(job.file,{phase:'complete'});
+  const plan=maintenance.maintenancePlan(f.root,f.options,f.dependencies);
+  assert.equal(plan.canApply,true,JSON.stringify(plan.issues));
+  assert.equal(plan.pendingUpdateRetirements[0].targets[0].partial,partial);
+  fs.writeFileSync(path.join(f.old.directory,'unverified'),'different bytes');
+  assert.equal(maintenance.maintenancePlan(f.root,f.options,f.dependencies).canApply,false);
+  fs.unlinkSync(path.join(f.old.directory,'unverified'));
+  const done=maintenance.applyMaintenance(f.root,{...f.options,planDigest:plan.planDigest},f.dependencies);
+  assert.deepEqual(done.retired,[f.old.id]);
+  assert.equal(done.pendingRetirement,null);
+  assert.equal(fs.existsSync(f.old.directory),false);
+  assert.ok(fs.existsSync(f.middle.directory) && fs.existsSync(f.latest.directory));
+ }
+});
 test('post-install reconciliation preserves the original journal, policy and recoveries, then permits verified two-generation maintenance',t=>{
  const f=attentionFixture(t),jobBefore=fs.readFileSync(f.latest.file),policyBefore=fs.readFileSync(f.policyFile),dataBefore=tree(f.options.home);
  const staging=path.join(path.dirname(f.latest.file),'candidate');fs.mkdirSync(staging);fs.writeFileSync(path.join(staging,'synthetic-unused-candidate'),'SYNTHETIC ONLY');

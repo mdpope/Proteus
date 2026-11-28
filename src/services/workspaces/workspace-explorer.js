@@ -9,17 +9,19 @@ import {languageForName} from '../../shared/file-kind.js';
 import {atomicRenameAsync} from '../../shared/atomic-rename.cjs';
 import {randomUUID} from 'node:crypto';
 import {writePastedAsset,writeAsset} from '../../shared/pasted-document-assets.js';
+import {renderDocumentBases} from './obsidian-base-preview.js';
 
 const identity=s=>[s.dev,s.ino,s.size,s.mtimeMs].join(':'),identityOf=identity;
 const fileTypes={md:['text/markdown','markdown'],png:['image/png','image'],jpg:['image/jpeg','image'],jpeg:['image/jpeg','image'],gif:['image/gif','image'],webp:['image/webp','image'],pdf:['application/pdf','pdf'],json:['application/json','code'],js:['text/javascript','code'],jsx:['text/jsx','code'],ts:['text/typescript','code'],tsx:['text/tsx','code'],py:['text/x-python','code'],swift:['text/x-swift','code'],sh:['text/x-shellscript','code'],c:['text/x-c','code'],cpp:['text/x-c++','code'],rs:['text/x-rust','code'],go:['text/x-go','code'],php:['text/x-php','code'],rb:['text/x-ruby','code'],java:['text/x-java-source','code'],html:['text/html','code'],css:['text/css','code'],xml:['application/xml','code'],yaml:['application/yaml','code'],yml:['application/yaml','code'],txt:['text/plain','file'],log:['text/plain','file'],csv:['text/csv','file'],mp3:['audio/mpeg','audio'],wav:['audio/wav','audio'],m4a:['audio/mp4','audio'],flac:['audio/flac','audio'],mp4:['video/mp4','video'],mov:['video/quicktime','video'],webm:['video/webm','video']};
-const fileType=name=>fileTypes[path.extname(name).slice(1).toLowerCase()]||(languageForName(name)?['text/plain','code']:['application/octet-stream','file']);
+const fileType=name=>/\.base$/i.test(name)?['application/yaml','code']:fileTypes[path.extname(name).slice(1).toLowerCase()]||(languageForName(name)?['text/plain','code']:['application/octet-stream','file']);
 const mime=name=>fileType(name)[0];
 const kind=(name,directory)=>directory?'folder':fileType(name)[1];
+export const workspaceFileKind=kind;
 const within=(file,root)=>{const r=path.relative(root,file);return r===''||r!=='..'&&!r.startsWith('..'+path.sep)&&!path.isAbsolute(r);};
 // Human file browsing uses only the selected workspace's configured roots. No
 // watcher, pre-index or background crawl survives the bounded request.
 export class WorkspaceExplorer {
- constructor(configuration){this.configuration=configuration;}
+ constructor(configuration){this.configuration=configuration;this.mutations=Promise.resolve();}
  files(workspaceId){
   const config=this.configuration(),workspace=config.workspaces.find(w=>w.id===workspaceId);
   if(!workspace)throw Error('Choose an existing workspace.');
@@ -70,13 +72,20 @@ export class WorkspaceExplorer {
   entries.sort((a,b)=>{const x=a[sort]??'',y=b[sort]??'';return (sort==='name'?(a.kind==='folder'?0:1)-(b.kind==='folder'?0:1):0)||(typeof x==='number'?x-y:String(x).localeCompare(String(y),undefined,{numeric:true}))*(direction==='desc'?-1:1)||a.path.localeCompare(b.path);});
   return {root:base.root,directory:base.relative,entries:entries.slice(offset,offset+200),nextOffset:offset+200<entries.length?offset+200:null,offset,scanLimited:limited,scanned};
  }
- async mutate({workspaceId,rootId,action,items=[],directory='',name=''}={}){
+ mutate(value,{authorize}={}){
+  const operation=this.mutations.then(()=>{authorize?.();return this.applyMutation(value);});
+  this.mutations=operation.catch(()=>{});
+  return operation;
+ }
+ async applyMutation({workspaceId,rootId,action,items=[],directory='',name='',source}={}){
   const files=this.files(workspaceId);
+  if(source&&(!['copy','move'].includes(action)||typeof source.workspaceId!=='string'||typeof source.rootId!=='string'))throw Error('Choose a valid source workspace and folder.');
+  const from=source?this.files(source.workspaceId):files,fromRoot=source?.rootId||rootId;
   if(directory.split('/').some(p=>['.git','.agents','.codex','.aws'].includes(p)))throw Error('Protected metadata cannot be changed.');
   const leaf=value=>{if(typeof value!=='string'||!value.trim()||value!==value.trim()||value.length>200||/[\\/\x00-\x1f]/.test(value)||['.','..','.git','.agents','.codex','.aws'].includes(value))throw Error('Choose one valid file name.');return value;};
-  if(!['create','mkdir','rename','move','duplicate','trash'].includes(action))throw Error('Unknown file action.');
+  if(!['create','mkdir','rename','move','copy','duplicate','trash'].includes(action))throw Error('Unknown file action.');
   if(!Array.isArray(items)||items.length>200)throw Error('Select at most 200 items.');
-  const targets=items.map(item=>{if(!item.path||item.path.split('/').some(p=>['.git','.agents','.codex','.aws'].includes(p)))throw Error('Protected metadata cannot be changed.');const target=files.resolve(rootId,item.path),stat=fsSync.lstatSync(target.resolved);if(stat.isSymbolicLink()||fsSync.realpathSync(path.join(target.canonicalRoot,item.path))!==path.join(target.canonicalRoot,item.path))throw Error('Linked paths cannot be modified.');if(identity(stat)!==item.identity)throw Error('File changed; refresh before changing it.');return {...target,stat};});
+  const targets=items.map(item=>{if(!item.path||item.path.split('/').some(p=>['.git','.agents','.codex','.aws'].includes(p)))throw Error('Protected metadata cannot be changed.');const target=from.resolve(fromRoot,item.path),stat=fsSync.lstatSync(target.resolved);if(stat.isSymbolicLink()||fsSync.realpathSync(path.join(target.canonicalRoot,item.path))!==path.join(target.canonicalRoot,item.path))throw Error('Linked paths cannot be modified.');if(identity(stat)!==item.identity)throw Error(`${path.basename(item.path)} changed. Refresh its folder before trying again.`);return {...target,stat};});
   if(new Set(targets.map(t=>t.resolved)).size!==targets.length)throw Error('Duplicate selection.');
   if(targets.some(a=>targets.some(b=>a!==b&&within(b.resolved,a.resolved))))throw Error('Select a folder or its children, not both.');
   if(['rename','duplicate'].includes(action)&&targets.length!==1)throw Error('Select exactly one item.');
@@ -84,27 +93,29 @@ export class WorkspaceExplorer {
   const destination=files.resolve(rootId,directory,true);
   const plans=targets.map(t=>({source:t.resolved,target:path.join(action==='rename'?path.dirname(t.resolved):destination.resolved,action==='rename'||action==='duplicate'?leaf(name):path.basename(t.resolved))}));
   if(action==='create'||action==='mkdir')plans.push({target:path.join(destination.resolved,leaf(name))});
-  for(const plan of plans)if(action!=='trash'){if(plan.source&&within(plan.target,plan.source))throw Error('Cannot move a folder into itself.');try{await fs.lstat(plan.target);throw Error('Destination already exists; nothing was overwritten.');}catch(error){if(error.code!=='ENOENT')throw error;}}
+  if(new Set(plans.map(plan=>plan.target)).size!==plans.length)throw Error('Multiple selected items have the same destination name.');
+  for(const plan of plans)if(action!=='trash'){if(plan.source&&within(plan.target,plan.source))throw Error('Cannot transfer an item into itself.');try{await fs.lstat(plan.target);throw Error(`${path.basename(plan.target)} already exists in the destination.`);}catch(error){if(error.code!=='ENOENT')throw error;}}
   // Human actions never become agent grants. Fail before changing anything when
   // this owner has no native recycling boundary. Each result is reconciled in UI.
   if(action==='trash'&&!this.trash)throw Error('System trash is unavailable on this owner.');
   const results=[];
-  for(const plan of plans){try{if(action==='create')await fs.writeFile(plan.target,'',{flag:'wx'});else if(action==='mkdir')await fs.mkdir(plan.target);else if(action==='duplicate')await fs.cp(plan.source,plan.target,{recursive:true,errorOnExist:true,force:false,dereference:false});else if(action==='trash')await this.trash(plan.source);else await fs.rename(plan.source,plan.target);results.push({path:plan.source||plan.target,ok:true});}catch(error){results.push({path:plan.source||plan.target,ok:false,error:error.message});break;}}
+  for(const plan of plans){try{if(action==='create')await fs.writeFile(plan.target,'',{flag:'wx'});else if(action==='mkdir')await fs.mkdir(plan.target);else if(action==='duplicate'||action==='copy')await fs.cp(plan.source,plan.target,{recursive:true,errorOnExist:true,force:false,dereference:false});else if(action==='trash')await this.trash(plan.source);else await fs.rename(plan.source,plan.target);results.push({path:plan.source||plan.target,ok:true});}catch(error){results.push({path:plan.source||plan.target,ok:false,error:error.message});break;}}
   return {results};
  }
- async resolveLink({workspaceId,rootId,file,source,image=false}={}){
+ async resolveLink({workspaceId,rootId,file,source,image=false}={}, {searchDirectory=''}={}){
   if(typeof source!=='string'||source.length>4096)throw Error('Invalid document link.');
   if(/^https?:\/\//i.test(source)){if(image)throw Error('External image requires separate consent.');return {external:source};}
   if(/^[a-z][a-z0-9+.-]*:/i.test(source)||source.startsWith('//'))throw Error('Unsupported link.');
   const name=decodeURIComponent(source.split('#')[0]),files=this.files(workspaceId),relative=path.posix.normalize(path.posix.join(path.posix.dirname(file),name));
+  if(searchDirectory&&!relative.startsWith(searchDirectory+'/'))throw Error('The link leaves the selected vault.');
   let target;
   try{target=files.resolve(rootId,relative);}catch(error){
    if(name.startsWith('.')||relative.startsWith('..'))throw error;
-   try{target=files.resolve(rootId,name);}catch(rootError){
+   try{target=files.resolve(rootId,searchDirectory?path.posix.join(searchDirectory,name):name);}catch(rootError){
     if(name.includes('/')||name.includes('\\')||!name)throw rootError;
     // Obsidian basename links are resolved on demand, never by a background
     // index. Ambiguity and bounded-search exhaustion require an explicit path.
-    const pending=[''],seen=new Set(),matches=[];let scanned=0;
+    const pending=[searchDirectory],seen=new Set(),matches=[];let scanned=0;
     while(pending.length){
      const directory=pending.shift(),checked=files.resolve(rootId,directory,true);
      if(seen.has(checked.resolved))continue;seen.add(checked.resolved);
@@ -164,4 +175,23 @@ export class WorkspaceExplorer {
   return {file:target.resolved,identity:identityOf(fsSync.statSync(target.resolved)),size:Buffer.byteLength(content,'utf8'),...fileDates(fsSync.statSync(target.resolved))};
  }
  preview({workspaceId,rootId,file}={}){const target=this.files(workspaceId).resolve(rootId,file);const value=readFilePreview(target.resolved,[target.canonicalRoot]);return {...value,imageSources:value.mediaType==='text/markdown'?imageSources(value.content).slice(0,32):[],rootId,relativePath:target.relative};}
+ async documentPreview({workspaceId,rootId,file}={},options={}){
+  const files=this.files(workspaceId),target=files.resolve(rootId,file);
+  const document=await this.preview({workspaceId,rootId,file});
+  options.signal?.throwIfAborted();options.authorize?.();
+  const loadBase=async(source,vault)=>{
+   try{
+    const match=await this.resolveLink({workspaceId,rootId,file,source},{searchDirectory:vault});
+    const location=files.resolve(rootId,match.path);
+    if(!/\.base$/i.test(location.relative)||vault&&!location.relative.startsWith(vault+'/')||location.relative.split('/').some(part=>part.startsWith('.'))||location.resolved!==path.join(location.canonicalRoot,location.relative))throw Error('Invalid embed target.');
+    return readFilePreview(location.resolved,[target.canonicalRoot]).content;
+   }catch{throw Error('The embedded .base file could not be opened inside this vault. Check its path.');}
+  };
+  const renderContent=await renderDocumentBases(document,target,{...options,loadBase});
+  if(renderContent===undefined)return document;
+  options.signal?.throwIfAborted();options.authorize?.();
+  const current=this.files(workspaceId).resolve(rootId,file);
+  if(current.resolved!==target.resolved||identity(await fs.stat(current.resolved))!==document.identity)throw Error('The document changed while opening its Base views. Reload the file.');
+  return {...document,renderContent,...(/\.base$/i.test(file)?{language:'yaml',editable:false}:{})};
+ }
 }

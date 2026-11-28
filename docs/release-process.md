@@ -79,6 +79,21 @@ release; each destination owns its installation, data, credentials, migrations a
 
 ## Open a named release once
 
+Keep the canonical plan in the Proteus repository at `docs/YYYY-MM-DD-release-plan.md`.
+Add it to [planned updates](planned-updates.md) during intake. At version reservation,
+`docs/releases/current.json` points to the plan and to the release's implementation, rollout,
+and closeout records. Keep previous plans in Git alongside their dated release records.
+Worktrees are checkouts of that history. When a planning branch is ready for implementation,
+bring its commits into the canonical checkout and retire its clean worktree after checking
+that no active work refers to it.
+
+Use a separate working area for disposable builds, tests, and demos. Put each release's
+temporary outputs in a single directory beneath a shared work folder. Keep private receipts
+grouped by release and outside Git. At closeout keep the evidence needed to establish what
+shipped and preserve the accepted artifacts under the applicable recovery policy. Retire
+reproducible build outputs, redundant copies, and retired worktrees after verifying their
+replacements. Keep reusable scripts and tests in the repository.
+
 Run `node scripts/release.mjs status` before starting release work. To open a new release:
 
 ```sh
@@ -169,7 +184,12 @@ workflow and uses the release version when its next native build is prepared.
 ## Publish one current generation on downloads.proteus.example
 
 Each target retains one current package generation. Windows' installer and update archive are
-different required delivery formats, not extra historical generations. Keep no old versions,
+different required delivery formats. For first-time macOS installations, publish a Developer ID
+signed, notarized, and stapled disk image with `Proteus.app` at the volume root and a shortcut to
+Applications. Use the same accepted app bundle as the signed update archive. Mount the image
+read-only to check the bundle, architecture, signing, and exact package hash. Give the image the
+primary link on the matching architecture's download page. The owner updater uses its existing
+signed catalog and archive. All of these formats belong to the same package generation. Keep no old versions,
 duplicate upload archives, source checkouts or build intermediates on the public server.
 
 The signed envelope carries the complete source commit used by exact-version resolution. For

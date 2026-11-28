@@ -8,10 +8,13 @@ import { revision } from '../scheduling/schedules.js';
 import { agentMetadata } from '../chats/agent-tools.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
+const sourceFolders = profile => (profile.additionalDirectories || []).filter(folder => !profile.accessOnlyWorkingFolders?.includes(folder));
 const frontmatterHash = text => hash(text.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0] || '');
 const isRefreshableText = entry => entry.kind === 'instruction' || entry.kind === 'skill';
 function sourceScopeRevision(profile) {
-  const { cwd, additionalDirectories, libraryFolders, universalFolders, documents, workspaceFiles, modes, discovery, approvals } = profile;
+  const { cwd, libraryFolders, universalFolders, documents, workspaceFiles, modes, discovery } = profile;
+  const additionalDirectories = sourceFolders(profile);
+  const approvals = profile.accessOnlyWorkingFolders?.length ? {...profile.approvals, folders: profile.approvals.folders.filter(grant=>!profile.accessOnlyWorkingFolders.includes(grant.path))} : profile.approvals;
   const { selectedIds, agentId, includeDefaults } = profile.defaults || {};
   return revision({ cwd, additionalDirectories, libraryFolders, universalFolders, documents, workspaceFiles, modes, discovery, approvals, selectedIds, agentId, includeDefaults });
 }
@@ -110,6 +113,7 @@ export class ContextStore {
   }
   config() {
     const data = readJSON(this.file), diskRevision = revision(data);
+    delete data.folderGrantReceipts;
     if (data.schemaVersion !== 1 || !Array.isArray(data.workspaces) || !data.workspaces.length || !data.modes || !Array.isArray(data.libraryFolders) || !Array.isArray(data.documents) || !Array.isArray(data.workspaceFiles)) throw new Error('Invalid context.json.');
     if (data.favorites !== undefined && (!Array.isArray(data.favorites) || data.favorites.some(id => typeof id !== 'string'))) throw new Error('Favorites must be source IDs.');
     for (const workspace of data.workspaces) workspace.favorites = [...(data.favorites || [])];
@@ -117,20 +121,23 @@ export class ContextStore {
     return { ...data, ...Object.fromEntries(scopedKeys.map(key => [key, structuredClone(profile?.[key] ?? data[key] ?? emptyScope()[key])])), file: this.file, revision: diskRevision };
   }
   roots(config = this.config()) { return unique(config.workspaces.flatMap(w => [w.cwd, ...(w.additionalDirectories || []), ...(w.libraryFolders || []), ...(w.universalFolders || [])])); }
+  sourceRoots(config = this.config()) { return unique(config.workspaces.flatMap(w => [w.cwd, ...sourceFolders(w), ...w.libraryFolders, ...w.universalFolders])); }
   scope(workspaceId, config = this.config()) { const profile = config.workspaces.find(w => w.id === (workspaceId || config.defaultWorkspaceId)); if (!profile) throw new Error('Workspace not found.'); return profile; }
   executionScope(workspaceId,config=this.config()){return config.workspaces.find(w=>w.id===(workspaceId||config.defaultWorkspaceId))||(config.archivedWorkspaces||[]).find(w=>w.id===workspaceId)||this.scope(workspaceId,config);}
   scopedConfig(workspaceId,{execution=false}={}) { const config = this.config(), profile = execution?this.executionScope(workspaceId,config):this.scope(workspaceId, config); return { ...config, ...Object.fromEntries(scopedKeys.map(key => [key, structuredClone(profile[key] ?? emptyScope()[key])])), workspaceId: profile.id }; }
   get(workspaceId,options={}) {
     const config = this.scopedConfig(workspaceId,options);
-    const profile = options.execution?this.executionScope(workspaceId,config):this.scope(workspaceId,config), roots = [profile.cwd,...profile.additionalDirectories,...profile.libraryFolders,...profile.universalFolders];
+    const profile = options.execution?this.executionScope(workspaceId,config):this.scope(workspaceId,config), roots = [profile.cwd,...sourceFolders(profile),...profile.libraryFolders,...profile.universalFolders];
     const excluded = exclusionMatcher(profile.discovery.exclusions,profile.discovery.inclusions);
     const localSource = entry => config.documents.some(doc => doc.path === entry.path) || config.workspaceFiles.includes(entry.path) || entry.roots.some(root => roots.includes(root) && !excluded(entry.path,root));
     return { ...config, ...this.catalog, approvalProfiles: this.permissionStore?.get().workspaces.filter(item => item.workspaceId === profile.id) || [], entries: this.catalog.entries.filter(entry => config.documents.some(doc => doc.path === entry.path) || config.workspaceFiles.includes(entry.path) || entry.roots.some(root => roots.includes(root) && !excluded(entry.path,root)) || Object.hasOwn(config.modes,entry.id) || config.favorites.includes(entry.id) || (profile.defaults.selectedIds||[]).includes(entry.id)).map(entry => ({ ...entry, defaultMode: localSource(entry) ? entry.defaultMode : entry.kind === 'mcp' ? 'disabled' : 'available', mode: config.modes[entry.id] || (localSource(entry) ? entry.defaultMode : entry.kind === 'mcp' ? 'disabled' : 'available') })) };
   }
-  save(value, expectedRevision) {
+  save(value, expectedRevision, folderGrantReceipt) {
     if (this.config().revision !== expectedRevision) throw new Error('Workspace settings changed. Refresh before saving.');
     const previous = this.config();
     const config = structuredClone(value); delete config.file; delete config.revision;
+    const folderGrantReceipts = readJSON(this.file).folderGrantReceipts;
+    if (folderGrantReceipts || folderGrantReceipt) config.folderGrantReceipts = {...folderGrantReceipts, ...folderGrantReceipt};
     const existingRoots = new Set(this.roots(previous));
     const existingDocuments = new Set(previous.workspaces.flatMap(profile => profile.documents || []).map(doc => doc.path));
     const validateFolder = folder => { try { return directory(folder); } catch (error) { if (existingRoots.has(folder)) return folder; throw error; } };
@@ -163,6 +170,11 @@ export class ContextStore {
       for (const rule of workspace.approvals.rules) if (!['shell','mcp','custom-tool','url'].includes(rule.kind)) throw new Error('Invalid saved approval rule.');
       for (const doc of workspace.documents) if (!path.isAbsolute(doc.path) || !['instruction', 'skill', 'agent'].includes(doc.kind) || !existingDocuments.has(doc.path) && !fs.statSync(doc.path).isFile()) throw new Error('Invalid source document.');
       workspace.additionalDirectories = unique(workspace.additionalDirectories.map(validateFolder)).filter(p => p !== workspace.cwd);
+      if (workspace.accessOnlyWorkingFolders) {
+        const removed = workspace.accessOnlyWorkingFolders.filter(folder => folder !== workspace.cwd && !workspace.additionalDirectories.includes(folder));
+        workspace.approvals.folders = workspace.approvals.folders.filter(grant => !removed.includes(grant.path));
+        workspace.accessOnlyWorkingFolders = workspace.accessOnlyWorkingFolders.filter(folder => workspace.additionalDirectories.includes(folder));
+      }
     }
     config.libraryFolders = unique(config.libraryFolders.map(validateFolder));
     config.universalFolders = unique((config.universalFolders || []).map(validateFolder));
@@ -175,7 +187,7 @@ export class ContextStore {
     for (const workspace of config.workspaces) workspace.favorites = [...config.favorites];
     for (const key of scopedKeys) config[key] = structuredClone(defaultProfile[key]);
     atomicJSON(this.file, config);
-    const scanShape = value => value.workspaces.map(w => [w.cwd, w.additionalDirectories, w.libraryFolders, w.universalFolders, w.documents, w.workspaceFiles, w.discovery]);
+    const scanShape = value => value.workspaces.map(w => [w.cwd, sourceFolders(w), w.libraryFolders, w.universalFolders, w.documents, w.workspaceFiles, w.discovery]);
     if (revision(scanShape(previous)) !== revision(scanShape(config))) { if (this.deferRefresh) this.scanPending = true; else this.refresh(); }
     return this.get();
   }
@@ -203,6 +215,19 @@ export class ContextStore {
   }
   mutate(change, expectedRevision) {
     const config = this.config(); change(config); return this.save(config, expectedRevision);
+  }
+  folderGrantReceipt(key) { return readJSON(this.file).folderGrantReceipts?.[key]; }
+  grantWorkingFolder({workspaceId, folder, access, expectedRevision, receiptKey, signature, grantedAt}) {
+    const config = this.config(), profile = this.scope(workspaceId, config);
+    if (config.revision !== expectedRevision) throw Error('Workspace settings changed during approval. Request folder access again.');
+    if (folder !== profile.cwd && !profile.additionalDirectories.includes(folder)) {
+      profile.additionalDirectories.push(folder);
+      (profile.accessOnlyWorkingFolders ??= []).push(folder);
+    }
+    const alreadyWritable = profile.approvals.folders.some(grant => grant.path === folder && grant.access === 'read-write');
+    const grantedAccess = alreadyWritable ? 'read-write' : access;
+    profile.approvals.folders = [...profile.approvals.folders.filter(grant => grant.path !== folder), {path:folder, access:grantedAccess}];
+    return this.save(config, expectedRevision, {[receiptKey]:{signature, grantedAt, grantedAccess}});
   }
   reorderWorkspaces(ids,expectedRevision){
     return this.mutate(config=>{if(!Array.isArray(ids)||ids.length!==config.workspaces.length||new Set(ids).size!==ids.length||ids.some(id=>!config.workspaces.some(workspace=>workspace.id===id)))throw Error('Workspace order must include every current workspace exactly once.');const byId=new Map(config.workspaces.map(workspace=>[workspace.id,workspace]));config.workspaces=ids.map(id=>byId.get(id));},expectedRevision);
@@ -255,7 +280,7 @@ export class ContextStore {
   }
   refresh({ workspaceId, root: selectedRoot, nestedMcp = false } = {}) {
     const config = this.config();
-    const allRoots = workspaceId ? this.roots({ workspaces: [this.scope(workspaceId, config)] }) : this.roots(config);
+    const allRoots = workspaceId ? this.sourceRoots({ workspaces: [this.scope(workspaceId, config)] }) : this.sourceRoots(config);
     if(selectedRoot)selectedRoot=directory(selectedRoot);
     if (selectedRoot && !allRoots.includes(selectedRoot)) throw new Error('Choose a configured source folder.');
     const roots = selectedRoot ? [selectedRoot] : allRoots;
@@ -297,7 +322,7 @@ export class ContextStore {
     };
     for (const root of roots) {
       visited = new Set(); scanned = 0;
-      const owners = config.workspaces.filter(w => [w.cwd, ...w.additionalDirectories, ...w.libraryFolders, ...w.universalFolders].includes(root));
+      const owners = config.workspaces.filter(w => [w.cwd, ...sourceFolders(w), ...w.libraryFolders, ...w.universalFolders].includes(root));
       policy = owners.length ? { exclusions: owners[0].discovery.exclusions.filter(pattern => owners.every(owner => owner.discovery.exclusions.includes(pattern))), inclusions: unique(owners.flatMap(owner => owner.discovery.inclusions || [])), maxFolders: Math.max(...owners.map(owner => owner.discovery.maxFolders)) } : emptyScope().discovery;
       excluded = exclusionMatcher(policy.exclusions, policy.inclusions);
       const before = errors.length;

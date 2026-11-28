@@ -20,11 +20,17 @@ try{
   // Replaying one exact page event cannot create another notification.
   const pageEvent=browser.permissions.alerts.find(item=>item.tabId===tab.id);
   browser.permissions.receive({sender:wc,senderFrame:wc.mainFrame},{id:pageEvent.pageId,title:'First fixture',body:'First permitted event'});
-  const afterDuplicate=service.activity.data.notifications.filter(item=>item.browserIssue?.kind==='site-notification'&&item.browserIssue.tabId===tab.id).length;
   await wc.executeJavaScript('window.syntheticClicked=false;window.syntheticNotifications[0].onclick=()=>window.syntheticClicked=true;true');
+  const newer=await browser.create(origin),recent=browser.tabs.get(newer.id),recentPage=recent.view.webContents;
+  browser.touch(recent);
+  await recentPage.executeJavaScript('window.syntheticClicked=false;window.syntheticCopy=new Notification("First fixture",{body:"First permitted event"});window.syntheticCopy.onclick=()=>window.syntheticClicked=true;true');
+  for(let i=0;i<100&&!pageEvent.copies?.some(copy=>copy.tabId===recent.id);i++)await new Promise(resolve=>setTimeout(resolve,25));
+  const afterDuplicate=service.activity.data.notifications.filter(item=>item.browserIssue?.kind==='site-notification'&&item.origin===origin).length;
   service.openWebsiteNotification(notifications[0].id);await new Promise(resolve=>setTimeout(resolve,50));
-  return {error,logical,notifications:notifications.map(item=>({type:item.type,sound:item.sound,title:item.title,body:item.body,source:item.browserIssue})),afterDuplicate,clicked:await wc.executeJavaScript('window.syntheticClicked')};
+  for(let i=0;i<100&&browser.active!==recent.id;i++)await new Promise(resolve=>setTimeout(resolve,25));
+  return {error,logical,notifications:notifications.map(item=>({type:item.type,sound:item.sound,title:item.title,body:item.body,source:item.browserIssue})),afterDuplicate,clicked:await recentPage.executeJavaScript('window.syntheticClicked'),originalClicked:await wc.executeJavaScript('window.syntheticClicked'),openedRecent:browser.active===recent.id};
  },origin);
  assert.match(result.error.text,/DNS lookup failed/);assert.match(result.error.text,/proteus-oct26-nonexistent.invalid/);assert.equal(result.error.retry,'https://proteus-oct26-nonexistent.invalid/');assert.equal(result.logical,result.error.retry);assert.notEqual(result.error.background,'rgb(255, 255, 255)');
  assert.ok(result.notifications.every(item=>item.type==='website.notification'));assert.deepEqual(result.notifications.map(item=>item.sound),[true,false]);assert.equal(result.notifications.length,2);assert.equal(result.afterDuplicate,2);assert.equal(result.clicked,true);assert.ok(result.notifications.every(item=>item.source.origin===origin&&item.source.profileId==='default'));console.log(JSON.stringify(result));
+ assert.equal(result.originalClicked,false);assert.equal(result.openedRecent,true);
 }finally{await app?.close();await new Promise(resolve=>server.close(resolve));await fixture.cleanup();}

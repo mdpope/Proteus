@@ -97,6 +97,7 @@ struct NativeDocumentSession {
     let assetDataURLs: [String: String]
     var fileCreatedAt = ""
     var fileModifiedAt = ""
+    var displayPath = ""
 }
 struct NativeDraftAttachment: Identifiable {
     let id: String

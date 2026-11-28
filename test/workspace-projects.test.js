@@ -13,6 +13,27 @@ import {codexSandbox} from '../src/providers/codex.js';
 import {TabManagement} from '../src/services/workspaces/tab-management.js';
 import {ContentTabs} from '../src/services/workspaces/content-tabs.js';
 import {Engine} from '../src/engine.js';
+import {randomUUID} from 'node:crypto';
+
+test('agent project creation requires exact owner approval and replays a committed operation once',async t=>{
+ const f=fixture(t),engine=new Engine(f.home,{rehearsal:{async run(){}}});f.cleanup(()=>engine.close());engine.drain=async()=>{};
+ const projects=new WorkspaceProjects(f.home,f.context),catalog=projects.read(),workspaceId=catalog.projects[0].workspaceId;
+ const manager=new TabManagement({home:f.home,engine,context:f.context,contentTabs:new ContentTabs(f.home),workspaceProjects:projects});
+ const run=engine.createRun({schemaVersion:1,id:'agent-project-fixture',name:'Synthetic chat',provider:'rehearsal',enabled:false,model:'',workspace:{cwd:f.cwd,additionalDirectories:[]},cron:'0 9 * * *',timezone:'UTC',misfire:'skip',prompt:'Fixture'},'chat');
+ const request={action:'create-project',workspaceId,name:'Synthetic project',expectedProjectRevision:catalog.revision,operationId:randomUUID()};
+ await assert.rejects(manager.handle(request),/active chat/);
+ engine.running.set(run.id,{id:run.id,controller:new AbortController()});
+ let answer='deny',asks=0;
+ engine.ask=async (_run,question)=>{asks++;assert.equal(question.details.managedApprovalRequired,true);return answer;};
+ await assert.rejects(manager.handle(request,run.id),/not approved/);
+ answer='approve';
+ const first=await manager.handle(request,run.id);
+ const replay=await manager.handle(request,run.id);
+ assert.deepEqual(replay.project,first.project);assert.equal(replay.replayed,true);assert.equal(replay.revision,first.revision);
+ await assert.rejects(manager.handle({...request,expectedProjectRevision:first.revision,operationId:randomUUID()},run.id),/already exists/);
+ assert.equal(asks,2);
+ assert.equal(projects.read().projects.filter(row=>row.name===request.name).length,1);
+});
 
 test('the common typed-tab move route moves chat membership to a project without changing captured execution access',async t=>{
  const f=fixture(t),engine=new Engine(f.home,{rehearsal:{async run(){}}});f.cleanup(()=>engine.close());engine.drain=async()=>{};

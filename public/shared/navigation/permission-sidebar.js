@@ -2,9 +2,10 @@ import {previewPermissionHelp,previewFolderDialog,previewRememberDialog,previewR
 // Rendering and binding are shared; every mutation is supplied by the executing
 // owner. A remote folder path is never selected using this computer's picker.
 export function bindPermissionSidebar(root,{run,request,reply,reload,dialog,pick,openWorkspace,notify}={}){
- const context=run.permissionContext;if(!context||!root)return;
+ const context=run.permissionContext;if(!root||!context&&run.pending?.details?.kind!=='scoped-command')return;
  const $=selector=>root.querySelector(selector),global=selector=>document.querySelector(selector);
  const update=async values=>{
+  if(!context)return;
   root.querySelectorAll('[data-preview-chat-mode],[data-preview-read-only],[data-preview-read-only-inherit],[data-preview-revoke-rule]').forEach(control=>control.disabled=true);
   try{await request({...values,runId:run.id,expectedContextId:context.id,expectedChatRevision:context.chatRevision||null,...(run.pending?.type==='permission'?{expectedRequestId:run.pending.id}:{})});await reload();}
   catch(error){notify(error.message);await reload();}

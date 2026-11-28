@@ -1,5 +1,87 @@
 Unscheduled ideas and known gaps live in [the parking lot](parking-lot.md); they are not part of any release until moved into a plan.
 
+## Nov 27 — planning
+
+- **N27-01** lets a remote user resolve a browser-history conflict in the update chat and resume the same prepared update through an owner-side action. See the [Nov 27 release plan](2026-11-27-release-plan.md).
+- **N27-02** records the verified signed-in browser route for downloading an exact private source asset on a native builder. It requires local checksum and source verification before the build.
+- **N27-03** detects Codex in both standard Intel Mac locations and guides users through downloading the official CLI, signing in with ChatGPT, and running a first subscription-backed chat.
+- **N27-04** gives each Incognito session a visible label, keeps related tabs in that session, starts a separate session from the plus menu, and covers the Page menu fix and opt-in extensions such as Bitwarden.
+- **N27-05** carries forward the outstanding Nov 22 desktop installs, live feature and preservation checks, unattended schedule verification, and release maintenance.
+
+## Nov 22 — 0.2.47 closed
+
+The operator authorized the [Nov 22 release plan](2026-11-22-release-plan.md),
+including the four Nov 20 items. Review rollout covers the isolated Proteus demo and the
+existing iPhone and iPad simulators.
+The operator also approved a trial of a separate Claude setup token on the owning Mac.
+
+- **N22-01** keeps the source project open after a chat tab move and selects the tab to the left.
+- **N22-02–05** align reminder tab names, fix saving due-date edits on iOS, display dates in the
+  user's time zone, and complete the iOS reminder workspace picker.
+- **N22-06–07** label iOS Chats pages and give iPhone Schedules the standard navigation header
+  without a **+** tab button.
+- **N22-08** opens Obsidian note links from chats, reminder notes, and Markdown in the local app.
+- **N22-09** traces missing permissions and tools from saved schedule settings through the actual
+  run, using the Build Mac reproduction and comparing available Work Mac evidence. Schedule
+  control reports the failed preflight stage and a safe explanation to the calling agent.
+- **N22-10** standardizes file and chat headers across desktop, web, and iOS. File paths
+  open folders from their components and have a copy button. Chat actions and size controls
+  stay aligned with the right edge as the draft status changes.
+- **N22-11** fixes unreliable previews of uploaded attachments on iPad.
+- **N22-12** fills the available height for HTML previews on iPhone and iPad with a compact
+  title and tools row.
+- **N22-13** makes Enter insert a newline in the iPad chat composer and leaves submission to
+  the **Send** button.
+- **N22-14** removes the unused bottom space that appears with the iPad floating keyboard.
+- **N22-15** restores the space bar for multiword queries in the iPad URL and search field.
+- **N22-16–17** bring iPad Workspace Files closer to desktop, show selection circles only in
+  selection mode, and complete the folder picker.
+- **N22-18** opens Live Browser from the active iOS chat when its agent starts Playwright
+  and gives the live page more room.
+- **N22-19** fills the available height in the iOS Markdown editor and adds inline Live Preview
+  and Source modes to workspace files.
+- **N22-20** preserves the same chat draft across windows and reloads.
+- **N22-21** opens Screenshots tray thumbnails in the existing image preview with gallery
+  navigation and click-outside dismissal.
+- **N22-22** lets macOS owners use a separate Keychain-backed Claude setup token for Proteus.
+- **N22-23** starts the iOS tab overview zoom at the visible content bounds and fades the
+  surrounding app into the overview.
+- **N22-24** identifies an unavailable draft attachment and preserves the draft for retry.
+- **N22-25** improves Files menus and tab labels and supports same-owner file transfers.
+- **N22-26** aligns schedule approval UI and fixes a saved folder access precedence issue.
+  Work Mac installation and live Slack-backed execution remain open.
+- **N22-27** tracks pasted file and folder references with chat-scoped read access and previews.
+- **N22-28** reorganizes Chat Details and distinguishes current tool connections from earlier failures.
+- **N22-29** repairs project search, adds a screenshot clipboard fallback, and attaches tray
+  screenshots to the visible chat draft.
+- **N22-30** deduplicates bursts of identical website notifications and restores native sidebar rows.
+- **N22-31** clears stale iOS draft attachment records when the owner confirms the exact message.
+- **N22-32** clears an accepted desktop chat draft even when its last keystrokes were still local.
+- **N22-33** makes the attachment confirmation navigable with the keyboard.
+- **N22-34** gives the exact path and search term for browser-history review in a blocked update.
+- **N22-35** adds an owner-side request and explicit human approval for a lasting working
+  folder grant in the current workspace. Backend and client acceptance remain open.
+- **N22-36** adds a schedule tool review and human-approved reset of one saved access overlay.
+- **N22-37** renders Obsidian Bases tables in the workspace document viewer.
+- **N22-38** finds running desktop terminals in Search Proteus, including sessions in other
+  windows and sessions without an open view.
+- **N22-39** updates desktop Connections when a new device pairs while the page is open.
+- **N22-40** restores stacked usage and visible permission controls in desktop and web Run details.
+- **N22-41** adds permission-scoped paired desktop terminals and a compact, editable terminal header.
+- **N22-42** adds project terminal transcripts, desktop scoped approval choices, and exact consent for commands with changing JSON input.
+- **N22-43** adds exact owner approval for agent terminal history reads, shell creation and live control.
+- **N22-44** puts desktop tab tooltips above the live browser.
+- **N22-45** covers iPhone folder-request visibility and provider delivery of oversized or HEIC photos.
+- **N22-46** keeps long terminal sessions usable with durable input receipts, pages prior output from disk, and reduces repeated persistence and paired chat payloads.
+- **N22-47** restores the visible iOS Chats index label and stabilizes photo-picker presentation.
+- **N22-48** fixes the iPad floating-keyboard gap, retains browser tab previews, refines iOS chat cards and sidebar recents, and adds a larger zoomable iPad attachment pop-up with tap-outside dismissal.
+- **N22-49** applies an explicit desktop New Tab browser profile before opening the first address.
+- **N22-50** keeps desktop Back and Forward menus usable through redraws, sizes large chat images to the window, and restores paired desktop Workspace Files routing and its tab icon.
+- **N22-51** opens a coalesced website alert in the most recently used tab that reported it on the sending computer.
+- **N22-52** keeps paired desktop tab order, selection, and reading position local by default and makes cross-computer follow explicit.
+- **N22-53** keeps iPad tab strips still on direct selection and reveals opened tabs at the nearest edge.
+- **N22-54** aligns iPhone and iPad browser tab menus with desktop actions supported by the native browser.
+
 ## Nov 17 — 0.2.46 open
 
 The operator authorized implementation of the [Nov 17 release plan](2026-11-17-release-plan.md)
@@ -12826,6 +12908,25 @@ three event types, window closure and reconnection before release; cross-platfor
 acceptance and behavior when SharedWorker is unavailable remain release verification items.
 The earlier `fbf058aa` Linux package passed its corrected live acceptance and credential-free
 package UI acceptance on November 16; this does not verify a package containing the follow-up.
+
+## Google Gemini through a personal subscription
+
+The requested provider uses a Google sign-in on the executing owner with subscription or free
+allowance. Google moved personal Gemini CLI users to Antigravity CLI. Antigravity's terms
+restrict using the consumer service through third-party products, and its public SDK documents
+Vertex API-key and Cloud project authentication. Provider implementation is pending an official
+interface that permits third-party clients to use the personal allowance.
+
+When such an interface is available, query model access for the signed-in account, support
+manual refresh after plan changes, and preserve each chat or schedule's selected model. Report
+withdrawn models and exhausted allowance before requesting an explicit replacement. Verify with
+an eligible free account first. Keep usage within the chosen account's allowance and offer no
+metered fallback.
+
+[CLI migration](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
+· [Antigravity terms](https://antigravity.google/terms)
+· [Antigravity SDK authentication](https://github.com/google-antigravity/antigravity-sdk-python#authentication)
+· [Plans and model availability](https://antigravity.google/pricing)
 
 # Source distribution configuration
 

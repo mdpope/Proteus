@@ -6,9 +6,9 @@ import { performance } from 'node:perf_hooks';
 // provider output, paths or exception messages as labels or report fields.
 export const performancePhaseNames = Object.freeze([
   'scheduler.tick', 'scheduler.permissions', 'scheduler.claim', 'scheduler.list',
-  'context.get', 'run.persist', 'http.serialize', 'http.state.assemble', 'http.state.transfer', 'http.state.project', 'desktop.session.save',
+  'context.get', 'run.persist', 'http.serialize', 'http.state.assemble', 'http.chat-view.assemble', 'http.state.transfer', 'http.state.project', 'desktop.session.save',
   'browser.cookies.encrypt', 'browser.profiles.reconcile', 'browser.state.project', 'browser.state.send', 'browser.activity.send', 'remote.send.encrypt', 'remote.send.transport', 'remote.state',
-  'remote.publish', 'remote.publish.serialize', 'remote.run.assemble',
+  'remote.publish', 'remote.publish.stream', 'remote.publish.serialize', 'remote.run.assemble',
   'remote.run.serialize', 'remote.sync', 'peer.heartbeat', 'peer.cache.serialize',
   'peer.cache.encrypt', 'peer.cache.disk',
   'remote.state.context', 'remote.state.attention', 'remote.state.schedules', 'remote.state.runs',
@@ -27,9 +27,9 @@ const MAX_FILE_BYTES = 128 * 1024;
  * clock/timers/io overrides exist for deterministic tests, not persisted settings.
  */
 export class PerformanceDiagnostics {
-  constructor({ home, enabled = true, clock, timers, io = fs, watchdogIntervalMs = 250,
+  constructor({ home, enabled = true, clock, timers, io = fs, watchdogIntervalMs = 250, profiler = null,
     lagThresholdMs = 100, slowThresholdMs = 50, discontinuityMs = 30_000 } = {}) {
-    this.enabled = enabled === true; this.home = home; this.io = io;
+    this.enabled = enabled === true; this.home = home; this.io = io; this.profiler = profiler;
     this.clock = clock || { monotonic: () => performance.now(), wall: () => Date.now() };
     this.timers = timers || { setTimeout, clearTimeout };
     this.interval = Math.max(10, watchdogIntervalMs); this.lagThreshold = Math.max(1, lagThresholdMs);
@@ -37,11 +37,13 @@ export class PerformanceDiagnostics {
     this.createdAt = this.clock.wall(); this.startedMono = this.clock.monotonic();
     this.integrationBatches = []; this.metrics = new Map(); this.active = new Map(); this.recentSync = [];
     this.slowPhases = []; this.eventLoop = []; this.longEventLoop = []; this.started = false; this.closed = false;
+    this.memory = []; this.memorySampleAt = -Infinity;
     this.dirty = true; this.writeFailures = 0; this.rotated = false; this.lastWriteMono = this.startedMono;
   }
   start() {
     if (this.started || this.closed || !this.enabled) return this;
     this.started = true; this.lastMono = this.clock.monotonic(); this.lastWall = this.clock.wall();
+    this.sampleMemory();
     this._schedule(); void this._write(); return this;
   }
   _schedule() {
@@ -61,10 +63,22 @@ export class PerformanceDiagnostics {
         activeAsyncPhases: [...this.active].map(([name, value]) => ({ name, count: value.count, elapsedMs: rounded(now - value.startMono) })) };
       ring(this.eventLoop, event, 32);
       if(discontinuity || lag >= 1000)ring(this.longEventLoop,event,16); this.dirty = true;
+      if(!discontinuity)try{this.profiler?.observeLag(event);}catch{}
     }
     this.lastMono = now; this.lastWall = wall;
     this.recentSync = this.recentSync.filter(p => p.endMono >= now - this.discontinuity);
+    if(lag>=1000||now-this.memorySampleAt>=5000)this.sampleMemory();
     if (this.dirty && now - this.lastWriteMono >= 5000) void this._write();
+  }
+  sampleMemory() {
+    if(!this.enabled||this.closed)return;
+    const {rss,heapUsed,heapTotal,external,arrayBuffers}=process.memoryUsage();
+    const peakRss=process.resourceUsage().maxRSS*1024;
+    let privateBytes;
+    try{privateBytes=this.ownerPrivateBytes?.();}catch{}
+    ring(this.memory,{at:this.clock.wall(),rss,peakRss,heapUsed,heapTotal,external,arrayBuffers,
+      ...(Number.isFinite(privateBytes)?{privateBytes}:{})},24);
+    this.memorySampleAt=this.clock.monotonic();this.dirty=true;
   }
   _record(name, kind, startMono, endMono, at, outcome) {
     if (this.closed) return;
@@ -142,8 +156,10 @@ export class PerformanceDiagnostics {
       limits: { phaseSamples: 128, slowPhases: 64, eventLoop: 32, longEventLoop: 16, fileBytes: MAX_FILE_BYTES },
       remoteTransport: this.remoteTransport ? structuredClone(this.remoteTransport) : null,
       remoteStateShape: this.remoteStateShape ? structuredClone(this.remoteStateShape) : null,
+      ownerMemory: structuredClone(this.memory),
       phases, integrationBatches: structuredClone(this.integrationBatches), slowPhases: structuredClone(this.slowPhases), eventLoop: structuredClone(this.eventLoop), longEventLoop: structuredClone(this.longEventLoop),
       activeAsyncPhases: [...this.active].map(([name, value]) => ({ name, count: value.count, elapsedMs: rounded(this.clock.monotonic() - value.startMono) })),
+      ...(this.profiler ? { profiler: this.profiler.snapshot() } : {}),
       persistence: { failures: this.writeFailures } };
   }
   _write() {

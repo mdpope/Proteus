@@ -10,7 +10,7 @@ const choices=(values,current)=>Object.entries(values).map(([id,label])=>`<optio
 const views=new Map(),approvalDrafts=new Map();
 export function workspaceCatalog(catalog,workspaceId){
  const profile=catalog.workspaces?.find(w=>w.id===workspaceId);if(!profile)return catalog;
- const roots=[profile.cwd,...(profile.additionalDirectories||[]),...(profile.libraryFolders||catalog.libraryFolders||[]),...(profile.universalFolders||[])];
+ const roots=[profile.cwd,...(profile.additionalDirectories||[]).filter(folder=>!profile.accessOnlyWorkingFolders?.includes(folder)),...(profile.libraryFolders||catalog.libraryFolders||[]),...(profile.universalFolders||[])];
  const selected=new Set([...(profile.favorites||[]),...(profile.defaults?.selectedIds||[]),...Object.keys(profile.modes||{})]);
  return {...catalog,...Object.fromEntries(['libraryFolders','universalFolders','documents','favorites','defaults','discovery','modes'].filter(k=>profile[k]!==undefined).map(k=>[k,profile[k]])),workspaceId,entries:(catalog.entries||[]).filter(entry=>catalog.workspaceId===workspaceId||!entry.roots?.length||entry.roots.some(root=>roots.includes(root)||(catalog.sourceLibraryRoots||[]).includes(root))||selected.has(entry.id)||(profile.documents||[]).some(d=>d.path===entry.path||d.file===entry.path)||(profile.workspaceFiles||[]).includes(entry.path)).map(entry=>{
    const local=!entry.roots?.length||entry.roots.some(root=>roots.includes(root))||(profile.documents||[]).some(doc=>doc.path===entry.path||doc.file===entry.path)||(profile.workspaceFiles||[]).includes(entry.path);

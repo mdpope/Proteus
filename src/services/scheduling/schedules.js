@@ -120,6 +120,15 @@ export class ScheduleStore {
     atomicJSON(file, schedule);
     return schedule;
   }
+  saveAccessOverlay(id, overlay, expectedRevision) {
+    const current = this.get(id), file = path.join(this.dir, `${id}.json`);
+    if (expectedRevision !== revision(current)) throw Error('The schedule changed. Open a fresh review.');
+    const saved = {...current};
+    if (overlay === undefined) delete saved.accessOverlay;
+    else { validateAccessOverlay(overlay); saved.accessOverlay = overlay; }
+    atomicJSON(file,saved);
+    return saved;
+  }
 }
 
 export function lastDue(schedule, after, now) {

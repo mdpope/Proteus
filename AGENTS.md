@@ -52,10 +52,11 @@ one session. A completed model turn is not proof that an external workflow finis
 
 Start with `docs/handoff.md` for reading order, module ownership and validation commands.
 For authorized desktop updates on another computer, follow `docs/desktop-updates.md`:
-reuse the authorized destination Codex chat, transfer the exact tested signed artifact and
-corresponding source privately, verify hashes/signing locally, preserve current data and retry
-receipts, and report installed/live-verified status separately. Carry forward existing user
-authorization; do not interrupt active work or treat a dispatched chat as a completed update.
+publish the exact tested, compatible signed package to downloads.proteus.example and use the destination's saved
+update defaults to install from its signed catalog. Keep private source-transfer records and
+recovery evidence outside the public distribution. Verify hashes and signing, preserve current
+data and retry receipts, and report installed and live-verified status separately. Carry forward
+existing user authorization and preserve unrelated active work.
 For update/recovery backups, follow the operator's two-generation retention policy in
 `docs/desktop-updates.md`. Keep at most two verified full recovery generations per distinct
 installation/data home or physical device, not two copies per build, attempt or backup folder.

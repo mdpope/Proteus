@@ -1,6 +1,6 @@
 const sections = new Map([
   ['browser', 'Browser tabs'], ['chat', 'Chats'], ['file', 'Files'], ['scratch', 'Scratches'],
-  ['project', 'Projects'], ['workspace', 'Workspaces'], ['tab', 'Other tabs'],
+  ['project', 'Projects'], ['workspace', 'Workspaces'], ['terminal', 'Terminals'], ['tab', 'Other tabs'],
   ['feature', 'Features'], ['setting', 'Settings'],
 ]);
 const normalized = value => String(value ?? '').toLowerCase().normalize('NFKD').replace(/\p{Diacritic}/gu, '');
@@ -32,7 +32,7 @@ export function searchGroups(entries, query, limit = 8) {
   })).filter(group => group.entries.length);
 }
 
-export function createUniversalSearch({snapshot, findFiles, findChats, findScratches, onError}) {
+export function createUniversalSearch({snapshot, findFiles, findChats, findScratches, findTerminals, onError}) {
   const dialog = document.createElement('dialog');
   dialog.id = 'universal-search';
   dialog.className = 'universal-search';
@@ -60,7 +60,8 @@ export function createUniversalSearch({snapshot, findFiles, findChats, findScrat
   function paint(pending = false, partial = false) {
     const cursor = rows[active]?.key;
     const query = field.value.trim();
-    const groups = searchGroups([...local,...remote],query);
+    const liveTerminals = new Set(remote.filter(entry=>entry.kind==='terminal').map(entry=>entry.key));
+    const groups = searchGroups([...local.filter(entry=>!liveTerminals.has(entry.key)),...remote],query);
     results.replaceChildren();
     rows = [];
     buttons = [];
@@ -109,14 +110,14 @@ export function createUniversalSearch({snapshot, findFiles, findChats, findScrat
     clearTimeout(timer);controller?.abort();controller = null;
     remote = [];
     const query = field.value.trim();
-    const canSearch = query.length>=2 && (findFiles || findChats || findScratches);
+    const searches = [findFiles,findChats,findScratches,findTerminals].filter(Boolean);
+    const canSearch = query.length>=2 && searches.length;
     results.scrollTop = 0;
     paint(!!canSearch);
     if (!canSearch) return;
     controller = new AbortController();
     const {signal} = controller;
     timer = setTimeout(async()=>{
-      const searches = [findFiles,findChats,findScratches].filter(Boolean);
       const found = await Promise.allSettled(searches.map(search=>search(query,signal)));
       if (request!==generation || signal.aborted || !dialog.open) return;
       remote = found.flatMap(result=>result.value?.entries || []);

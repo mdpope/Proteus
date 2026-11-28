@@ -73,7 +73,7 @@ export function bindDocumentZoom(surface,{targets,controls,label,preference='doc
 
 // A scaled image occupies layout space so ordinary two-finger scrolling can
 // reach every edge, including in a modal dialog or a narrow file preview.
-export function imageViewport(image){
+export function imageViewport(image,{fitToFrame=false}={}){
  const viewport=document.createElement('div');viewport.className='image-zoom-viewport';viewport.tabIndex=0;
  viewport.setAttribute('role','region');viewport.setAttribute('aria-label','Image preview');viewport.append(image);
  let scale=1;
@@ -82,8 +82,10 @@ export function imageViewport(image){
  function fit(){
   if(!image.naturalWidth||!viewport.clientWidth)return;
   const ratio=image.naturalWidth/image.naturalHeight;
-  const base=Math.min(image.naturalWidth,viewport.offsetWidth,innerHeight*.68*ratio);
-  viewport.style.height=Math.ceil(base/ratio)+'px';image.style.width=base*scale+'px';
+  const maxHeight=fitToFrame?viewport.offsetHeight:innerHeight*.68;
+  const base=Math.min(image.naturalWidth,viewport.offsetWidth,maxHeight*ratio);
+  if(!fitToFrame)viewport.style.height=Math.ceil(base/ratio)+'px';
+  image.style.width=base*scale+'px';
  }
  function zoom(value,event){
   const next=Math.max(.5,Math.min(5,Math.round(value*100)/100));if(!Number.isFinite(next)||next===scale)return;
@@ -100,8 +102,10 @@ export function imageViewport(image){
   if(event.key==='0'||keys[event.key]){event.preventDefault();event.stopPropagation();if(event.key==='0')reset();else zoom(scale*keys[event.key]);}
  };
  requestAnimationFrame(fit);
+ const observer=fitToFrame?new ResizeObserver(fit):null;
+ observer?.observe(viewport);
  function reset(){scale=1;fit();viewport.scrollTo(0,0);control.value(100);}
- return {viewport,controls:control.element,reset};
+ return {viewport,controls:control.element,reset,dispose:()=>observer?.disconnect()};
 }
 
 export function imageZoomView(image){

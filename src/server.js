@@ -4,7 +4,9 @@ import {desktopSetupStatus, startDesktopSetup} from "./services/remote/desktop-s
 import {ownerSelectionUpdate,clearOwnerSelection} from './services/scheduling/source-selection-overrides.js';
 import {qualifyScopedCommandRuntime} from './services/scheduling/host-scoped-executor.js';
 import {resolveExecutionCapabilities} from './services/scheduling/execution-capabilities.js';
-import {effectiveScheduleAccess,revokeScheduleAccess} from './services/scheduling/access-overlay.js';
+import {effectiveScheduleAccess,reviewFutureScheduleAccess,revokeScheduleAccess} from './services/scheduling/access-overlay.js';
+import {futureScheduleAccessReview,saveFutureScheduleAccess} from './services/scheduling/future-schedule-access.js';
+import {inspectSchedule} from './services/scheduling/schedule-inspection.js';
 import {validateManagedRequirements,managedWorkspace} from './services/integrations/managed-requirements.js';
 import {ScheduleControl} from './services/scheduling/schedule-control.js';
 import {clearQuestionFromQueue} from './services/chats/user-questions.js';
@@ -14,6 +16,7 @@ import {attachmentPrompt} from './services/chats/attachment-prompt.js';
 import {refreshRunSources,resolveScheduleContext,sourceRefreshEvent} from './services/scheduling/schedule-context.js';
 import { StateProjectionClient } from './services/state/state-projection-client.js';
 import { StateResponseCache } from './services/state/state-response-cache.js';
+import { MainThreadProfiler } from './services/telemetry/main-thread-profiler.js';
 import { permissionDisplaySchedule } from './services/state/state-projection.js';
 import {subagentPage} from './services/chats/subagents.js';
 import {publicAssets} from './shared/public-assets.js';
@@ -54,7 +57,7 @@ import { randomBytes } from 'node:crypto';
 import { Engine } from './engine.js';
 import { CopilotProvider } from './providers/copilot.js';
 import { CodexProvider } from './providers/codex.js';
-import { ClaudeProvider } from './providers/claude.js';
+import { ClaudeProvider, claudeExecutable } from './providers/claude.js';
 import {MnemosyneOperations} from './services/mnemosyne/operations.js';
 import { OmiIntegration, isOmiSchedule } from './services/tools/omi.js';
 import { LifeAskStore } from './services/life/life-ask.js';
@@ -66,7 +69,9 @@ import {captureScratchProject} from './services/scratchpad/scratch-access.js';
 import { LifeAskHost } from './services/life/life-ask-host.js';
 import { LifeStore } from './services/life/life.js';
 import {WorkspaceExplorer} from './services/workspaces/workspace-explorer.js';
+import {prepareFileReferences,previewChatReference} from './services/chats/file-references.js';
 import {readFilePreview} from './services/workspaces/workspace-preview.js';
+import {mayContainBases} from './services/workspaces/obsidian-base-preview.js';
 import { WorkspaceFiles } from './services/workspaces/workspace-files.js';
 import { SettingsStore } from './services/settings/settings.js';
 import { ContextStore } from './services/workspaces/context.js';
@@ -83,6 +88,7 @@ import { ProjectFollow } from './services/workspaces/project-follow.js';
 import { fileStamp } from './shared/file-stamp.js';
 import { ChatAttachmentStore, chatAttachmentLimits } from './services/chats/chat-attachments.js';
 import { ProviderAuthManager } from './providers/provider-auth.js';
+import { ClaudeSetupToken } from './providers/claude-setup-token.js';
 import { OpenRouterCredentials, OpenRouterProvider } from './providers/openrouter.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -123,9 +129,9 @@ async function body(req, maxBytes = 2_000_000) {
   return bytes ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
 }
 
-export async function startServer({ home = defaultHome(), port = 4317, providers, browser, openExternal, timers = true, withSeed = true, background = false, lifeOptions = {}, desktopPreview = false, updateRecovery=false } = {}) {
+export async function startServer({ home = defaultHome(), port = 4317, providers, browser, openExternal, timers = true, withSeed = true, background = false, lifeOptions = {}, desktopPreview = false, updateRecovery=false, attachmentPreview } = {}) {
   const styleNonce=randomBytes(24).toString('base64');
-  async function sendHumanMessage(...args){const result=await engine.send(...args);await service.sharedDrafts?.clearSent({kind:'reply',id:args[0]},args[1]).catch(()=>{});return result;}
+  async function sendHumanMessage(draftRevision,...args){const result=await engine.send(...args);await service.sharedDrafts?.clearSent({kind:'reply',id:args[0]},args[1],draftRevision).catch(()=>{});return result;}
   const previewCodexHome = desktopPreview ? desktopPreviewCodexHome(home, desktopPreview.codexHome) : null;
   // Validate the access boundary before starting workers, providers or network owners.
   const computerAccess=new ComputerAccess(home);
@@ -142,7 +148,8 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   const copilot = new SessionProvider(() => new CopilotProvider({}, { browser, context, settings }));
   const codex = new SessionProvider(() => new CodexProvider(desktopPreview ? { permissionControls:true, desktopPreview:true, env: {...process.env,CODEX_HOME:previewCodexHome} } : {permissionControls:true}, { browser, context, lifeAskPolicy:run=>service.lifeAskHost?.toolPolicy(run) }));
   if (desktopPreview) codex.options = codex.metadata.options;
-  const claude = new SessionProvider(() => new ClaudeProvider({}, { browser, context }));
+  const claudeSetupToken = new ClaudeSetupToken(home,{enabled:process.platform==='darwin'&&!!browser&&!desktopPreview});
+  const claude = new SessionProvider(() => new ClaudeProvider({setupToken:claudeSetupToken}, { browser, context }));
   const omi = new OmiIntegration(home);
   const life = new LifeStore(home, {...lifeOptions, openExternal:lifeOptions.openExternal||openExternal, onChange: () => queueMicrotask(() => notify())});
   const account = new AppAccount(life);
@@ -161,6 +168,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   const openrouter=new SessionProvider(()=>new OpenRouterProvider({credentials:openRouterCredentials,catalog:()=>catalogs.openrouter.get()},{context,browser}));
   const adapters = { ...(providers || (desktopPreview ? { codex, mtplx, openrouter } : { copilot, codex, claude, openrouter, 'llama-cpp':llamaCpp, 'shared-llm':sharedModels, ...(process.platform==='darwin'?{mtplx}:{}) })), ...(!desktopPreview ? {'local-process': omi.provider()} : {}) };
   const engine = new Engine(home, adapters, undefined, {permissionControls:true,recoveryBarrier:updateRecovery});
+  engine.attachmentPreview=attachmentPreview;
   const designReminders=desktopPreview&&process.env.PROTEUS_DESIGN_DEMO==='1'?demoReminders(path.join(home,'demo-reminders.json')):null;
   const scratchpad = new Scratchpad(home, {projects:preview, engine, memoryLocations:()=>{
     const configuration=context.config();
@@ -174,7 +182,9 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   if(browser)browser.desktopControl=desktopControl;
   if(browser)browser.reminders=(args,runId)=>reminderCommand(life,args,runId&&runId!=='operator'?engine.getRun(runId):null);
   if(browser)browser.homeControl=(args,runId)=>homeCommand(life,args,runId&&runId!=='operator'?engine.getRun(runId):null);
-  const performanceDiagnostics = new PerformanceDiagnostics({home});
+  // Stall profiling runs only in the real desktop owner, never in isolated previews or tests.
+  const stallProfiler=process.versions.electron&&!desktopPreview&&process.env.PROTEUS_STALL_PROFILER!=='0'?new MainThreadProfiler({home}).start():null;
+  const performanceDiagnostics = new PerformanceDiagnostics({home,profiler:stallProfiler});
   const stateProjection = new StateProjectionClient();
   let stateDisplayFailure=null;
   engine.performanceDiagnostics = performanceDiagnostics;
@@ -186,6 +196,8 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   }
   engine.permissions.migrateWorkspaces(context.config());
   context.permissionStore = engine.permissions;
+  engine.workspaceContext = context;
+  engine.workspaceFolderAccessChanged = () => { notify(); remote?.changed(); };
   const workspacePermissionDefaults = (id,config) => {
     const scope=id?context.executionScope(id,config):settings.get().workspace;
     return {...scope.approvals,workingRoots:[scope.cwd,...(scope.additionalDirectories||[])]};
@@ -333,14 +345,21 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   // All windows share one assembled state per owner generation. Streaming text does
   // not advance it; any other change, mutation, schedule edit or 300 ms age refreshes it.
   let stateGeneration=0;const stateNeutralPosts=new Set(['/api/project-follow','/api/shared-draft','/api/preview','/api/context/preview','/api/workspace-files/list','/api/workspace-files/read','/api/attachments']);const packageVersion=readJSON(path.join(root,'package.json')).version;
-  const stateCache=new StateResponseCache({stamp:()=>JSON.stringify([stateGeneration,schedulerErrors.length,engine.schedules.list(),engine.permissions.get().revision])});
+  // Every non-stream change clears this cache, so the TTL only bounds staleness of
+  // stream-only details (for example a running chat's last activity). Desktop windows
+  // poll on staggered 15 s fallbacks; a 2 s TTL lets them share one ~65 ms synchronous
+  // assembly instead of each rebuilding the full state on the Electron main thread.
+  const stateCache=new StateResponseCache({ttlMs:2000,stamp:()=>JSON.stringify([stateGeneration,schedulerErrors.length,engine.schedules.list(),engine.permissions.get().revision])});
   // Windows refetch owner state after a change event. Bursts (especially streaming
   // text) are coalesced into one event per window frame budget, naming affected
   // chats; `stream:true` means only live transcripts changed, so a window that is not
   // showing one of those chats can skip its full state refresh.
-  let notifyTimer=null,notifyRuns=new Set(),notifyStream=true;
-  const flushNotify=()=>{notifyTimer=null;const data=JSON.stringify({runs:[...notifyRuns].slice(0,50),stream:notifyStream});notifyRuns=new Set();if(!notifyStream)stateCache.clear();notifyStream=true;for(const client of eventClients)client.write('event: change\ndata: '+data+'\n\n');};
-  const notify=(run,change)=>{if(!change?.stream)stateGeneration++;if(run?.id)notifyRuns.add(run.id);notifyStream&&=change?.stream===true;if(!notifyTimer)notifyTimer=setTimeout(flushNotify,change?.stream?120:40);};
+  let notifyTimer=null,notifyRuns=new Set(),notifyStream=true,lastFullNotifyAt=0;
+  const flushNotify=()=>{notifyTimer=null;const data=JSON.stringify({runs:[...notifyRuns].slice(0,50),stream:notifyStream});notifyRuns=new Set();if(!notifyStream){stateCache.clear();lastFullNotifyAt=Date.now();}notifyStream=true;for(const client of eventClients)client.write('event: change\ndata: '+data+'\n\n');};
+  const notify=(run,change)=>{if(!change?.stream)stateGeneration++;if(run?.id)notifyRuns.add(run.id);notifyStream&&=change?.stream===true;if(!notifyTimer)notifyTimer=setTimeout(flushNotify,change?.stream?120:Math.max(40,1000-(Date.now()-lastFullNotifyAt)));};
+  // Each non-stream notice makes every window rebuild owner state (~70 ms on the Electron
+  // main thread, which also routes page input). Agent tool activity can produce several
+  // per second; batch them so full refreshes run at most about once per second.
   engine.on('change', notify);
   engine.on('scheduler-error', error => { stateGeneration++;stateCache.clear();schedulerErrors.push(error); if (schedulerErrors.length > 20) schedulerErrors.shift(); try { atomicJSON(path.join(home, 'scheduler-errors.json'), schedulerErrors); } catch (failure) { schedulerErrors.at(-1).persistenceError = failure.code || 'IO_ERROR'; } });
   const server = http.createServer(async (req, res) => {
@@ -389,13 +408,14 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
         if (value.action === 'revoke') return json(200, remote.revoke(value.id));
         if (value.action === 'resource-access') return json(200, remote.setResourceAccess(value.id, value.enabled));
         if (value.action === 'browser-access') return json(200, remote.setBrowserAccess(value.id, value.enabled));
+        if (value.action === 'terminal-access') return json(200, remote.setTerminalAccess(value.id,value.enabled));
         if (value.action === 'workspace-file-access') return json(200, remote.setWorkspaceFileAccess(value.id,value.workspaceIds,value.writeWorkspaceIds));
         if (value.action === 'document-access') return json(200, remote.setDocumentAccess(value.id, value.enabled));
         if (value.action === 'scratchpad-access') return json(200, remote.setScratchpadAccess(value.id, value.enabled));
         if (value.action === 'document-review') return json(200, remote.reviewDocument(value.requestId,value.approved));
         throw new Error('Unknown remote action.');
       }
-      if (url.pathname === '/api/content-tabs' && req.method === 'POST') { const value=await body(req); if(value.scope==='project'){const snapshot=preview.snapshot();preview.projectFor({projectId:value.id},snapshot);for(const op of value.operations||[])if(op.action==='open'&&op.tab?.type==='chat'&&preview.membership(engine.getRun(op.tab.chatId),snapshot.catalog).projectId!==value.id)throw new Error('This chat belongs to another project.');} if(value.scope==='chat')engine.getRun(value.id);if(value.scope==='workspace'){context.scope(value.id);for(const op of value.operations||[])if(op.action==='open'&&op.tab?.type==='chat'&&chatMembership(engine.getRun(op.tab.chatId)).workspaceId!==value.id)throw new Error('This chat belongs to another workspace.');} if(value.action==='document'){if(!service.contentTabDocument)throw new Error('Document is not available on this desktop.');return json(200,service.contentTabDocument(value));} if(value.action==='get')return json(200,await service.contentTabs.getAsync(value.scope,value.id,{historyLimit:value.historyLimit})); if(value.action==='history')return json(200,await service.contentTabs.history(value)); if(value.action==='mutate')return json(200,await service.mutateContentTabs(value)); throw new Error('Unknown tab action.'); }
+      if (url.pathname === '/api/content-tabs' && req.method === 'POST') { const value=await body(req); if(value.scope==='project'){const snapshot=preview.snapshot();preview.projectFor({projectId:value.id},snapshot);for(const op of value.operations||[])if(op.action==='open'&&op.tab?.type==='chat'&&preview.membership(engine.getRun(op.tab.chatId),snapshot.catalog).projectId!==value.id)throw new Error('This chat belongs to another project.');} if(value.scope==='chat')engine.getRun(value.id);if(value.scope==='workspace'){context.scope(value.id);for(const op of value.operations||[])if(op.action==='open'&&op.tab?.type==='chat'&&chatMembership(engine.getRun(op.tab.chatId)).workspaceId!==value.id)throw new Error('This chat belongs to another workspace.');} if(value.action==='document'){if(!service.contentTabDocument)throw new Error('Document is not available on this desktop.');return json(200,await service.contentTabDocument(value));} if(value.action==='get')return json(200,await service.contentTabs.getAsync(value.scope,value.id,{historyLimit:value.historyLimit})); if(value.action==='history')return json(200,await service.contentTabs.history(value)); if(value.action==='mutate')return json(200,await service.mutateContentTabs(value)); throw new Error('Unknown tab action.'); }
       if (url.pathname === '/api/app' && req.method === 'GET') {const result=await account.request();if(Array.isArray(result.history))void service.browserHistory.importAccount(account,{items:result.history,identity:result.identity}).catch(error=>activity.log('warning','browser.history-import',error.message));return json(200,result);}
       if (url.pathname === '/api/app' && req.method === 'POST') return json(200, await account.request(await body(req)));
       if (url.pathname === '/api/team/lists' && req.method === 'GET') return json(200, await account.lists());
@@ -469,8 +489,8 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       if (url.pathname === '/api/chat-view') {
         const run=engine.getRun(url.searchParams.get('id'));
         const before=url.searchParams.has('beforeEvent')?Number(url.searchParams.get('beforeEvent')):undefined;
-        const view={...remoteRun(run,0,engine.permissions,before),...(preview?preview.membership(run):{}),schedule:run.schedule,storage:storagePaths(home,run)};
-        return json(200,before===undefined?chatDelta(run,view,url.searchParams.get('cursor')):view);
+        const body=performanceDiagnostics.measureSync('http.chat-view.assemble',()=>{const view={...remoteRun(run,0,engine.permissions,before),...(preview?preview.membership(run):{}),schedule:run.schedule,storage:storagePaths(home,run)};return before===undefined?chatDelta(run,view,url.searchParams.get('cursor')):view;});
+        return json(200,body);
       }
       if (url.pathname === '/api/state') {
         let body;
@@ -552,7 +572,23 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       if(url.pathname==='/api/life/ask'&&req.method==='POST'){const value=await body(req);return json(200,await service.lifeAskHost.save(value.settings,value.expectedRevision));}
       if (['/api/life/backup-verify','/api/life/setup-plan','/api/life/setup-apply'].includes(url.pathname)) return json(410, {error:'Life now connects through the website API. Sign in from Setup; database administration is not available here.'});
       if (url.pathname === '/api/life/data' && req.method === 'POST') { const value = await body(req); return json(200, await life.data(value.section, value.query || {})); }
-      if (url.pathname === '/api/life/action' && req.method === 'POST') { const value = await body(req, 30 * 1024 * 1024); const result = await life.action(value.action, value.input || {}, value.idempotencyKey, value.identity); notify(); return json(200, result); }
+      if (url.pathname === '/api/life/action' && req.method === 'POST') {
+        const value=await body(req,30*1024*1024),input=value.input||{};
+        if(['reminders.import.preview','reminders.import.apply'].includes(value.action)){
+          const local={context:{workspaces:context.config().workspaces},workspaceProjects:preview.read()};
+          const peers=(service.peers?.list()||[]).filter(peer=>!peer.paused&&peer.status==='online').flatMap(peer=>{
+            try{return [service.peers.workspaceState(peer.hostId)];}catch{return [];}
+          });
+          const workspaces=new Set(),projects=new Map();
+          for(const owner of [local,...peers]){
+            const available=new Set((owner.context?.workspaces||[]).map(row=>row.id));
+            for(const id of available)workspaces.add(id);
+            for(const row of owner.workspaceProjects?.projects||[])if(available.has(row.workspaceId)&&!projects.has(row.id))projects.set(row.id,{id:row.id,workspaceId:row.workspaceId});
+          }
+          input.routing={workspaces:[...workspaces].sort(),projects:[...projects.values()].sort((a,b)=>a.id.localeCompare(b.id))};
+        }
+        const result=await life.action(value.action,input,value.idempotencyKey,value.identity);notify();return json(200,result);
+      }
       if (url.pathname === '/api/life/evidence' && req.method === 'POST') { const value=await body(req); return json(200, await life.evidence(value.attachmentId, value.identity)); }
       if(url.pathname==='/api/workspace-explorer/pdf'&&req.method==='GET'){
         const bytes=workspaceExplorer.pdf(Object.fromEntries(url.searchParams));res.setHeader('Content-Security-Policy',"default-src 'none'; frame-ancestors 'self'; object-src 'self'");res.writeHead(200,{'Content-Type':'application/pdf','Content-Length':bytes.length,'Cache-Control':'no-store'});return res.end(bytes);
@@ -561,7 +597,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
         const action=url.pathname.split('/').at(-1),value=await body(req,['paste','import-image'].includes(action)?PASTED_ASSET_REQUEST_LIMIT:undefined);
         if(!['roots','browse','preview','mutate','resolve-link','save','paste','import-image'].includes(action))throw Error('Unknown file browser action.');
         const controller=new AbortController();res.once('close',()=>controller.abort());
-        return json(200,await workspaceExplorer[{'resolve-link':'resolveLink','import-image':'importImage'}[action]||action](value,{signal:controller.signal}));
+        return json(200,await workspaceExplorer[{'resolve-link':'resolveLink','import-image':'importImage',preview:'documentPreview'}[action]||action](value,{signal:controller.signal}));
       }
       if (url.pathname === '/api/workspace-files/roots' && req.method === 'GET') return json(200, workspaceFiles.roots());
       if (url.pathname === '/api/workspace-files/list' && req.method === 'POST') return json(200, workspaceFiles.list(await body(req)));
@@ -718,10 +754,34 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       }
       if (url.pathname === '/api/preview' && req.method === 'POST') { const value = await body(req); return json(200, { nextRuns: nextRuns(value.cron, value.timezone) }); }
       if(url.pathname==='/api/schedule-selection'&&req.method==='POST'){const value=await body(req);try{const current=engine.schedules.get(value.scheduleId);if(value.action!=='clear-owner-override')throw Error('Choose a provider override action.');const next=clearOwnerSelection(current);await service.scheduleControl.preflight(next);const saved=engine.schedules.save(next,value.expectedRevision);engine.emit('change');return json(200,{...saved,revision:revision(saved)});}catch(error){activity.scheduleError({scheduleId:value.scheduleId,action:'clear-provider-override',code:error.code});throw error;}}
-      if(url.pathname==='/api/schedule-capabilities'&&req.method==='POST'){const schedule=await body(req),result=resolveExecutionCapabilities(schedule);if(result.supported&&schedule.executionPermissions?.sandboxedCommands)result.runtime=await qualifyScopedCommandRuntime();return json(200,result);}
+      if(url.pathname==='/api/schedule-capabilities'&&req.method==='POST'){
+        const schedule=await body(req),result=resolveExecutionCapabilities(schedule);
+        if(result.supported&&schedule.executionPermissions?.sandboxedCommands)result.runtime=await qualifyScopedCommandRuntime();
+        return json(200,result);
+      }
+      if(url.pathname==='/api/schedule-access/preflight'&&req.method==='POST'){
+        const {scheduleId,expectedRevision}=await body(req,4000),schedule=engine.schedules.get(scheduleId);
+        if(revision(schedule)!==expectedRevision)throw Error('The schedule changed. Refresh before checking tools.');
+        const resolved=inspectSchedule(service,{...schedule,accessOverlay:undefined});
+        const registry=service.managedConnections?.registry;
+        const managed=(schedule.managedConnections||[]).map(({name})=>{
+          try{return {name,binding:registry.capture({ownerId:registry.ownerId,workspaceId:resolved.managedConnectionWorkspaceId,names:[name]})[0]};}
+          catch{return {name};}
+        });
+        const review=reviewFutureScheduleAccess(schedule,{revision:expectedRevision,sourcePins:resolved.sources,mcpNames:resolved.mcpServerNames,managed});
+        return json(200,{sources:resolved.sources.map(({name,kind,missing})=>({name,kind,missing:!!missing})),mcpServerNames:resolved.mcpServerNames,connections:review.connections,mode:resolved.effectivePermissions.mode,needsReview:review.rows.some(row=>row.state!=='eligible')});
+      }
       if(url.pathname==='/api/schedule-access/revoke'&&req.method==='POST'){const value=await body(req);try{const current=engine.schedules.get(value.scheduleId);const saved=engine.schedules.save(revokeScheduleAccess(current,value.grantId),value.expectedRevision);engine.recheckPermissions();engine.emit('change');return json(200,{...saved,revision:revision(saved)});}catch(error){activity.scheduleError({scheduleId:value.scheduleId,action:'revoke-access',code:error.code});throw error;}}
       if (url.pathname === '/api/schedule-access/review' && req.method === 'POST') {
         return json(200,engine.scheduleAccessReview(await body(req,4000)));
+      }
+      if (url.pathname === '/api/schedule-access/future' && req.method === 'POST') {
+        const value=await body(req,24000),current=engine.schedules.get(value.scheduleId),expected=revision(current);
+        if(value.expectedRevision!==expected)throw Error('The schedule changed. Open a fresh review.');
+        const review=futureScheduleAccessReview(service,current);
+        if(value.action==='view')return json(200,review);
+        const saved=saveFutureScheduleAccess(engine,current,review,value);
+        return json(200,{...saved,revision:revision(saved)});
       }
       if (url.pathname === '/api/schedules' && req.method === 'GET' && url.searchParams.has('id')) {
         const schedule=engine.schedules.get(url.searchParams.get('id'));
@@ -778,18 +838,22 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
         let value = await body(req);value={...value,inputOrigin:localInputOrigin(value.inputOrigin,service)};
         const run = await service.startSharedSetup(value, async () => {
         const project=value.purpose==='update'?null:preview?.projectFor(value);if(project&&(desktopPreview||value.projectId||value.workspaceId))value={...value,workspaceId:project.workspaceId};
+        if(value.fileReferences&&value.purpose)throw Error('Start an ordinary user chat to share workspace references.');
+        const fileReferences=prepareFileReferences(workspaceExplorer,value.fileReferences);
+        if(fileReferences.length&&!value.prompt?.trim())value={...value,prompt:'Review the attached workspace references.'};
         const files=Array.isArray(value.attachments)?value.attachments:[],schedule=await buildChatSchedule(value,{attachmentOnly:files.length>0});
-        if(!files.length){const run=engine.createRun(schedule,'chat',null,{inputOrigin:value.inputOrigin,setupId:value.setupId});if(project)preview.associate(run,project,engine);return run;}
+        if(!files.length){const run=engine.createRun(schedule,'chat',null,{inputOrigin:value.inputOrigin,setupId:value.setupId,fileReferences});if(project)preview.associate(run,project,engine);return run;}
         if(files.length>chatAttachmentLimits.maxBatchFiles||!value.consentId||!value.draftId||!value.messageId||value.providerId!==schedule.provider)throw new Error('Review the exact files and named provider before sending.');
         await remote.attachmentConsents.verify({consentId:value.consentId,draftId:value.draftId,messageId:value.messageId,providerId:schedule.provider,deviceId:'local-desktop',attachmentIds:files});
-        const run=engine.createRun(schedule,'chat',null,{deferStart:true,attachmentOnly:!schedule.prompt.trim(),inputOrigin:value.inputOrigin,setupId:value.setupId});if(project)preview.associate(run,project,engine);let prepared;
+        const run=engine.createRun(schedule,'chat',null,{deferStart:true,attachmentOnly:!schedule.prompt.trim(),inputOrigin:value.inputOrigin,setupId:value.setupId,fileReferences});if(project)preview.associate(run,project,engine);let prepared;
         try{prepared=await remote.attachmentConsents.prepareSend({consentId:value.consentId,draftId:value.draftId,chatId:run.id,messageId:value.messageId,providerId:schedule.provider,deviceId:'local-desktop',attachmentIds:files});engine.startDeferredRun(run.id,{proofId:prepared.proofId,attachmentIds:files,messageId:value.messageId});return run;}
         catch(error){if(prepared)await remote.attachmentConsents.releaseProof(prepared.proofId).catch(()=>{});engine.discardDeferredRun(run.id);throw error;}
         });return json(200,run);
       }
-      const match = url.pathname.match(/^\/api\/runs\/([a-f0-9-]+)\/(clear-question|answer-question|reply|resume|cancel|send|edit-queued|remove-queued|steer-queued|recover)$/);
+      const match = url.pathname.match(/^\/api\/runs\/([a-f0-9-]+)\/(clear-question|answer-question|reply|resume|cancel|send|edit-queued|remove-queued|steer-queued|recover|file-reference)$/);
       if (match && req.method === 'POST') {
         let value = await body(req); const [, id, action] = match;value={...value,inputOrigin:localInputOrigin(value.inputOrigin,service)};
+        if(action==='file-reference')return json(200,previewChatReference(workspaceExplorer,engine.getRun(id),value.referenceId));
         if(action==='clear-question')return json(200,clearQuestionFromQueue(engine,id,value.questionId));
         if (action === 'answer-question') return json(200,await answerQuestionWithAttachments(engine,id,value,'local-desktop'));
         if (action === 'reply') return json(200, await replyWithAttachments(engine,id,value,'local-desktop'));
@@ -830,14 +894,15 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
             }
           }
           if(value.messageId&&run.events.some(event=>event.data?.delivery?.id===value.messageId))return json(200,run);
+          const fileReferences=prepareFileReferences(workspaceExplorer,value.fileReferences);
           const files=Array.isArray(value.attachments)?value.attachments:[];
           if(files.length){
             if(files.length>chatAttachmentLimits.maxBatchFiles||!value.messageId||!value.consentId||value.providerId!==run.schedule.provider)throw new Error('Review the exact files and named provider before sending.');
             const prepared=await remote.attachmentConsents.prepareSend({consentId:value.consentId,chatId:run.id,messageId:value.messageId,providerId:run.schedule.provider,deviceId:'local-desktop',attachmentIds:files});
-            try{return json(200,await sendHumanMessage(id,value.prompt,value.mode||'queue',value.messageId,value.modelOptions,{proofId:prepared.proofId,attachmentIds:files},undefined,value.inputOrigin));}
+            try{return json(200,await sendHumanMessage(value.draftRevision,id,value.prompt,value.mode||'queue',value.messageId,value.modelOptions,{proofId:prepared.proofId,attachmentIds:files},undefined,value.inputOrigin,fileReferences));}
             catch(error){await remote.attachmentConsents.releaseProof(prepared.proofId).catch(()=>{});throw error;}
           }
-          return json(200, await sendHumanMessage(id, value.prompt, value.mode, value.messageId, value.modelOptions,undefined,undefined,value.inputOrigin));
+          return json(200, await sendHumanMessage(value.draftRevision,id, value.prompt, value.mode, value.messageId, value.modelOptions,undefined,undefined,value.inputOrigin,fileReferences));
           }catch(error){
             const recorded=engine.getRun(id).events.some(event=>event.data?.delivery?.id===value.messageId);
             return json(400,{error:error.message,code:recorded?'SEND_UNCONFIRMED':'SEND_REJECTED'});
@@ -854,11 +919,11 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
               if(!model)throw new Error('Selected model is unavailable. Refresh models and choose an available model.');
               validateModelOptions(options,model);
             }
-            return json(200,await sendHumanMessage(id,value.prompt,'queue',value.messageId,options,undefined,undefined,value.inputOrigin));
+            return json(200,await sendHumanMessage(value.draftRevision,id,value.prompt,'queue',value.messageId,options,undefined,undefined,value.inputOrigin));
           }
           // Modern remote clients include an idempotent delivery ID even when
           // resuming an ended turn. Preserve it and let the owner choose queue/start.
-          if(value.messageId)return json(200,await sendHumanMessage(id,value.prompt,value.mode||'queue',value.messageId,undefined,undefined,undefined,value.inputOrigin));
+          if(value.messageId)return json(200,await sendHumanMessage(value.draftRevision,id,value.prompt,value.mode||'queue',value.messageId,undefined,undefined,undefined,value.inputOrigin));
           return json(200, engine.resume(id, value.prompt,{inputOrigin:value.inputOrigin}));
         }
         engine.cancel(id); return json(200, { ok: true });
@@ -906,16 +971,43 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
         const result=await catalogs.openrouter.get(true);
         notify();remote.changed();return json(200,result);
       }
-      if (url.pathname === '/api/provider-auth' && req.method === 'POST') return json(200, await providerAuth.handle(await body(req)));
+      if (url.pathname === '/api/provider-auth' && req.method === 'POST') {
+        const value=await body(req);
+        if(value.providerId==='claude'&&value.action==='setup-status')return json(200,claudeSetupToken.status());
+        if(value.providerId==='claude'&&value.action==='status'&&claudeSetupToken.status().mode==='setup-token'){
+          const status=await catalogs.claude.get();
+          return json(200,{providerId:'claude',state:status.available&&!status.error?'connected':'failed'});
+        }
+        if(value.providerId==='claude'&&value.action==='setup-select'){
+          const checkIdle=()=>{if(providerAuth.isActive('claude')||claude.sessions.size||claude.metadata.quotaPending||[...engine.running.values(),...engine.backgroundRuns.values()].some(slot=>slot&&engine.getRun(slot.id).schedule.provider==='claude'))throw Error('Wait for active Claude work to finish before changing authentication.');};
+          checkIdle();
+          if(value.mode==='setup-token'){
+            await claudeSetupToken.checkRuntime(claude.options.command||claudeExecutable());
+            await claudeSetupToken.read();
+          }
+          await catalogs.claude.pending;
+          checkIdle();
+          const saved=claudeSetupToken.select(value.mode);
+          const status=await catalogs.claude.get(true);notify();
+          return json(200,{...saved,connection:{providerId:'claude',state:status.available&&!status.error?'connected':'failed'},error:status.error||null});
+        }
+        if(value.providerId==='claude'&&value.action==='start'&&claudeSetupToken.status().mode==='setup-token')throw Error('Replace the separate Claude setup token in Keychain or switch to Claude Code sign-in.');
+        return json(200,await providerAuth.handle(value));
+      }
       if (url.pathname === '/api/chat-image' && req.method === 'POST') {
         const value = await body(req);
         return json(200, readChatImage(engine.getRun(value.id), value.source));
       }
       if (url.pathname === '/api/markdown' && req.method === 'POST') {
-        const { file, image } = await body(req);
+        const { file, image, workspaceId } = await body(req);
         const roots = [...context.roots(), ...context.config().documents.map(doc => path.dirname(doc.path)), settings.get().workspace.cwd, ...settings.get().workspace.additionalDirectories, ...engine.schedules.list().filter(s => !s.error).flatMap(s => [s.workspace.cwd, ...s.workspace.additionalDirectories])];
-        if (typeof file !== 'string' || !/\.(md|pdf|txt|json|js|ts|py|swift|css|html|sh|c|cpp|rs|go|png|jpe?g|gif|webp)$/i.test(file) || !isWithin(file, roots)) throw new Error('Choose a Markdown file inside a configured workspace.');
+        if (typeof file !== 'string' || !/\.(md|markdown|base|pdf|txt|json|js|ts|py|swift|css|html|sh|c|cpp|rs|go|png|jpe?g|gif|webp)$/i.test(file) || !isWithin(file, roots)) throw new Error('Choose a Markdown file inside a configured workspace.');
         const document=readFilePreview(file,roots);
+        if(!image&&mayContainBases(file,document.content)){
+          let binding;
+          try{binding=workspaceExplorer.reference({workspaceId:workspaceId||context.config().defaultWorkspaceId,file});}catch{/* Keep single-document rendering when no file root is available. */}
+          if(binding)return json(200,{...await workspaceExplorer.documentPreview(binding),workspaceId:binding.workspaceId});
+        }
         return json(200, image ? readImage({ source: image, texts: [document.content], cwd: path.dirname(file), roots }) : document);
       }
       if (req.method === 'GET' && assets[url.pathname]) {
@@ -948,7 +1040,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       // Stop accepting first, then drain sockets: incomplete requests can prevent the close callback.
       server.closeAllConnections();
     });
-    await scratchpad.close();await performanceDiagnostics.close();
+    await scratchpad.close();stallProfiler?.close();await performanceDiagnostics.close();
     fs.rmSync(path.join(home, 'connection.json'), { force: true }); unlock();
     if (engineCloseError) throw engineCloseError;
     if (activityCloseError) throw activityCloseError;

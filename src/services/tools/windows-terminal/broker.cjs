@@ -1,24 +1,53 @@
 // The broker is born inside the guardian job. Never enumerate or kill PIDs.
 const MAX_FRAME = 524288;
 const MAX_INPUT = 65536;
+const OUTPUT_HIGH_WATER = 256 * 1024;
+const OUTPUT_LOW_WATER = 128 * 1024;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 let terminal;
 let started = false;
 let ended = false;
 let pending = 0;
+let paused = false;
+let output = null;
+let offset = 0;
+let terminalExit;
 
 function send(value) {
   const line = JSON.stringify(value) + '\n';
-  if (Buffer.byteLength(line) > MAX_FRAME) throw Error('Outbound terminal frame exceeds limit');
-  pending += Buffer.byteLength(line);
-  if (pending > 2 * 1024 * 1024) throw Error('Terminal transport backpressure limit');
-  process.stdout.write(line, () => { pending -= Buffer.byteLength(line); });
+  const length=Buffer.byteLength(line);
+  if (length > MAX_FRAME) throw Error('Outbound terminal frame exceeds limit');
+  pending += length;
+  process.stdout.write(line, error => {
+    pending -= length;
+    if(error)return fail();
+    if(pending<=OUTPUT_LOW_WATER)flushOutput();
+  });
+}
+
+function flushOutput() {
+  if(ended||!terminal)return;
+  while(output&&pending<OUTPUT_HIGH_WATER){
+    const next=Math.min(output.length,offset+8192);
+    send({t:'data',b:output.toString('base64',offset,next)});
+    offset=next;
+    if(offset===output.length){output=null;offset=0;}
+  }
+  if(!output&&terminalExit){
+    ended=true;
+    send(terminalExit);
+  }else if(!paused&&(output||pending>=OUTPUT_HIGH_WATER)){
+    paused=true;terminal.pause();
+  }else if(paused&&!output&&pending<=OUTPUT_LOW_WATER){
+    paused=false;terminal.resume();
+  }
 }
 
 function fail() {
   if (ended) return;
   ended = true;
-  send({t: 'error', code: 'terminal-broker-failed'});
+  output=null;
+  try{send({t:'error',code:'terminal-broker-failed'});}catch{}
 }
 
 const decoder = new TextDecoder('utf-8', {fatal: true});
@@ -36,15 +65,15 @@ function receive(line) {
       started = true;
       terminal = require('node-pty').spawn(value.shell, value.args, {...value.options, useConptyDll: false});
       terminal.onData(data => {
-        const bytes = Buffer.from(data, 'utf8');
-        for (let offset = 0; offset < bytes.length; offset += 8192) {
-          send({t: 'data', b: bytes.subarray(offset, offset + 8192).toString('base64')});
-        }
+        if(ended||!data)return;
+        // node-pty pauses its read socket synchronously. Only the chunk that
+        // reached this callback before the pause can still be waiting.
+        if(output)return fail();
+        output=Buffer.from(data,'utf8');flushOutput();
       });
       terminal.onExit(({exitCode, signal}) => {
         if (ended) return;
-        ended = true;
-        send({t: 'exit', exitCode, signal});
+        terminalExit={t:'exit',exitCode,signal};flushOutput();
       });
       send({t: 'ready'});
       return;
@@ -93,5 +122,6 @@ process.stdin.on('end', () => {
   // Guardian independently observes desktop EOF and owns termination.
   process.stdin.pause();
 });
+process.stdout.on('error',()=>{ended=true;output=null;process.exitCode=1;process.stdin.pause();});
 process.on('uncaughtException', fail);
 process.on('unhandledRejection', fail);

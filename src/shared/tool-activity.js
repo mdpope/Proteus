@@ -14,6 +14,25 @@ function resultText(value) {
     return parsed;
   } catch { return value; }
 }
+export function toolOutputText(name,value) {
+  if(!/(?:^|__|\.|\/|-)proteus_terminal$/i.test(name||''))return displayText(value);
+  // The provider gets the original bounded frame. Persist a short activity
+  // preview here, rather than duplicating terminal scrollback in the chat.
+  let payload=value;
+  for(let depth=0;depth<3;depth++){
+    if(typeof payload==='string'){
+      try{payload=JSON.parse(payload);}catch{break;}
+    }else if(Array.isArray(payload)&&payload[0]?.type==='text')payload=payload[0].text;
+    else if(Array.isArray(payload?.content))payload=payload.content;
+    else break;
+  }
+  if(typeof payload?.output==='string'){
+    const {terminalId,cursor,more,gap}=payload;
+    return displayText({terminalId,cursor,more,gap,output:payload.output.slice(-1024),
+      ...(payload.output.length>1024?{note:'Showing the last 1,024 characters of this frame. See Terminal or a saved transcript for more output.'}:{})},2048);
+  }
+  return displayText(payload,1536);
+}
 export function toolSummary(name, args = {}, title) {
   const short = value => displayText(value, 160).split('\n')[0];
   if (name === 'proteus_browser') return `Browser · ${args.action || 'operation'}${args.url ? ' · ' + short(args.url) : args.name ? ' · ' + short(args.name) : ''}`;
@@ -40,7 +59,7 @@ export function toolActivity({ run, emit, update }) {
       item.name = d.toolName; item.summary = toolSummary(d.toolName, d.arguments, d.toolTitle);
       item.arguments = displayText(d.arguments || {}, 6000);
     } else if (event.type === 'tool.execution_progress') item.progress = displayText(d.progressMessage, 2000);
-    else if (event.type === 'tool.execution_partial_result') item.output = displayText((item.output || '') + d.partialOutput);
+    else if (event.type === 'tool.execution_partial_result') item.output = toolOutputText(item.name,(item.output || '') + d.partialOutput);
     else if (event.type === 'tool.execution_complete') {
       const parse=value=>{try{return typeof value==='string'?JSON.parse(value):value;}catch{return null;}};
       const content=parse(d.result?.content),structured=d.result?.structuredContent;
@@ -49,7 +68,7 @@ export function toolActivity({ run, emit, update }) {
       item.finishedAt = event.timestamp || new Date().toISOString();
       item.durationMs = Math.max(0, Date.parse(item.finishedAt) - Date.parse(item.startedAt));
       const output = resultText(d.result?.detailedContent || d.result?.content || d.result?.structuredContent || item.output || '');
-      item.output = displayText(output);
+      item.output = toolOutputText(item.name,output);
       const exitCode = ['bash', 'shell', 'powershell'].includes(item.name) && typeof output === 'string' && output.match(/<shellId: [^<>\r\n]+ completed with exit code ([1-9]\d*)>\s*$/)?.[1];
       if (exitCode) { item.status = 'failed'; item.error = `Command exited with code ${exitCode}.`; }
       if (error) item.error = error;

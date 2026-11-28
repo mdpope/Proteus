@@ -4,6 +4,7 @@
 const fs=require('node:fs'),path=require('node:path');
 const {atomic,digest,fileDigest,tree,inspectPackage,recoveryPolicy,readJob,excluded}=require('./update-package.cjs');
 const {inventoryStorage,retireStaging}=require('./update-storage.cjs');
+const updateRetirement=require('./update-retirement.cjs');
 
 function directory(file){
  const resolved=path.resolve(file),info=fs.lstatSync(resolved);
@@ -75,10 +76,23 @@ function maintenanceRetirements(root,owner,issues){
 }
 function maintenancePlan(root,options={},dependencies={}){
  const owner=binding(root,options),policyFile=ordinaryPath(path.join(root,'recovery-policy.json')),policyHash=fs.existsSync(policyFile)?fileDigest(policyFile):null;
- const issues=[],missing=[],verified=[],discovered=[],jobs=[],obsolete=[];
+ const issues=[],missing=[],verified=[],discovered=[],jobs=[],obsolete=[],pendingUpdateRetirements=[];
  let policy;
  try{policy=recoveryPolicy(policyFile,owner);}catch(error){issues.push({kind:'policy',error:error.message});}
  const retirements=maintenanceRetirements(root,owner,issues),retiredBy=new Map(retirements.flatMap(operation=>operation.targets.map(row=>[row.directory,operation])));
+ const jobsRoot=path.join(root,'jobs');
+ if(fs.existsSync(jobsRoot))for(const name of fs.readdirSync(directory(jobsRoot))){
+  try{
+   const file=ordinaryPath(path.join(jobsRoot,name,'job.json')),job=readJob(file);
+   if(job.home!==owner.home||job.installation!==owner.installation||!updateRetirement.pending(job))continue;
+   if(job.phase!=='complete')throw Error('Finish the owning update before continuing recovery cleanup.');
+   const review=updateRetirement.inspectRetirement(job,dependencies);
+   const targets=review.targets.map(row=>({id:row.id,directory:row.directory,exists:row.exists,remaining:row.remaining,partial:row.remaining<row.originalFiles}));
+   pendingUpdateRetirements.push({jobId:job.id,jobRevision:job.revision,intentHash:review.intentHash,targets,progress:updateRetirement.status(job)});
+   for(const row of targets)retiredBy.set(row.directory,{complete:false});
+  }catch(error){issues.push({kind:'update-retirement',id:name,error:error.message});}
+ }
+ if(pendingUpdateRetirements.length>1)issues.push({kind:'update-retirement',error:'More than one update has incomplete recovery cleanup. Preserve their records for inspection.'});
  // Only previously inventoried roots and this installation's managed root are
  // scanned. External legacy roots enter through the explicit bootstrap CLI.
  if(!Array.isArray(policy?.audit?.recoveryRoots||[])||!Array.isArray(options.recoveryRoots||[]))throw Error('Recovery roots must be a list.');
@@ -95,7 +109,6 @@ function maintenancePlan(root,options={},dependencies={}){
    verified.push(verifyGeneration(row,owner,dependencies));
   }catch(error){issues.push({kind:'recovery',directory:row.directory,error:error.message});}
  }
- const jobsRoot=path.join(root,'jobs');
  if(fs.existsSync(jobsRoot))for(const name of fs.readdirSync(directory(jobsRoot))){
   try{
    const file=path.join(jobsRoot,name,'job.json');ordinaryPath(file);const job=readJob(file);
@@ -119,7 +132,7 @@ function maintenancePlan(root,options={},dependencies={}){
   if(!fs.existsSync(scan))continue;
   const entries=fs.readdirSync(directory(scan),{withFileTypes:true});if(entries.length>1000)throw Error('Recovery scan exceeds 1,000 entries.');
   for(const entry of entries){
-   const location=path.join(scan,entry.name);if(known.has(location)||obsolete.some(row=>row.directory===location))continue;
+   const location=path.join(scan,entry.name);if(known.has(location)||retiredBy.has(location)||obsolete.some(row=>row.directory===location))continue;
    try{
     if(!entry.isDirectory()||entry.isSymbolicLink())throw Error('Unrecognized recovery entry was preserved.');
     const job=jobs.find(job=>job.recovery===location);
@@ -136,7 +149,7 @@ function maintenancePlan(root,options={},dependencies={}){
  // become eligible merely because maintenance found their files.
  const ordered=verified.slice().sort((a,b)=>b.at.localeCompare(a.at)),retire=ordered.slice(2).filter(row=>row.eligible===true).map(row=>row.id);
  if(obsolete.length&&verified.length<2)issues.push({kind:'obsolete-recovery',error:'Two verified recovery generations must survive obsolete-attempt cleanup.'});
- const state={owner,policyHash,roots,missing,verified,discovered,retire,obsolete,retirements,issues,jobs:jobs.map(job=>({id:job.id,revision:job.revision,phase:job.phase,...(job.phase==='attention'?{attentionResolution:job.attentionResolutionHash}:{})})),staging:storage?.jobs||[]};
+ const state={owner,policyHash,roots,missing,verified,discovered,retire,obsolete,retirements,pendingUpdateRetirements,issues,jobs:jobs.map(job=>({id:job.id,revision:job.revision,phase:job.phase,...(job.phase==='attention'?{attentionResolution:job.attentionResolutionHash}:{})})),staging:storage?.jobs||[]};
  const planDigest=digest(JSON.stringify(state));
  return {schemaVersion:1,...state,planDigest,paths:{installation:owner.installation,home:owner.home,browserHome:owner.browserHome||null,updates:root,recoveries:path.join(root,'recoveries')},storage,canApply:!!policy&&!issues.length};
 }
@@ -145,6 +158,12 @@ function applyMaintenance(root,options={},dependencies={}){
  const plan=maintenancePlan(root,options,dependencies);
  if(plan.planDigest!==options.planDigest)throw Error('Maintenance state changed. Inspect a fresh plan before applying it.');
  if(!plan.canApply)throw Error('Maintenance needs inspection: '+plan.issues.map(row=>row.error).join('; '));
+ if(plan.pendingUpdateRetirements.length){
+  const review=plan.pendingUpdateRetirements[0];
+  const job=readJob(path.join(root,'jobs',review.jobId,'job.json'));
+  const result=updateRetirement.resume(job,dependencies);
+  return {schemaVersion:1,planDigest:plan.planDigest,resumedUpdateRetirement:review.jobId,retired:review.targets.filter(row=>!result.generations.some(entry=>entry.id===row.id)).map(row=>row.id),pendingRetirement:updateRetirement.status(job),retained:result.generations.map(row=>row.id)};
+ }
  const policyFile=path.join(root,'recovery-policy.json'),policy=recoveryPolicy(policyFile,plan.owner);
  const operation=path.join(root,'maintenance',plan.planDigest),receiptFile=path.join(operation,'receipt.json');ordinaryPath(operation);
  // No arbitrary restore and no deletion of live data. Keep the complete former

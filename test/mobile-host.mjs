@@ -298,7 +298,10 @@ const fixture = http.createServer(async (req, res) => {
     const schedule=await target.buildChatSchedule({name:'Automatic preview rehearsal',prompt:'Synthetic preview',provider:'rehearsal'});
     const run=target.engine.createRun(schedule,'chat',null,{deferStart:true});
     previewRunId=run.id;
-    target.contentTabs.mutate({scope:'chat',id:run.id,expectedRevision:0,operations:[{action:'open',tab:{id:'preview-desktop-browser',type:'browser',title:'Design from desktop',url:fixtureHTTPOrigin+'/design/index.html'}}]});
+    const designURL=fixtureHTTPOrigin+'/design/index.html';
+    target.contentTabs.mutate({scope:'chat',id:run.id,expectedRevision:0,operations:[{action:'open',tab:{id:'preview-desktop-browser',type:'browser',title:'Design from desktop',url:designURL}}]});
+    target.engine.event(run,'assistant',`[Open design fixture](${designURL})`);
+    target.engine.persist(run);
   }
   res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ code: invite.code, hostId:target.remote.config.hostId,runId:previewRunId,...projectIDs,key, aad, box: seal(key, { test: 'CryptoKit ↔ Node' }, aad) }));
 });

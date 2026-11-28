@@ -8,7 +8,7 @@ export class ProjectFollow {
     Object.assign(this, { validate, tabs, validationStamp, changed, now, limit });
     this.lookup=lookup||((value,id)=>this.tabs(value).find(tab=>tab.id===id));
     this.validated=new Map();this.validatedStamp=null;
-    this.epoch = randomUUID(); this.revision = 0; this.scopes = new Map(); this.clients = new Map();
+    this.epoch = randomUUID(); this.revision = 0; this.scopes = new Map(); this.clients = new Map(); this.controls = new Map(); this.controlFloor = 0;
   }
   key(value) {
     if (!['project', 'workspace'].includes(value.scope) || typeof value.id !== 'string' || !value.id || value.id.length > 200) throw Error('Choose an existing project or workspace.');
@@ -27,17 +27,40 @@ export class ProjectFollow {
     }
     throw Error('Project or workspace changed while checking access. Retry shortly.');
   }
-  handle(value, actor = 'local') {
+  handle(value, actor = 'local', principal = actor) {
     if (typeof value.clientId !== 'string' || !/^[a-zA-Z0-9:_-]{1,100}$/.test(value.clientId)) throw Error('Invalid follow client.');
     const client = actor + ':' + value.clientId, now = this.now();
     for (const [id, entry] of this.clients) if (entry.expires <= now) this.clients.delete(id);
     if (value.action === 'leave') { if(this.clients.get(client)?.key===JSON.stringify([value.scope,value.id]))this.clients.delete(client);return { ok: true }; }
     const key = this.key(value);
-    if (!['join', 'update'].includes(value.action)) throw Error('Unknown follow action.');
+    if (!['join', 'watch', 'set-enabled', 'update'].includes(value.action)) throw Error('Unknown follow action.');
+    const controller = principal + ':' + value.clientId;
+    const control = this.control(key);
+    const snapshot = () => this.snapshot(key, value, this.clients.get(client)?.watching);
+    if (value.action === 'set-enabled') {
+      const lease = this.clients.get(client);
+      if (!lease?.watching || lease.key !== key) throw Error('Open this project or workspace before changing Follow.');
+      if (typeof value.enabled !== 'boolean') throw Error('Choose whether to enable Follow.');
+      if (value.epoch !== this.epoch || value.controlRevision !== control.revision || value.enabled === control.enabled) return snapshot();
+      if (!this.controls.has(key) && this.controls.size >= this.limit) {
+        const inactive = [...this.controls].find(([, entry]) => !entry.enabled);
+        if (!inactive) throw Error('Too many scopes have Follow enabled. Turn it off in another scope first.');
+        this.controls.delete(inactive[0]);
+        this.controlFloor=++this.revision;
+      }
+      const next = {enabled:value.enabled, controller:value.enabled ? controller : null, revision:++this.revision};
+      this.controls.set(key,next);
+      this.scopes.delete(key);
+      this.changed(snapshot());
+      return snapshot();
+    }
     if (value.action === 'update') {
       const lease = this.clients.get(client);
       if (!lease || lease.key !== key) throw Error('Join this visible scope before following.');
-      if (!Number.isSafeInteger(value.sequence) || value.sequence <= lease.sequence) return this.snapshot(key);
+      if (lease.watching || this.controls.has(key)) {
+        if (!lease.watching || !control.enabled || control.controller !== controller || value.epoch !== this.epoch || value.controlRevision !== control.revision) return snapshot();
+      }
+      if (!Number.isSafeInteger(value.sequence) || value.sequence <= lease.sequence) return snapshot();
       const state = normalizeFollowState(value.state);
       const tab=state.tabId&&this.lookup(value,state.tabId);
       if (state.tabId && !tab) throw Error('The selected tab no longer belongs to this scope.');
@@ -47,19 +70,26 @@ export class ProjectFollow {
         const entry = { scope: value.scope, id: value.id, epoch: this.epoch, revision: ++this.revision, actor: client, state };
         this.scopes.delete(key); this.scopes.set(key, entry);
         while (this.scopes.size > this.limit) this.scopes.delete(this.scopes.keys().next().value);
-        this.changed(entry);
+        this.changed(lease.watching ? {...entry, control} : entry);
       }
     } else if (!this.clients.has(client) || this.clients.get(client).key !== key) {
       if (this.clients.size >= 512) throw Error('Too many active follow clients.');
       this.clients.set(client, { key, sequence: 0, expires: now + 45000, actor });
     }
+    if (value.action === 'watch') this.clients.get(client).watching = true;
     this.clients.get(client).expires = now + 45000;
-    return this.snapshot(key);
+    return snapshot();
   }
-  snapshot(key) { return this.scopes.get(key) || { epoch: this.epoch, revision: 0, state: null }; }
+  control(key) { return this.controls.get(key) || {enabled:false, controller:null, revision:this.controlFloor}; }
+  snapshot(key, value, watching) {
+    const control = this.control(key);
+    if (!watching) return this.controls.has(key) ? {epoch:this.epoch, revision:control.revision, state:null} : this.scopes.get(key) || {epoch:this.epoch, revision:0, state:null};
+    const entry = control.enabled && this.scopes.get(key);
+    return {...(entry || {scope:value.scope, id:value.id, epoch:this.epoch, revision:control.revision, state:null}), control};
+  }
   subscribed(actor, value) {
     const key = JSON.stringify([value.scope, value.id]);
-    return [...this.clients.values()].some(entry => entry.actor === actor && entry.key === key && entry.expires > this.now());
+    return [...this.clients.values()].some(entry => entry.actor === actor && entry.key === key && entry.expires > this.now() && (!value.control || entry.watching));
   }
   removeActor(actor) { for (const [id, value] of this.clients) if (value.actor === actor) this.clients.delete(id); }
 }

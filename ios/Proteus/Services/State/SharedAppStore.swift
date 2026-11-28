@@ -392,7 +392,6 @@ let nativeFixtureRelayOrigin = ""
     private var browserOperations: [String: JSON] = [:]
     @Published private(set) var browserFavicons: [String: UIImage] = [:]
     private var faviconAttempts: [String: Date] = [:]
-    @Published private(set) var browserPreviews: [String: UIImage] = [:]
     @Published private(set) var historyCache: [String: [JSON]] = [:]
     @Published private(set) var historyStatus: [String: String] = [:]
     private(set) var historyOutbox: [JSON] = []
@@ -403,7 +402,7 @@ let nativeFixtureRelayOrigin = ""
     private var historyFlushing = Set<String>()
     private var historyRefreshing = Set<String>()
     private var historyRefreshed: [String: Date] = [:]
-    private var insertionOrigins: [String: String] = [:]
+    private var insertionOrigins: [String: NativeContentTabProjection.Insertion] = [:]
     private let cacheWriter: NativeSharedCacheWriter
     private let sharedCacheRoot: URL
     private let sharedCacheKey: () -> String?
@@ -614,7 +613,13 @@ let nativeFixtureRelayOrigin = ""
         for op in operations {
             switch op["action"].string {
             case "close": result.removeAll { $0["id"] == op["id"] }
-            case "open", "reopen": if let index = result.firstIndex(where: { $0["id"] == op["tab"]["id"] }) { result[index] = op["tab"] } else if op["updateOnly"] != .bool(true) { result.append(op["tab"]) }
+            case "open", "reopen":
+                if let index = result.firstIndex(where: { $0["id"] == op["tab"]["id"] }) { result[index] = op["tab"] }
+                else if op["updateOnly"] != .bool(true) {
+                    if let anchor = result.firstIndex(where: { $0["id"] == op["adjacentTo"] }) {
+                        result.insert(op["tab"], at: anchor + (op["insertBefore"].bool ? 0 : 1))
+                    } else { result.append(op["tab"]) }
+                }
             case "reorder": let ids = op["ids"].array; result = ids.compactMap { id in result.first { $0["id"] == id } } + result.filter { !ids.contains($0["id"]) }
             default: break
             }
@@ -1144,9 +1149,13 @@ let nativeFixtureRelayOrigin = ""
                 var seen = Set<JSON>()
                 op["ids"] = .array((requested.filter { ids.contains($0) } + ids).filter { seen.insert($0).inserted })
             }
-            for key in ["explicitReopen", "observedClosedRevision", "afterClose", "intentId"] { op.removeValue(forKey: key) }
+            for key in ["explicitReopen", "observedClosedRevision", "afterClose", "intentId", "adjacentTo", "insertBefore"] { op.removeValue(forKey: key) }
             let prepared = JSON.object(op); result.append(prepared)
-            rows = projectContentOperations([prepared], onto: rows)
+            let ownerOrder = projectContentOperations([prepared], onto: rows)
+            rows = original["adjacentTo"] == .null ? ownerOrder : projectContentOperations([original], onto: rows)
+            if ownerOrder.map({ $0["id"] }) != rows.map({ $0["id"] }) {
+                result.append(.object(["action": .string("reorder"), "ids": .array(rows.map { $0["id"] })]))
+            }
         }
         return result
     }
@@ -1318,7 +1327,7 @@ let nativeFixtureRelayOrigin = ""
         contentReadEvidence = [:]; contentReadAttempts = [:]
         let evidenceURL = contentEvidenceURL
         contentEvidenceQueue.async { try? FileManager.default.removeItem(at: evidenceURL) }
-        for download in Array(downloads.values) { download.cancel() }; exportFile?.cleanup(); exportFile = nil; linkChatDraft = nil; restoring = true; contentSync = [:]; contentBackoff = [:]; workspaceContentDescriptors = Dictionary(uniqueKeysWithValues: contentSnapshots.filter { Self.isOrganizationalScope($0.key) }.map { (scope, snapshot) in (scope, Self.projectContentOperations(contentPending[scope] ?? [], onto: snapshot["tabs"].array)) }); account = identity; snapshot = .null; accountConnected = false; error = cacheFailure; browserPreviews = [:]; browserFavicons = [:]; faviconAttempts = [:]; unloadBrowsers(); browserTabs = []; unloadedBrowsers = []; selectedBrowser = nil; selectedMainBrowser = nil; scopedSelection = [:]; browserTouched = [:]; standupOrders = [:]; standupCompleted = [:]; documentContents = [:]; documentSessions = [:]; previewVersions = [:]; profileStores = [:]; draftAttachments = [:]; chatScrollLocations = [:]; documentScrollOffsets = [:]; draftMessageIDs = [:]; draftSessionIDs = [:]
+        for download in Array(downloads.values) { download.cancel() }; exportFile?.cleanup(); exportFile = nil; linkChatDraft = nil; restoring = true; contentSync = [:]; contentBackoff = [:]; workspaceContentDescriptors = Dictionary(uniqueKeysWithValues: contentSnapshots.filter { Self.isOrganizationalScope($0.key) }.map { (scope, snapshot) in (scope, Self.projectContentOperations(contentPending[scope] ?? [], onto: snapshot["tabs"].array)) }); account = identity; snapshot = .null; accountConnected = false; error = cacheFailure; lastBrowserPreview = [:]; pendingBrowserPreviews = [:]; browserFavicons = [:]; faviconAttempts = [:]; unloadBrowsers(); browserTabs = []; unloadedBrowsers = []; selectedBrowser = nil; selectedMainBrowser = nil; scopedSelection = [:]; browserTouched = [:]; standupOrders = [:]; standupCompleted = [:]; documentContents = [:]; documentSessions = [:]; previewVersions = [:]; profileStores = [:]; draftAttachments = [:]; chatScrollLocations = [:]; documentScrollOffsets = [:]; draftMessageIDs = [:]; draftSessionIDs = [:]
         if let cacheURL, let key = BrowserCacheKeychain.key(), let data = try? Data(contentsOf: cacheURL), let payload = try? RemoteCrypto.open(String(decoding: data, as: UTF8.self), key: key, aad: account), let decoded = try? JSONDecoder().decode([BrowserDescriptor].self, from: JSONEncoder().encode(payload["tabs"] == .null ? payload : payload["tabs"])) {
             browserTabs = decoded.compactMap(Self.retainedDescriptor); snapshot = payload["accountSnapshot"]; profilesVerified = snapshot["browserProfiles"] != .null
             let savedSelections = payload["selections"].object
@@ -1757,15 +1766,16 @@ let nativeFixtureRelayOrigin = ""
         if scope == "team", let host = currentTeamOwner { return browserTabs.filter { $0.scope == "team" && ($0.ownerHostId == host || $0.ownerHostId == nil) } }
         return browserTabs.filter { $0.scope == scope }
     }
-    private func recordContentOpen(_ tab: BrowserDescriptor) {
+    private func recordContentOpen(_ tab: BrowserDescriptor, adjacentTo anchor: String? = nil, insertBefore: Bool = false) {
         guard !tab.incognito, tab.scope != "main" else { return }
         let scope = syncScope(tab), parts = scope.split(separator: ":", maxSplits: 2).map(String.init)
         guard !applyingContent, !restoring, parts.count >= 2, UUID(uuidString: parts[1]) != nil else { return }
         contentHosts[scope] = parts[1]
         if contentSnapshots[scope] == nil { setContentSnapshot(.object(["revision": .number(0), "tabs": .array([])]), in: scope) }
         guard let descriptor = localContentTabs(scope).first(where: { $0["id"].string == (tab.contentTabId ?? tab.id) }) else { return }
-        let operation: JSON = .object(["action": .string("open"), "explicitReopen": .bool(true), "observedClosedRevision": contentSnapshots[scope]?["closed"][descriptor["id"].string] ?? .number(0), "intentId": .string(UUID().uuidString.lowercased()), "tab": descriptor])
-        contentPending[scope] = (contentPending[scope] ?? []) + [operation]; saveDocumentTabs()
+        var operation: [String: JSON] = ["action": .string("open"), "explicitReopen": .bool(true), "observedClosedRevision": contentSnapshots[scope]?["closed"][descriptor["id"].string] ?? .number(0), "intentId": .string(UUID().uuidString.lowercased()), "tab": descriptor]
+        if let anchor { operation["adjacentTo"] = .string(anchor); operation["insertBefore"] = .bool(insertBefore) }
+        contentPending[scope] = (contentPending[scope] ?? []) + [.object(operation)]; saveDocumentTabs()
         Task { await self.flushContentTabs(scope) }
     }
     private func syncScope(_ tab: BrowserDescriptor) -> String { if ["main", "team"].contains(tab.scope), let host = tab.ownerHostId { return tab.scope + ":" + host }; return tab.scope }
@@ -1853,11 +1863,10 @@ let nativeFixtureRelayOrigin = ""
                   let view = browserViews[id], view.window == nil else { continue }
             unload(id)
         }
-        browserPreviews = [:]
         // Under memory pressure the main thread must not wait for cache writes (N11-24).
         persistForBackground()
     }
-    func takeBrowserInsertionOrigin(_ id: String) -> String? { insertionOrigins.removeValue(forKey: id) }
+    func takeBrowserInsertionOrigin(_ id: String) -> NativeContentTabProjection.Insertion? { insertionOrigins.removeValue(forKey: id) }
     func isIncognito(_ id: String) -> Bool { let key = id.hasPrefix("browser:") ? String(id.dropFirst(8)) : id; return browserTabs.first(where: { $0.id == key || $0.contentTabId == key })?.incognito == true }
     @discardableResult func duplicateBrowser(_ id: String, incognito: Bool = false) -> String? {
         guard let tab = browserTabs.first(where: { $0.id == id }) else { return nil }
@@ -1867,7 +1876,7 @@ let nativeFixtureRelayOrigin = ""
         guard let tab = browserTabs.first(where: { $0.id == id }), tab.url?.isEmpty != false else { return }
         if open(nil, scope: tab.scope, afterSourceID: id, incognito: true) != nil { close(id) }
     }
-    @discardableResult func open(_ url: URL?, title: String = "New tab", scope: String = "team", profileId: String = "default", afterSourceID: String? = nil, background: Bool = false, incognito: Bool = false) -> String? {
+    @discardableResult func open(_ url: URL?, title: String = "New tab", scope: String = "team", profileId: String = "default", afterSourceID: String? = nil, beforeSourceID: String? = nil, background: Bool = false, incognito: Bool = false) -> String? {
         guard ownerProjectResets[scope] == nil else { error = "Wait for this project to restore from its computer before opening a new tab."; return nil }
         guard profileAvailable(profileId) else { error = "Sign in and refresh browser profiles before opening this profile."; return nil }
         let previousSelection = selected(in: scope)
@@ -1876,22 +1885,26 @@ let nativeFixtureRelayOrigin = ""
         let scopeParts = scope.split(separator: ":", maxSplits: 2).map(String.init)
         if scopeParts.count == 3, UUID(uuidString: scopeParts[1]) != nil { tab.ownerHostId = scopeParts[1] }
         tab.openedAt = ISO8601DateFormatter().string(from: Date()); tab.lastTouchedAt = tab.openedAt; tab.lastActivityAt = tab.openedAt
-        let source = afterSourceID.flatMap { id in browserTabs.firstIndex { $0.id == id && $0.scope == scope } }
+        let sourceID = beforeSourceID ?? afterSourceID
+        let source = sourceID.flatMap { id in tabs(in: scope).contains(where: { $0.id == id }) ? browserTabs.firstIndex { $0.id == id } : nil }
+        let ownerAnchor = source.map { browserTabs[$0].contentTabId ?? browserTabs[$0].id }
         var order = localContentTabs(scope).map { item -> String in
             if item["type"].string == "browser" { return tabs(in: scope).first { ($0.contentTabId ?? $0.id) == item["id"].string }?.id ?? item["id"].string }
             return item["type"].string == "document" ? item["documentId"].string : item["id"].string
         }
         let priorApplying = applyingContent; applyingContent = true
-        if let source, let sourceID = afterSourceID {
-            if scope == "main" { insertionOrigins[tab.id] = sourceID }
-            browserTabs.insert(tab, at: source + 1)
-            if let position = order.firstIndex(of: sourceID) { order.insert(tab.id, at: position + 1) } else { order.append(tab.id) }
+        if let source, let sourceID {
+            let before = beforeSourceID != nil
+            if scope == "main" || scope == "team" || scope.hasPrefix("feature:") { insertionOrigins[tab.id] = .init(sourceID: sourceID, before: before) }
+            let offset = before ? 0 : 1
+            browserTabs.insert(tab, at: source + offset)
+            if let position = order.firstIndex(of: sourceID) { order.insert(tab.id, at: position + offset) } else { order.append(tab.id) }
         } else { browserTabs.append(tab); order.append(tab.id) }
         if scope != "team" { chatChildOrder[scope] = order }
         if Self.isOrganizationalScope(scope) { workspaceContentDescriptors[scope] = localContentTabs(scope) }
         if !background { select(tab.id, in: scope); if scope != "main" && scope != "team" { selectChatChild(tab.id, for: scope) } }
         else if let previousSelection { select(previousSelection, in: scope, activateMainBrowser: false) }
-        saveDocumentTabs(); applyingContent = priorApplying; if !priorApplying { recordContentOpen(tab); contentTabsChanged() }
+        saveDocumentTabs(); applyingContent = priorApplying; if !priorApplying { recordContentOpen(tab, adjacentTo: ownerAnchor, insertBefore: beforeSourceID != nil); contentTabsChanged() }
         if let url { _ = navigate(url, in: tab.id); if title != "New tab", let index = browserTabs.firstIndex(where: { $0.id == tab.id }) { browserTabs[index].title = title } }
         return tab.id
     }
@@ -2083,40 +2096,56 @@ let nativeFixtureRelayOrigin = ""
     // N11-29: a thumbnail belongs to the page it was taken from. Keying by tab identity alone
     // showed an earlier page's snapshot after the tab navigated elsewhere.
     private func thumbnailKey(_ tab: BrowserDescriptor) -> String { "browser:" + account + ":" + tab.profileId + ":" + (tab.ownerHostId ?? "local") + ":" + (tab.contentTabId ?? tab.id) + ":" + (tab.url ?? "") }
-    private var browserPreviewURLs: [String: String] = [:]
-    func browserPreview(_ id: String) -> UIImage? {
-        guard !isIncognito(id) else { return nil }
-        if let cached = browserPreviews[id] {
-            if browserPreviewURLs[id] == browserTabs.first(where: { $0.id == id })?.url { return cached }
-        }
-        guard let tab = browserTabs.first(where: { $0.id == id }), profileAvailable(tab.profileId) else { return nil }
-        return NativeThumbnailCache.load(thumbnailKey(tab))
+    func browserPreviewKey(_ id: String) -> String? {
+        guard let tab = browserTabs.first(where: { $0.id == id }), !tab.incognito,
+              tab.url != nil, profileAvailable(tab.profileId) else { return nil }
+        return thumbnailKey(tab)
     }
-    private var previewCaptureTimes: [String: Date] = [:]
+    func browserOverviewSnapshot(_ id: String) -> NativeOverviewSnapshot? {
+        guard !isIncognito(id), let view = browserViews[id] else { return nil }
+        let snapshot = NativeOverviewSnapshot.capture(view, id: "browser:" + id)
+        captureBrowserPreview(id)
+        return snapshot
+    }
+    private var lastBrowserPreview: [String: (key: String, date: Date)] = [:]
+    private var pendingBrowserPreviews: [String: UUID] = [:]
     private var previewCaptureTasks: [String: Task<Void, Never>] = [:]
     func scheduleBrowserPreview(_ id: String) {
-        guard !isIncognito(id) else { return }
-        guard Date().timeIntervalSince(previewCaptureTimes[id] ?? .distantPast) > 5 else { return }
-        previewCaptureTasks[id]?.cancel()
+        guard !isIncognito(id), previewCaptureTasks[id] == nil else { return }
         previewCaptureTasks[id] = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
             guard let self else { return }; previewCaptureTasks[id] = nil
             if let tab = browserTabs.first(where: { $0.id == id }), selected(in: tab.scope) == id { captureBrowserPreview(id) }
         }
     }
-    func captureBrowserPreview(_ id: String) {
-        guard !isIncognito(id) else { return }
-        guard UIApplication.shared.applicationState == .active, Date().timeIntervalSince(previewCaptureTimes[id] ?? .distantPast) >= 5, let tab = browserTabs.first(where: { $0.id == id }), profileAvailable(tab.profileId), let view = browserViews[id], view.window != nil, !view.isLoading, !view.scrollView.isDragging, !view.scrollView.isDecelerating, !view.scrollView.isZooming, let url = view.url, Self.safeURL(url.absoluteString) != nil else { return }
-        previewCaptureTimes[id] = Date()
-        let key = thumbnailKey(tab), identity = account
-        let config = WKSnapshotConfiguration(); config.snapshotWidth = 320
+    func captureBrowserPreview(_ id: String, leavingView: Bool = false) {
+        guard UIApplication.shared.applicationState == .active, let key = browserPreviewKey(id),
+              let view = browserViews[id], view.window != nil, !view.isLoading,
+              !view.scrollView.isDragging, !view.scrollView.isDecelerating, !view.scrollView.isZooming,
+              let url = view.url, Self.safeURL(url.absoluteString) != nil,
+              (pendingBrowserLoads[id] == nil || browserSavedPages[id] != nil), pendingBrowserPreviews[id] == nil,
+              browserTabs.first(where: { $0.id == id })?.url == url.absoluteString
+                  || (mirroredBrowserLoads.contains(id) && browserNavigation[id]?.url == url.absoluteString)
+        else { return }
+        if let previous = lastBrowserPreview[id], previous.key == key,
+           Date().timeIntervalSince(previous.date) < 5 { return }
+        let request = UUID()
+        pendingBrowserPreviews[id] = request
+        let config = WKSnapshotConfiguration()
+        config.snapshotWidth = 360
+        config.afterScreenUpdates = !leavingView
         view.takeSnapshot(with: config) { [weak self, weak view] image, _ in
             Task { @MainActor in
-                guard let self, let view, self.account == identity, self.browserViews[id] === view, view.url == url, let image else { return }
-                self.previewCaptureTimes[id] = Date(); self.browserPreviews[id] = image; self.browserPreviewURLs[id] = url.absoluteString
+                guard let self, self.pendingBrowserPreviews[id] == request else { return }
+                self.pendingBrowserPreviews[id] = nil
+                guard let view, self.browserViews[id] === view else { return }
+                guard view.url == url, self.browserPreviewKey(id) == key else {
+                    self.scheduleBrowserPreview(id)
+                    return
+                }
+                guard let image else { return }
+                self.lastBrowserPreview[id] = (key, Date())
                 NativeThumbnailCache.save(image, key: key)
-                let keep = Set(self.browserTouched.sorted { $0.value > $1.value }.prefix(32).map(\.key) + [id])
-                self.browserPreviews = self.browserPreviews.filter { keep.contains($0.key) }; self.browserPreviewURLs = self.browserPreviewURLs.filter { keep.contains($0.key) }
             }
         }
     }
@@ -2365,7 +2394,7 @@ let nativeFixtureRelayOrigin = ""
         }
         previewCaptureTasks.removeValue(forKey: id)?.cancel(); browserArchiveTasks.removeValue(forKey: id)?.cancel()
         unloadedBrowsers.remove(id); browserTouched.removeValue(forKey: id); browserTabs.removeAll { $0.id == id }
-        browserPreviews[id] = nil; browserPreviewURLs[id] = nil; browserFavicons[id] = nil; faviconAttempts[id] = nil; browserOperations[id] = nil; originalBrowserLoads[id] = nil; explicitBrowserNavigations.remove(id); serverRedirectedBrowsers.remove(id); nativeTraversals[id] = nil; insertionOrigins[id] = nil
+        lastBrowserPreview[id] = nil; pendingBrowserPreviews[id] = nil; browserFavicons[id] = nil; faviconAttempts[id] = nil; browserOperations[id] = nil; originalBrowserLoads[id] = nil; explicitBrowserNavigations.remove(id); serverRedirectedBrowsers.remove(id); nativeTraversals[id] = nil; insertionOrigins[id] = nil
         for scope in chatChildOrder.keys { chatChildOrder[scope]?.removeAll { $0 == id } }
         if selected(in: tab.scope) == id {
             if tab.scope == "main" { selectedMainBrowser = tabs(in: tab.scope).last?.id }

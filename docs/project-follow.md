@@ -1,9 +1,12 @@
 # Desktop project and workspace follow-along
 
-Desktop clients follow presentation changes while viewing the same **owning computer
-and stable project/workspace ID**. Matching display names are insufficient. Leaving
-that scope or hiding the renderer stops its follow subscription and automatic tab
-hydration; returning reads the current owner state.
+Desktop windows keep their own selection and reading position by default. Turn on
+**Follow** in the workspace or project tab strip to let that window lead the other
+computers viewing the same **owning computer and stable project/workspace ID**. The
+icon updates on the other computers, and either end can turn it off. A follower's
+local selection cannot change the controlling window. Leaving the scope or hiding the
+window stops its subscription until it returns. Follow state resets when the owner
+restarts, and shared tabs and content continue to use their existing sync.
 
 Leaving a scope checkpoints pending local tab changes without fetching that scope
 again. Saved browser views retain unsynced navigation and its complete logical stack
@@ -11,10 +14,15 @@ until acknowledgement, including unloaded views and restart. Uncertain requests 
 their original receipt identities. Pending history that exceeds the workspace storage
 budget rejects the save instead of silently truncating visits.
 
-Tab order and browser navigation use the existing revision-checked content-tab
-service. Selected tabs and positions use `tabs.follow.v1`, a bounded ephemeral
-service in `src/services/workspaces/project-follow.js`. A client joins one visible scope, renews a
-45-second lease, and publishes ordered changes. Scope-bound leave, actor binding,
+Browser navigation and the owner's own tab order use the existing revision-checked
+content-tab service. Desktop windows viewing a paired owner retain their local tab
+order, including across refresh and reconnect. Selected tabs and positions use
+`tabs.follow.v1`, a bounded ephemeral
+service in `src/services/workspaces/project-follow.js`. A client watches one visible scope,
+renews a 45-second lease, and only the controller publishes ordered changes. While Follow is
+off the watcher receives the toggle without reading presentation or tab descriptors. The
+owner checks the current control revision and authenticated controller on every update.
+Scope-bound leave, actor binding,
 generation checks, and latest-event coalescing protect navigation and reconnect races.
 Awaited descriptor synchronization includes passes queued during an earlier response, so
 selection cannot overtake a pending navigation seed. Follow events are excluded from replay journals. Durable history, pending navigation

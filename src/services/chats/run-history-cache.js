@@ -6,16 +6,16 @@ const active = new Set(['queued', 'running', 'awaiting_input']);
 // Durable records remain authoritative. The byte budget estimates encoded file bytes,
 // not exact JS heap usage; in-flight provider references are always pinned.
 export class RunHistoryCache {
-  constructor(fileFor, limit=4, {maxBytes=16*1024*1024, isPinned=()=>false, idleMs=600000, now=()=>Date.now()}={}) {
+  constructor(fileFor, limit=4, {maxBytes=16*1024*1024, isPinned=()=>false, idleMs=600000, now=()=>Date.now(),read=readJSON,size=(id,file)=>fs.statSync(file).size}={}) {
     if(!Number.isSafeInteger(limit)||limit<0||!Number.isSafeInteger(maxBytes)||maxBytes<0)throw new TypeError('Choose nonnegative history cache limits.');
-    this.fileFor=fileFor;this.limit=limit;this.maxBytes=maxBytes;this.isPinned=isPinned;this.idleMs=idleMs;this.now=now;
+    this.fileFor=fileFor;this.read=read;this.fileSize=size;this.limit=limit;this.maxBytes=maxBytes;this.isPinned=isPinned;this.idleMs=idleMs;this.now=now;
     this.entries=new Map();this.resident=new Map();this.evictionQueued=false;
     this.timer=setInterval(()=>this.trim(),30000);this.timer.unref();
   }
   configure({chatViewLimit=4,inactiveMinutes=10}={}){this.limit=chatViewLimit;this.idleMs=inactiveMinutes*60000;this.trim();}
   close(){clearInterval(this.timer);}
   pinned(entry){return active.has(entry.run.status)||this.isPinned(entry.run);}
-  size(id){try{return fs.statSync(this.fileFor(id)).size;}catch{return this.maxBytes+1;}}
+  size(id){try{return this.fileSize(id,this.fileFor(id));}catch{return this.maxBytes+1;}}
   touch(entry){if(this.entries.get(entry.run.id)!==entry)return;entry.usedAt=this.now();this.resident.delete(entry.run.id);this.resident.set(entry.run.id,entry);}
   attach(run, bytes) {
     const existing=this.entries.get(run.id);
@@ -23,7 +23,7 @@ export class RunHistoryCache {
     const entry={run,events:run.events,bytes:bytes??this.size(run.id)};
     primeChatActivity(run,entry.events);this.entries.set(run.id,entry);this.touch(entry);
     Object.defineProperty(run,'events',{enumerable:true,configurable:true,get:()=>{
-      if(!entry.events){entry.events=readJSON(this.fileFor(run.id)).events;entry.bytes=this.size(run.id);}
+      if(!entry.events){entry.events=this.read(this.fileFor(run.id)).events;entry.bytes=this.size(run.id);}
       const events=entry.events;this.touch(entry);this.trim(run.id);return events;
     },set:events=>{entry.events=events;this.touch(entry);}});
     this.trim(run.id);

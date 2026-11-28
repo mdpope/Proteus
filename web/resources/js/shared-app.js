@@ -2,7 +2,8 @@ import './palette.js';
 import {observeRunningChats as updateRunningChats} from './running-chats.js';
 import {createWorkspaceTree} from './workspace-tree.js';
 const ownerStates=new Map(),ownerLabels=new Map();let globalWorkspaceTree;
-function observeRunningChats(hostId,source,state,online=true){updateRunningChats(hostId,source,state,online);if(state)ownerStates.set(hostId,state);globalWorkspaceTree?.render();}
+const onlineOwnerSources=new Map();
+function observeRunningChats(hostId,source,state,online=true){updateRunningChats(hostId,source,state,online);if(state)ownerStates.set(hostId,state);const sources=onlineOwnerSources.get(hostId)||new Set();if(online)sources.add(source);else sources.delete(source);if(sources.size)onlineOwnerSources.set(hostId,sources);else onlineOwnerSources.delete(hostId);globalWorkspaceTree?.render();}
 
 import {authenticatedComputerMetadata} from '../../../public/services/remote/computer-identity.js';
 import { BrowserDestinationStore, BrowserRemoteClient } from './remote-client.js';
@@ -10,6 +11,15 @@ import { usageSidebar, usageDetails } from '../../../public/features/settings/pr
 const account = document.body.dataset.browserAccount;
 /** Projects of one workspace from the latest owner state, for overview Project home entries. */
 export const workspaceProjectsFor=(hostId,workspaceId)=>(ownerStates.get(hostId)?.workspaceProjects?.projects||[]).filter(project=>project.workspaceId===workspaceId);
+export function reminderWorkspaceChoices(){
+    const workspaces=new Map(),projects=new Map();
+    for(const [hostId,state] of ownerStates){
+        if(!onlineOwnerSources.has(hostId))continue;
+        for(const row of state.context?.workspaces||[])if(!workspaces.has(row.id))workspaces.set(row.id,{id:row.id,name:row.name+' · '+(ownerLabels.get(hostId)||'Computer')});
+        for(const row of state.workspaceProjects?.projects||[])if(!projects.has(row.id))projects.set(row.id,{id:row.id,workspaceId:row.workspaceId,name:row.name});
+    }
+    return {workspaces:[...workspaces.values()],projects:[...projects.values()].filter(row=>workspaces.has(row.workspaceId))};
+}
 export const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export async function appRequest(path = '', method = 'GET', body) {
     const response = await fetch('/app-api' + path, {method, credentials:'same-origin',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000), headers:{Accept:'application/json','Content-Type':'application/json','X-CSRF-TOKEN':document.querySelector('meta[name="csrf-token"]')?.content || '', 'X-Proteus-Account':account}, ...(body ? {body:JSON.stringify(body)} : {})});

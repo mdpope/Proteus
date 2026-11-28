@@ -2,6 +2,20 @@
 
 Version: 0.2.46
 
+## November 26 Intel Mac download
+
+The public Intel Mac download was added to the existing Nov 17 catalog. The package uses
+the accepted Mac source `8e7e0eb2f953af2593612ffe62e249795eb0dd78` and Electron 44.11.5.
+Rosetta testing verified the Intel window launch, bundled Copilot model listing and synthetic
+cookie persistence. Apple notarization and Gatekeeper passed for the stapled app and the copy
+extracted through the updater. Intel hardware and real Keychain access were outside that test.
+
+Release `0.2.46-darwin-x64-a92443ddb92d45ae0e0b65a0` has archive SHA-256
+`99c695ebfecc847bfa2585897c0d7f43cb61d18a2535125c158512f0dbd1f1cb`.
+All five public files matched their approved HTTPS hashes. The deployment audit verified the
+existing Windows, Apple silicon and Linux releases and preserved unrelated site files and
+hosting configuration. [Intel Mac download](https://downloads.proteus.example/downloads/proteus/mac/x64/)
+
 ## November 20 Electron 44.11.5 rollback
 
 Build Mac is running verified build `8e7e0eb2f953+src.938626a9bf4b` with

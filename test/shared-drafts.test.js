@@ -58,4 +58,12 @@ test('two encrypted clients and desktop exchange only draft text and consume one
  const members=app.contentTabs.get('project',projectId);assert.equal(members.tabs.some(tab=>tab.id===setupId),false);assert.equal(members.tabs.filter(tab=>tab.chatId===one.runId).length,1);
  const reply={kind:'reply',id:one.runId};await clients[1].request('draft.text.save',{...reply,text:'Phone follow-up',expectedRevision:0,operationId:randomUUID()});assert.equal((await post('/api/shared-draft',{action:'get',...reply})).text,'Phone follow-up');
  await until(()=>app.engine.getRun(one.runId).status==='completed');await post('/api/runs/'+one.runId+'/send',{prompt:'Phone follow-up',messageId:randomUUID(),mode:'queue'});assert.equal((await clients[0].request('draft.text.get',reply)).text,'');
+ const api='/api/runs/'+one.runId+'/send';
+ const prefix=await clients[0].request('draft.text.save',{...reply,text:'Prefix before the debounce',expectedRevision:2,operationId:randomUUID()});
+ await post(api,{prompt:prefix.text+' and the final words',messageId:randomUUID(),draftRevision:prefix.revision,mode:'queue'});
+ assert.equal((await clients[1].request('draft.text.get',reply)).text,'');
+ const prepared=await clients[0].request('draft.text.save',{...reply,text:'An earlier revision',expectedRevision:prefix.revision+1,operationId:randomUUID()});
+ await clients[1].request('draft.text.save',{...reply,text:'A new edit from the other window',expectedRevision:prepared.revision,operationId:randomUUID()});
+ await clients[0].request('chat.send',{id:one.runId,prompt:'An earlier revision and the final words',messageId:randomUUID(),draftRevision:prepared.revision,mode:'queue'});
+ assert.equal((await clients[0].request('draft.text.get',reply)).text,'A new edit from the other window');
 });

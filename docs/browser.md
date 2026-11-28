@@ -163,6 +163,11 @@ site permission, workspace sound preference, push delivery or service-worker not
 The existing bridge intercepts the page constructor; background worker delivery needs separate
 acceptance and must not be advertised as verified Proteus inbox integration.
 
+The page bridge consolidates matching origin, title, body and tag from the same browser profile
+within 30 seconds before sending the notice to Proteus history or the notification relay. Deliberate
+same-tab renotifications and later repeats can still alert. A coalesced notice opens the original
+tab for the first delivery.
+
 Browser tab menus now offer Mute tab / Unmute tab in app, project/chat and Team Tools strips. Actual
 Chromium audibility drives a speaker immediately before the close button; muted tabs retain a muted
 indicator. Muting silences page audio and that tab's bridged notification sound while retaining visual
@@ -290,7 +295,11 @@ alter saving, checkpoint order or browser disposal.
 
 Page-generated Notification events from permitted origins now use the normal Proteus notification
 history/native route. Their actual title/body, origin, source host and silent-sound intent survive;
-the exact source event deduplicates. A notification click returns to its original owner tab/event.
+the exact source event deduplicates. Matching origin, title, body, and tag within 30 seconds
+coalesce per browser profile on each desktop. A notification click selects the most recently
+used tab that reported the matching event on that computer. The tab receives its own page
+click event when that page is still loaded. Forwarded event identity stays stable as matching
+tabs are recorded.
 Local browser recovery/activation references remain private to that owner. The transient page event
 does not create a second alert alongside its persisted history entry.
 
@@ -300,7 +309,7 @@ retry receipts without starving ordinary notifications. The shared service now v
 event type and safe origin, keeps site sound intent and deduplicates replayed events. Suppressed
 events remain history without push; stale website push jobs expire after five minutes. Native
 iPhone/iPad routes retain the original event ID across APNs and encrypted-host delivery, display
-site text/origin in history, and activate the original tab through the paired owner's authenticated
+site text/origin in history, and activate the selected tab through the paired owner's authenticated
 operation. Offline or missing targets lead back to Notifications with a useful explanation.
 Targeted API and simulator tests pass; deployment and physical iPhone delivery remain pending.
 No real Slack or background push success is claimed from
@@ -1629,10 +1638,10 @@ changes update the stack while preserving forward entries on traversal. WebKit b
 gestures operate when its live stack matches the saved neighbor. Restored stacks use the
 existing fallback where necessary.
 
-Pinching inward at minimum page zoom opens the current container's tab overview with a spring
-transition; Reduce Motion uses a fade. This is Proteus's scoped overview, not a recreation of
-Safari's complete interactive tab animation. Simulator acceptance and physical trackpad/touch
-feel are separate verification claims in the current release ledger.
+Pinching inward at minimum page zoom opens the current container's tab overview. The visible
+page shrinks from its location beneath the address bar into its card while the overview fades
+in across the app. Reduce Motion and pages without an available snapshot use the fade.
+Simulator acceptance and physical trackpad/touch feel are tracked separately.
 
 **October 13 clicked-link correction (0.2.13):** Ordinary page links now claim their logical
 destination before background history polling can reload the previous address. Active loads
@@ -1736,6 +1745,10 @@ other projects by name. Native sections use project identity and cached chat/doc
 + and New Tab open the browser home with creation blocks and focused combined Website address /
 history filtering; choosing another resource replaces the blank. Team uses the same page. Browser
 history/full Back/Forward stacks, optimistic revisions and recovered pending intent remain separate.
+
+The adjacent New Tab action starts with its source profile. An explicit Browser – Default or
+named-profile choice on the New Tab page selects that profile before the first address or search.
+When the profile changes, the replacement keeps its position in the original tab strip.
 
 Source and disposable desktop acceptance pass overview/grouping/native cache, cross-project bulk
 moves, main/chat/Team restart selection, and two-window ownership/geometry. Native 134-unit acceptance
@@ -1929,11 +1942,13 @@ entry. Following a different address still creates a visit. An explicit same-add
 create a visit once per user interaction.
 
 When local navigation conflicts with the owner's saved history, the update status now names the
-affected tab group. Its browser-history notification offers **Keep saved history** or **Open
-pending page in new tab**. The latter saves a separate tab with the available Back and Forward
-history and uses the same browser profile. The tab loads when selected. The original pending
-request survives until the recovery finishes. Unrelated draft tabs can sync during review, and
-a failed display refresh leaves a completed recovery marked read.
+affected tab group. Open **Needs Attention → Notifications → Browser** and search for **Browser
+history needs attention**. The matching notification starts with the affected tab group's name
+and offers **Keep saved history** or **Open pending page in new tab**. The latter saves a separate
+tab with the available Back and Forward history and uses the same browser profile. The tab loads
+when selected. The original pending request survives until the recovery finishes. Unrelated
+draft tabs can sync during review. A display refresh failure leaves a completed recovery marked
+read. Retry the prepared update after recovery so it can check browser history again.
 
 ## Engine Room links
 
@@ -1949,3 +1964,7 @@ in progress. iOS verifies that every history page belongs to the same revision a
 entry before merging it. A redirect during traversal can resolve locally on the device while
 the logical entry and Forward list remain available. Fresh visits and their redirects still
 update the shared destination.
+
+On desktop, the Back and Forward menus stay valid through redraws of the same selected tab.
+A selection that redirects to sign-in keeps its history position and shows a notice. Sign in
+to reopen the page.

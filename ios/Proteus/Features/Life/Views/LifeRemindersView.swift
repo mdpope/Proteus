@@ -1,5 +1,38 @@
 import SwiftUI
 
+enum LifeReminderDate {
+    private static func formatter(_ format: String, zone: TimeZone) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = zone
+        formatter.dateFormat = format
+        return formatter
+    }
+    static func instant(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions.insert(.withFractionalSeconds)
+        return formatter.date(from: value)
+    }
+    static func wire(_ date: Date, zone: TimeZone) -> String {
+        formatter("yyyy-MM-dd'T'HH:mm:ssxxx", zone: zone).string(from: date)
+    }
+    static func display(_ row: JSON, zone: String) -> String {
+        switch row["dueKind"].string {
+        case "date":
+            // Calendar dates have no instant to convert across time zones.
+            let utc = TimeZone(secondsFromGMT: 0)!
+            guard let date = formatter("yyyy-MM-dd", zone: utc).date(from: row["dueDate"].string) else { return "Due date unavailable" }
+            return formatter("MMM d, yyyy", zone: utc).string(from: date)
+        case "datetime":
+            guard let date = instant(row["dueAt"].string) else { return "Due time unavailable" }
+            return formatter("MMM d, yyyy, h:mm a", zone: TimeZone(identifier: zone) ?? .autoupdatingCurrent).string(from: date)
+        default: return "No due date"
+        }
+    }
+}
+
 struct LifeRemindersView: View {
     @EnvironmentObject var life: LifeStore
     var body: some View { LifeReminderWorkspaceView(workspace: life.reminderWorkspace) }
@@ -21,7 +54,7 @@ private struct LifeReminderWorkspaceView: View {
                     LifeReminderOverviewView(open: workspace.openResource, browse: { workspace.openAll(listID: $0) })
                 }
             } detail: { id in
-                LifeReminderWorkbenchView(workspace: workspace.workbench(id), selectedRecord: { workspace.updateTitle(id, record: $0) }).id(id)
+                LifeReminderWorkbenchView(workspace: workspace.workbench(id), listTitleChanged: { workspace.updateListTitle(id, name: $0) }, selectedRecord: { workspace.updateTitle(id, record: $0) }).id(id)
             }
         .task(id: life.accountIdentity + "|" + String(refreshID)) {
             let account = life.accountIdentity
@@ -53,13 +86,14 @@ struct LifeReminderWorkbenchView: View {
     @ObservedObject var workspace: LifeReminderWorkspace
     var scopeWorkspaceID: String? = nil
     var scopeProjectID: String? = nil
+    var listTitleChanged: (String) -> Void = { _ in }
     let selectedRecord: (JSON) -> Void
     @State private var context: JSON = .null
     @State private var error = ""
     var body: some View {
         VStack(spacing: 0) {
             if !error.isEmpty { Text(error).foregroundStyle(.red).padding(12) }
-            LifeRemindersList(workspace: workspace, scopeWorkspaceID: scopeWorkspaceID, scopeProjectID: scopeProjectID, open: workspace.open, detail: editor, backToItems: { workspace.selected = "master" })
+            LifeRemindersList(workspace: workspace, scopeWorkspaceID: scopeWorkspaceID, scopeProjectID: scopeProjectID, open: workspace.open, detail: editor, backToItems: { workspace.selected = "master" }, listTitleChanged: listTitleChanged)
         }
         .task(id: life.accountIdentity + "|" + String(life.dataRevision)) {
             let account = life.accountIdentity
@@ -95,18 +129,18 @@ private struct LifeReminderOverviewView: View {
             Section {
                 Button { browse("") } label: { LabeledContent("Open", value: String(value["total"].int)) }
                 Button { browse("") } label: { LabeledContent("Completed", value: String(completed)) }
-                Button("All items", systemImage: "list.bullet") { browse("") }
+                Button("All Items", systemImage: "list.bullet") { browse("") }.accessibilityIdentifier("reminder-overview-all-items")
             }.listRowBackground(NativeTheme.surface)
             if !error.isEmpty { Section { Text(error).foregroundStyle(.red); Button("Retry") { Task { await load() } } }.listRowBackground(NativeTheme.surface) }
             if value == .null { Section { ProgressView("Loading reminders…") }.listRowBackground(NativeTheme.surface) }
             else {
                 Section("Upcoming and next steps") {
-                    if value["items"].array.isEmpty { Text("No open reminders. Add one in All items.").foregroundStyle(.secondary) }
+                    if value["items"].array.isEmpty { Text("No open reminders. Add one in All Items.").foregroundStyle(.secondary) }
                     ForEach(Array(value["items"].array.prefix(8)), id: \.self) { row in
                         Button { open(row) } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(row["title"].string).foregroundStyle(.primary)
-                                Text(row["dueKind"].string == "date" ? row["dueDate"].string + " · date only" : row["dueKind"].string == "datetime" ? row["dueAt"].string : "No due date").font(.caption).foregroundStyle(.secondary)
+                                Text(LifeReminderDate.display(row, zone: value["timeZone"].string)).font(.caption).foregroundStyle(.secondary)
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(.borderless).accessibilityLabel(row["title"].string)
                     }
@@ -140,6 +174,7 @@ struct LifeRemindersList: View {
     let open: (JSON) -> Void
     var detail: AnyView? = nil
     var backToItems: (() -> Void)? = nil
+    var listTitleChanged: (String) -> Void = { _ in }
     @EnvironmentObject var life: LifeStore
     @State private var value: JSON = .null
     private var listID: String { get { workspace.listID } nonmutating set { workspace.listID = newValue } }
@@ -157,6 +192,10 @@ struct LifeRemindersList: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.nativePhoneAreaActive) private var areaActive
     @State private var listsExpanded = false
+    private var selectedListTitle: String? {
+        if listID.isEmpty { return "All Items" }
+        return value["lists"].array.first { $0["id"].string == listID }?["name"].string
+    }
     var body: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 800
@@ -176,7 +215,7 @@ struct LifeRemindersList: View {
                             DisclosureGroup("Lists", isExpanded: $listsExpanded) { listsPanel.padding(.top, 10) }.font(.subheadline.weight(.medium))
                         }
                         HStack {
-                            VStack(alignment: .leading, spacing: 5) { Text(listID.isEmpty ? "All Items" : value["lists"].array.first { $0["id"].string == listID }?["name"].string ?? "Reminders").font(.headline).lineLimit(1) }
+                            VStack(alignment: .leading, spacing: 5) { Text(selectedListTitle ?? "Reminders").font(.headline).lineLimit(1) }
                             Spacer()
                             Button { editing = .object(["title": .string(""), "notes": .string(""), "listId": .string(listID.isEmpty ? value["inboxId"].string : listID), "workspaceId": scopeWorkspaceID.map { .string($0) } ?? .null, "projectId": scopeProjectID.map { .string($0) } ?? .null, "dueKind": .string("none")]) } label: { Label("New", systemImage: "plus") }.buttonStyle(.bordered).controlSize(.small).accessibilityLabel("New reminder").disabled(value == .null)
                         }
@@ -238,6 +277,9 @@ struct LifeRemindersList: View {
         .onChange(of: editing) { _, row in
             if let row { open(row); editing = nil }
         }
+        .onChange(of: workspace.selected == "master" ? selectedListTitle : nil, initial: true) { _, title in
+            if let title { listTitleChanged(title) }
+        }
         .alert(rename ? "Rename list" : "New list", isPresented: $listDialog) {
             TextField("List name", text: $listName)
             Button("Save") { Task {
@@ -284,14 +326,9 @@ struct LifeRemindersList: View {
                 Text(row["title"].string).font(.headline).foregroundStyle(completed ? .secondary : .primary).strikethrough(completed).frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
                 if !row["notes"].string.isEmpty { Text(row["notes"].string).font(.callout).foregroundStyle(.secondary).lineLimit(3) }
                 Label(listName, systemImage: listSymbol(listName)).font(.caption).foregroundStyle(listColor(row["listId"].string))
-                Text(due(row)).font(.caption).foregroundStyle(.secondary)
+                Text(LifeReminderDate.display(row, zone: value["timeZone"].string)).font(.caption).foregroundStyle(.secondary)
             }.padding(.top, 5).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }.accessibilityLabel(row["title"].string).accessibilityIdentifier("reminder-item-" + row["id"].string)
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(workspace.selected == row["id"].string ? NativeTheme.accent.opacity(0.12) : NativeTheme.surface, in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(workspace.selected == row["id"].string ? NativeTheme.accent : NativeTheme.line, lineWidth: 1)).buttonStyle(.borderless)
-    }
-    private func due(_ row: JSON) -> String {
-        if row["dueKind"].string == "date" { return row["dueDate"].string + " · date only, no timed alert" }
-        if row["dueKind"].string == "datetime" { return ISO8601DateFormatter().date(from: row["dueAt"].string)?.formatted(date: .abbreviated, time: .shortened) ?? row["dueAt"].string }
-        return "No due date"
     }
     private func load() async {
         guard areaActive else { return }
@@ -345,6 +382,8 @@ struct LifeReminderEditor: View {
     let saved: (JSON) -> Void
     @EnvironmentObject private var destinations: DestinationStore
     @ObservedObject var draft: LifeReminderDraft
+    @State private var choosingWorkspace = false
+    @State private var workspaceSearch = ""
     let close: () -> Void
     var staysOpen = false
     private var title: String { get { draft.title } nonmutating set { draft.title = newValue } }
@@ -367,8 +406,15 @@ struct LifeReminderEditor: View {
                 HStack(alignment: .firstTextBaseline) { Text(currentRecord["id"].string.isEmpty ? "New reminder" : "Edit reminder").font(.title3.weight(.semibold)); Text(busy ? "Saving…" : hasEdits ? "Unsaved" : "Saved").font(.caption).foregroundStyle(.secondary) }
                 TextField("Title", text: $draft.title).font(.title3.weight(.medium))
                 TextField("Notes", text: $draft.notes, axis: .vertical)
+                ForEach(Array(NativeObsidianLink.notes(notes).enumerated()), id: \.offset) { _, note in
+                    Button(note.label, systemImage: "arrow.up.right.square") {
+                        Task { if !(await UIApplication.shared.open(note.url)) { error = "Install Obsidian to open this note. You can copy the link." } }
+                    }.lineLimit(1).contextMenu { Button("Copy link", systemImage: "doc.on.doc") { UIPasteboard.general.string = note.url.absoluteString } }
+                }
                 Picker("List", selection: $draft.listID) { ForEach(lists, id: \.self) { row in Text(row["name"].string).tag(row["id"].string) } }
-                Picker("Workspace", selection: $draft.workspaceID) { Text("No workspace").tag(""); ForEach(reminderScopes.workspaces, id: \.id) { Text($0.name).tag($0.id) } }.onChange(of: draft.workspaceID) { _, next in if !reminderScopes.projects.contains(where: { $0.id == draft.projectID && $0.workspaceID == next }) { draft.projectID = "" } }
+                Button { workspaceSearch = ""; choosingWorkspace = true } label: {
+                    LabeledContent("Workspace", value: reminderScopes.workspaces.first { $0.id == draft.workspaceID }?.name ?? (draft.workspaceID.isEmpty ? "No workspace" : "Unavailable workspace"))
+                }.onChange(of: draft.workspaceID) { _, next in if !reminderScopes.projects.contains(where: { $0.id == draft.projectID && $0.workspaceID == next }) { draft.projectID = "" } }
                 Picker("Project", selection: $draft.projectID) { Text("No project").tag(""); ForEach(reminderScopes.projects.filter { $0.workspaceID == draft.workspaceID }, id: \.id) { Text($0.name).tag($0.id) } }.disabled(draft.workspaceID.isEmpty)
                 Picker("Due", selection: $draft.dueKind) { Text("No due date").tag("none"); Text("Date only").tag("date"); Text("Date and time").tag("datetime") }
                 if dueKind == "date" { DatePicker("Due date", selection: $draft.chosenDate, displayedComponents: .date).environment(\.timeZone, TimeZone(identifier: zone) ?? .current); Text("Date only; no timed alert.").font(.caption) }
@@ -388,6 +434,20 @@ struct LifeReminderEditor: View {
             }.buttonStyle(.borderless).listRowBackground(NativeTheme.surface)
         }.scrollContentBackground(.hidden).background(NativeTheme.background).navigationTitle(NativeDesignPreview.enabled ? "" : currentRecord["id"].string.isEmpty ? "New reminder" : "Reminder")
         .toolbar { Button("Close") { close() } }
+        .sheet(isPresented: $choosingWorkspace) {
+            NavigationStack {
+                List {
+                    Button("No workspace") { draft.workspaceID = ""; choosingWorkspace = false }
+                    ForEach(reminderScopes.workspaces.filter { workspaceSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(workspaceSearch) }, id: \.id) { row in
+                        Button { draft.workspaceID = row.id; choosingWorkspace = false } label: {
+                            HStack { Text(row.name); Spacer(); if row.id == draft.workspaceID { Image(systemName: "checkmark") } }
+                        }
+                    }
+                }.navigationTitle("Workspace").navigationBarTitleDisplayMode(.inline).searchable(text: $workspaceSearch)
+                    .refreshable { await destinations.refreshAll() }.task { await destinations.refreshAll() }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { choosingWorkspace = false } } }
+            }
+        }
         .onAppear {
             guard !draft.loaded else { return }; draft.loaded = true
             restoreDraft()
@@ -398,7 +458,7 @@ struct LifeReminderEditor: View {
         if title != currentRecord["title"].string || notes != currentRecord["notes"].string || listID != currentRecord["listId"].string || draft.workspaceID != currentRecord["workspaceId"].string || draft.projectID != currentRecord["projectId"].string || dueKind != currentRecord["dueKind"].string { return true }
         let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(identifier: zone); formatter.dateFormat = "yyyy-MM-dd"
         if dueKind == "date" { return formatter.string(from: chosenDate) != currentRecord["dueDate"].string }
-        if dueKind == "datetime" { return abs(chosenDate.timeIntervalSince(ISO8601DateFormatter().date(from: currentRecord["dueAt"].string) ?? .distantPast)) >= 60 }
+        if dueKind == "datetime" { return abs(chosenDate.timeIntervalSince(LifeReminderDate.instant(currentRecord["dueAt"].string) ?? .distantPast)) >= 60 }
         return false
     }
     private func changeCompletion() async {
@@ -414,7 +474,7 @@ struct LifeReminderEditor: View {
             account = life.accountIdentity; title = currentRecord["title"].string; notes = currentRecord["notes"].string; listID = currentRecord["listId"].string; draft.workspaceID = currentRecord["workspaceId"].string; draft.projectID = currentRecord["projectId"].string
             dueKind = currentRecord["dueKind"].string; dueDate = currentRecord["dueDate"].string; dueAt = currentRecord["dueAt"].string; zone = currentRecord["timeZone"].string.isEmpty ? timeZone : currentRecord["timeZone"].string
             let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(identifier: zone); formatter.dateFormat = "yyyy-MM-dd"
-            chosenDate = ISO8601DateFormatter().date(from: dueAt) ?? formatter.date(from: dueDate) ?? Date()
+            chosenDate = LifeReminderDate.instant(dueAt) ?? formatter.date(from: dueDate) ?? Date()
     }
     private func save(delete: Bool = false) async {
         guard !busy, account == life.accountIdentity else { error = "Life account changed. Reopen this reminder."; return }
@@ -422,7 +482,7 @@ struct LifeReminderEditor: View {
         if operation == nil {
             guard let timeZone = TimeZone(identifier: zone) else { error = "Choose a valid timezone."; return }
             let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = timeZone; formatter.dateFormat = "yyyy-MM-dd"
-            dueDate = formatter.string(from: chosenDate); dueAt = ISO8601DateFormatter().string(from: chosenDate)
+            dueDate = formatter.string(from: chosenDate); dueAt = LifeReminderDate.wire(chosenDate, zone: timeZone)
             var fields: [String: JSON] = ["title": .string(title), "notes": .string(notes), "listId": .string(listID), "workspaceId": draft.workspaceID.isEmpty ? .null : .string(draft.workspaceID), "projectId": draft.workspaceID.isEmpty || draft.projectID.isEmpty ? .null : .string(draft.projectID), "dueKind": .string(dueKind), "dueDate": dueKind == "date" ? .string(dueDate) : .null, "dueAt": dueKind == "datetime" ? .string(dueAt) : .null, "timeZone": dueKind == "datetime" ? .string(zone) : .null]
             if !currentRecord["id"].string.isEmpty { fields["id"] = currentRecord["id"]; fields["expectedRevision"] = currentRecord["revision"] }
             operation = (delete ? "delete" : currentRecord["id"].string.isEmpty ? "create" : "update", fields, UUID().uuidString)

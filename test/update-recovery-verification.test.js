@@ -33,11 +33,11 @@ test('recovery never accepts a response delivered after its overall deadline',as
 test('cold startup and large-profile verification may exceed a minute within the bounded default',async t=>{
  t.mock.timers.enable({apis:['Date'],now:1000});
  const receipt=await verifyRecovery(job,expected,{request:async(_job,_route,_body,options)=>{
-  assert.equal(options.timeout,180000);
+  assert.equal(options.timeout,600000);
   t.mock.timers.tick(90000);return {identity,preservation:{runs:382,events:900000}};
  }});
  assert.equal(receipt.preservation.runs,382);
  await assert.rejects(verifyRecovery(job,expected,{request:async()=>{
-  t.mock.timers.tick(180001);return {identity};
+  t.mock.timers.tick(600001);return {identity};
  }}),/Timed out:/);
 });

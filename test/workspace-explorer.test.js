@@ -23,6 +23,26 @@ test('image preview sniffs bytes, bounds reads and never treats SVG/HTML as an i
 test('file operations reject stale identity, escapes, conflicts and preserve trash authority',async t=>{const f=fixture(t),args={workspaceId:'a',rootId:f.rootId};fs.writeFileSync(path.join(f.a,'a.md'),'original');fs.mkdirSync(path.join(f.a,'target'));let list=await f.explorer.browse(args);const item=list.entries.find(e=>e.name==='a.md');await assert.rejects(f.explorer.mutate({...args,action:'move',items:[{path:item.path,identity:'stale'}],directory:'target'}),/changed/);await f.explorer.mutate({...args,action:'duplicate',items:[item],name:'copy.md'});assert.equal(fs.readFileSync(path.join(f.a,'copy.md'),'utf8'),'original');await assert.rejects(f.explorer.mutate({...args,action:'rename',items:[item],name:'copy.md'}),/exists/);await assert.rejects(f.explorer.mutate({...args,action:'trash',items:[item]}),/unavailable/);await f.explorer.mutate({...args,action:'move',items:[item],directory:'target'});assert.equal(fs.existsSync(path.join(f.a,'target/a.md')),true);await assert.rejects(f.explorer.mutate({...args,action:'create',name:'../bad'}),/name/);await f.explorer.mutate({...args,action:'create',name:'new.json'});assert.equal(fs.readFileSync(path.join(f.a,'new.json'),'utf8'),'');});
 test('links and PDFs remain within the selected root, sort happens before paging',async t=>{const f=fixture(t),args={workspaceId:'a',rootId:f.rootId};fs.mkdirSync(path.join(f.a,'nested'));fs.writeFileSync(path.join(f.a,'nested/a.md'),'[other](../b.md)');fs.writeFileSync(path.join(f.a,'b.md'),'hello');fs.writeFileSync(path.join(f.a,'x.pdf'),'%PDF-1.4\nfixture');assert.equal((await f.explorer.resolveLink({...args,file:'nested/a.md',source:'../b.md'})).path,'b.md');await assert.rejects(f.explorer.resolveLink({...args,file:'b.md',source:'../outside.md'}));assert.equal(f.explorer.pdf({...args,file:'x.pdf'}).subarray(0,5).toString(),'%PDF-');assert.equal(f.explorer.preview({...args,file:'x.pdf'}).mediaType,'application/pdf');const list=await f.explorer.browse({...args,sort:'size',direction:'desc'});assert.equal(list.entries[0].name,'x.pdf');assert.ok(list.entries.find(e=>e.name==='x.pdf').type==='application/pdf');});
 
+test('copy and move use the named source root and current selection identities',async t=>{
+ const {a,b,explorer,rootId}=fixture(t);
+ const source={workspaceId:'a',rootId};
+ const destination={workspaceId:'b',rootId:explorer.roots({workspaceId:'b'}).roots[0].id};
+ fs.mkdirSync(path.join(a,'notes'));
+ fs.mkdirSync(path.join(b,'archive'));
+ fs.writeFileSync(path.join(a,'notes','draft.md'),'draft');
+ const {entries:[folder]}=await explorer.browse(source);
+ const args={...destination,source,items:[folder]};
+ assert.equal((await explorer.mutate({...args,action:'copy'})).results[0].ok,true);
+ assert.equal(fs.readFileSync(path.join(a,'notes','draft.md'),'utf8'),'draft');
+ assert.equal(fs.readFileSync(path.join(b,'notes','draft.md'),'utf8'),'draft');
+ await assert.rejects(explorer.mutate({...args,action:'copy'}),/notes already exists/);
+ await assert.rejects(explorer.mutate({...args,action:'move',source:{...source,workspaceId:'b'}}),/unavailable/);
+ await assert.rejects(explorer.mutate({...args,action:'move',items:[{...folder,identity:'stale'}]}),/notes changed/);
+ assert.equal((await explorer.mutate({...args,action:'move',directory:'archive'})).results[0].ok,true);
+ assert.equal(fs.existsSync(path.join(a,'notes')),false);
+ assert.equal(fs.readFileSync(path.join(b,'archive','notes','draft.md'),'utf8'),'draft');
+});
+
 test('bare Obsidian links resolve unique nested resources and reject ambiguity without indexing or crossing roots',async t=>{const f=fixture(t),args={workspaceId:'a',rootId:f.rootId,file:'source.md'};fs.mkdirSync(path.join(f.a,'notes'));fs.writeFileSync(path.join(f.a,'notes/Unique.md'),'# Unique');assert.equal((await f.explorer.resolveLink({...args,source:'Unique.md'})).path,'notes/Unique.md');fs.mkdirSync(path.join(f.a,'other'));fs.writeFileSync(path.join(f.a,'other/Unique.md'),'# Other');await assert.rejects(f.explorer.resolveLink({...args,source:'Unique.md'}),/More than one/);fs.writeFileSync(path.join(f.b,'Outside.md'),'# Outside');await assert.rejects(f.explorer.resolveLink({...args,source:'Outside.md'}));});
 test('extended code and media MIME types are displayed while executable source stays plain text',async t=>{const f=fixture(t),expected={'source.swift':'text/x-swift','source.sh':'text/x-shellscript','recording.m4a':'audio/mp4','lossless.flac':'audio/flac','clip.webm':'video/webm'};for(const name of Object.keys(expected))fs.writeFileSync(path.join(f.a,name),'synthetic');const list=await f.explorer.browse({workspaceId:'a',rootId:f.rootId});for(const row of list.entries)assert.equal(row.type,expected[row.name]);assert.equal(f.explorer.preview({workspaceId:'a',rootId:f.rootId,file:'source.swift'}).mediaType,'text/plain');});
 

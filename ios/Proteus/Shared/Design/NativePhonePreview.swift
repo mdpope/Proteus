@@ -49,6 +49,56 @@ enum NativeSidebarStyle {
     static var activeBorder: Color { NativePalette.shared.color("sidebarBorder") }
 }
 
+struct NativeSidebarRecentLabel: View {
+    let title: String
+    let icon: String
+    var owner: String? = nil
+    var date: Date? = nil
+    var selected = false
+    var needsInput = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 7) {
+            Image(systemName: icon)
+                .font(.caption)
+                .frame(width: 16)
+                .foregroundStyle(selected ? NativeSidebarStyle.selectedInk : NativeSidebarStyle.muted)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(title).font(.subheadline).lineLimit(1)
+                    if needsInput {
+                        Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                            .accessibilityLabel("Needs your input")
+                    }
+                }
+                if owner != nil || date != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            if let owner { Text(owner) }
+                            if let date {
+                                if owner != nil { Text("·").accessibilityHidden(true) }
+                                Text(date, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+                            }
+                        }.fixedSize(horizontal: true, vertical: false)
+                        if let owner { Text(owner).lineLimit(1) }
+                        else if let date {
+                            Text(date, format: .relative(presentation: .numeric, unitsStyle: .abbreviated)).lineLimit(1)
+                        }
+                    }.font(.caption2).foregroundStyle(NativeSidebarStyle.muted)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(selected ? NativeSidebarStyle.selectedInk : NativeSidebarStyle.ink)
+        .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 3)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(selected ? NativeSidebarStyle.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .contentShape(Rectangle())
+        .help(title)
+    }
+}
+
 /// Desktop workspace/folder/team/collapse paths, rather than platform substitutions.
 struct NativeSidebarIcon: View {
     let kind: String
@@ -115,23 +165,27 @@ struct NativeMainTabAdd: View {
 struct NativeFeatureStrip<Content: View>: View {
     @EnvironmentObject private var chrome: NativePhoneChrome
     var sidebar = true
+    var showsAdd = true
     var add: (() -> Void)? = nil
     var addIdentifier = "feature-new-tab"
+    var addTitle = "New tab"
+    var overviewTitle = "Tab overview"
     let ids: [String]
     let selection: String?
+    var revealRevision: UUID? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         HStack(spacing: 0) {
             if sidebar { NativeSidebarButton() }
-            NativeTabStrip(ids: ids, selection: selection, content: content).scrollIndicators(.hidden)
+            NativeTabStrip(ids: ids, selection: selection, revealRevision: revealRevision, content: content).scrollIndicators(.hidden)
             Button { chrome.showTabs?() } label: {
                 NativeTabOverviewIcon().frame(width: 44, height: 44).nativeTabHover()
-            }.accessibilityLabel("Tab overview")
+            }.accessibilityLabel(overviewTitle)
             if let add {
                 Button(action: add) { Image(systemName: "plus").frame(width: 44, height: 44).nativeTabHover() }
-                    .accessibilityLabel("New tab").accessibilityIdentifier(addIdentifier)
-            } else {
+                    .accessibilityLabel(addTitle).accessibilityIdentifier(addIdentifier)
+            } else if showsAdd {
                 NativeMainTabAdd()
             }
         }.buttonStyle(.plain).nativeTabBar().overlay(alignment: .bottom) { Divider() }
@@ -149,12 +203,12 @@ private struct NativeTabHover: ViewModifier {
 extension View {
     func nativeTabHover() -> some View { modifier(NativeTabHover()) }
 
-    func nativeFeatureTabs(_ title: String, symbol: String, search: Binding<String>? = nil, showsStrip: Bool = true) -> some View {
+    func nativeFeatureTabs(_ title: String, symbol: String, search: Binding<String>? = nil, showsStrip: Bool = true, showsAdd: Bool = true) -> some View {
         toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) {
                 if showsStrip {
-                    NativeFeatureStrip(ids: ["master"], selection: "master") {
-                        NativeFeatureTab(title: title, symbol: symbol, selected: true, action: {}).id("master")
+                    NativeFeatureStrip(showsAdd: showsAdd, ids: ["master"], selection: "master") {
+                        NativeCurrentFeatureTab(title: title, symbol: symbol).id("master")
                     }
                 }
             }
@@ -239,9 +293,47 @@ struct NativePhoneTab: Identifiable {
     var close: (() -> Void)? = nil
     /// Browser tab identity, so cards offer the same actions as the tab strip (N11-30).
     var browserID: String? = nil
+    var overviewContentID: String {
+        if let browserID { return "browser:" + browserID }
+        return symbol == "bubble.left.and.bubble.right" && !id.hasPrefix("chat:") ? "chat:" + id : id
+    }
+}
+
+struct NativeOverviewSnapshot {
+    let id: String
+    let image: UIImage
+    let frame: CGRect
+
+    @MainActor static func capture(_ view: UIView, id: String) -> Self? {
+        guard let window = view.window else { return nil }
+        let rect = view.convert(view.bounds, to: window).intersection(window.bounds)
+        guard !rect.isNull, rect.width > 20, rect.height > 20 else { return nil }
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        var drawn = false
+        let image = UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
+            drawn = window.drawHierarchy(in: window.bounds.offsetBy(dx: -rect.minX, dy: -rect.minY), afterScreenUpdates: false)
+        }
+        return drawn ? Self(id: id, image: image, frame: rect) : nil
+    }
+
+    func frame(at progress: CGFloat, in overlay: CGRect, toward card: CGRect) -> CGRect {
+        let source = frame.offsetBy(dx: -overlay.minX, dy: -overlay.minY)
+        let p = min(max(progress, 0), 1)
+        return CGRect(x: source.minX + (card.minX - source.minX) * p,
+                      y: source.minY + (card.minY - source.minY) * p,
+                      width: source.width + (card.width - source.width) * p,
+                      height: source.height + (card.height - source.height) * p)
+    }
 }
 
 @MainActor final class NativePhoneChrome: ObservableObject {
+    private struct TabReveal { let scope: String; let id: String; let revision = UUID() }
+    @Published private var tabReveal: TabReveal?
+    func revealTab(_ id: String, in scope: String) { tabReveal = TabReveal(scope: scope, id: id) }
+    func tabRevealRevision(in scope: String, selection: String?) -> UUID? {
+        guard let tabReveal, tabReveal.scope == scope, tabReveal.id == selection else { return nil }
+        return tabReveal.revision
+    }
     @Published private var storedControlsHidden = false
     var controlsHidden: Bool {
         get { storedControlsHidden }
@@ -293,7 +385,10 @@ struct NativePhoneTab: Identifiable {
     var browserOwnsBack = false
     /// A project/workspace tab is selected: swiping back returns to its home, not the pushed parent.
     var contentOwnsBack = false
-    var snapshot: (() -> UIImage?)?
+    var snapshot: ((String) -> NativeOverviewSnapshot?)?
+    var captureBrowserOverview: ((String) -> NativeOverviewSnapshot?)?
+    private(set) var overviewSnapshot: NativeOverviewSnapshot?
+    private var animateOverviewOnAppear = false
     var showTabs: (() -> Void)?
     var activateArea: ((String) -> Void)?
     var newMainChat: ((Bool) -> Void)?
@@ -324,7 +419,7 @@ struct NativePhoneTab: Identifiable {
         if retainedRecent.count != recent.count { recent = retainedRecent }
         for key in keys { interactedAt.removeValue(forKey: key); lastCapture.removeValue(forKey: key) }
     }
-    func reset() { captureTask?.cancel(); captureTask = nil; delayedCapture?.cancel(); delayedCapture = nil; delayedCaptureID = ""; lastCapture = [:]; featureTabs = [:]; visited = []; recent = []; interactedAt = [:]; currentID = ""; snapshot = nil; overview = false; overviewProgress = 0; controlsHidden = false; browserSurfaceScope = nil; drawer = false; browserOwnsBack = false; contentOwnsBack = false }
+    func reset() { captureTask?.cancel(); captureTask = nil; delayedCapture?.cancel(); delayedCapture = nil; delayedCaptureID = ""; lastCapture = [:]; featureTabs = [:]; visited = []; recent = []; interactedAt = [:]; currentID = ""; snapshot = nil; overviewSnapshot = nil; overview = false; overviewProgress = 0; controlsHidden = false; browserSurfaceScope = nil; drawer = false; browserOwnsBack = false; contentOwnsBack = false }
     func register(_ item: NativePhoneTab) {
         if captureTask == nil {
             captureTask = Task { @MainActor [weak self] in
@@ -345,7 +440,7 @@ struct NativePhoneTab: Identifiable {
     }
     func record(_ item: NativePhoneTab) { interactedAt[item.id] = Date(); recent.removeAll { $0.id == item.id }; recent.insert(item, at: 0); if recent.count > 50 { recent.removeLast(recent.count - 50) } }
     func captureCurrent() {
-        guard UIApplication.shared.applicationState == .active, currentID.hasPrefix("chat:") || currentID.hasPrefix("document:") || currentID.hasPrefix("resource:"), !overview, !drawer, Date().timeIntervalSince(lastCapture[currentID] ?? .distantPast) >= 5, let index = visited.firstIndex(where: { $0.id == currentID }), let image = snapshot?() else { return }
+        guard UIApplication.shared.applicationState == .active, currentID.hasPrefix("chat:") || currentID.hasPrefix("document:") || currentID.hasPrefix("resource:"), !overview, !drawer, Date().timeIntervalSince(lastCapture[currentID] ?? .distantPast) >= 5, let index = visited.firstIndex(where: { $0.id == currentID }), let image = captureOverview(currentID)?.image else { return }
         visited[index].preview = image
         // Owner-hosted Scratchpad contents stay transient on this device. Its
         // ordinary overview image is available for this session only.
@@ -369,9 +464,14 @@ struct NativePhoneTab: Identifiable {
         withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.18)) { controlsHidden = hidden }
     }
     func toggleControls() { setControlsHidden(!controlsHidden) }
-    func beginOverview() {
+    func captureOverview(_ id: String) -> NativeOverviewSnapshot? {
+        if id.hasPrefix("browser:") { return captureBrowserOverview?(String(id.dropFirst("browser:".count))) }
+        return snapshot?(id)
+    }
+    func beginOverview(capture: (() -> NativeOverviewSnapshot?)? = nil) {
         guard !overview else { return }
-        overview = true; overviewProgress = 0
+        overviewSnapshot = UIAccessibility.isReduceMotionEnabled ? nil : (capture ?? { self.captureOverview(self.currentID) })()
+        overviewProgress = 0; overview = true
     }
     func pinch(_ scale: CGFloat) {
         beginOverview()
@@ -379,11 +479,23 @@ struct NativePhoneTab: Identifiable {
     }
     func finishPinch(committed: Bool) {
         withAnimation(UIAccessibility.isReduceMotionEnabled ? .linear(duration: 0.01) : .spring(response: 0.38, dampingFraction: 0.9)) { overviewProgress = committed ? 1 : 0 }
-        if !committed { Task { @MainActor in try? await Task.sleep(for: .milliseconds(400)); if overviewProgress == 0 { overview = false } } }
+        if !committed { Task { @MainActor in try? await Task.sleep(for: .milliseconds(400)); if overviewProgress == 0 { overview = false; overviewSnapshot = nil } } }
     }
-    func openOverview() { beginOverview(); finishPinch(committed: true) }
+    func openOverview(capture: (() -> NativeOverviewSnapshot?)? = nil) {
+        guard !overview else {
+            finishPinch(committed: true)
+            return
+        }
+        animateOverviewOnAppear = true
+        beginOverview(capture: capture)
+    }
+    func overviewDidAppear() {
+        guard animateOverviewOnAppear else { return }
+        animateOverviewOnAppear = false
+        finishPinch(committed: true)
+    }
     func closeOverview(select item: NativePhoneTab? = nil) {
-        if let item { currentID = item.id; item.select() }
+        if let item { currentID = item.overviewContentID; item.select() }
         finishPinch(committed: false)
     }
 }
@@ -391,19 +503,17 @@ struct NativePhoneTab: Identifiable {
 /// A weak capture hook for the visible surface; cached captures never load another page.
 struct NativePhoneSurface: UIViewRepresentable {
     let chrome: NativePhoneChrome
+    let contentID: String
     var overviewEnabled = false
     func makeCoordinator() -> InteractionObserver { InteractionObserver() }
     func makeUIView(context: Context) -> UIView { let view = UIView(); view.isUserInteractionEnabled = false; return view }
     func updateUIView(_ view: UIView, context: Context) {
         context.coordinator.chrome = chrome; context.coordinator.surface = view; context.coordinator.overviewEnabled = overviewEnabled
         DispatchQueue.main.async { [weak observer = context.coordinator] in observer?.install() }
-        chrome.snapshot = { [weak view] in
-            guard let view, let window = view.window, view.bounds.width > 20, view.bounds.height > 20 else { return nil }
-            let rect = view.convert(view.bounds, to: window)
-            let format = UIGraphicsImageRendererFormat(); format.scale = 1
-            return UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
-                window.drawHierarchy(in: CGRect(x: -rect.minX, y: -rect.minY, width: window.bounds.width, height: window.bounds.height), afterScreenUpdates: false)
-            }
+        let id = contentID
+        chrome.snapshot = { [weak view] requestedID in
+            guard requestedID == id, let view else { return nil }
+            return NativeOverviewSnapshot.capture(view, id: id)
         }
         chrome.scheduleCapture()
     }
@@ -538,6 +648,10 @@ struct NativePhoneOverview: View {
     }
     private var activeID: String { selectedID ?? chrome.currentID }
     private var current: NativePhoneTab? { items.first { $0.id == activeID } }
+    private var transitionSnapshot: NativeOverviewSnapshot? {
+        guard !reduceMotion, let snapshot = chrome.overviewSnapshot, snapshot.id == current?.overviewContentID else { return nil }
+        return snapshot
+    }
     var body: some View {
         GeometryReader { geometry in
             let p = chrome.overviewProgress
@@ -569,20 +683,25 @@ struct NativePhoneOverview: View {
                                 Button { chrome.closeOverview(select: item) } label: {
                                     VStack(alignment: .leading, spacing: 7) {
                                         Group {
-                                            if let image = item.preview { Image(uiImage: image).resizable().scaledToFill().frame(width: tileWidth, height: 225, alignment: .top).clipped() }
-                                            else { VStack(spacing: 12) { Image(systemName: item.symbol).font(.title); Text("Preview unavailable").font(.caption) }.frame(maxWidth: .infinity, maxHeight: .infinity).background(NativeTheme.surface) }
+                                            let image = item.id == activeID ? transitionSnapshot?.image ?? item.preview : item.preview
+                                            if let image {
+                                                Image(uiImage: image).resizable().scaledToFill().frame(width: tileWidth, height: 225, alignment: .top).clipped()
+                                            } else if let browserID = item.browserID {
+                                                NativeBrowserThumbnail(id: browserID) { placeholder(item) }
+                                                    .frame(width: tileWidth, height: 225, alignment: .top).clipped()
+                                            } else { placeholder(item) }
                                         }.frame(width: tileWidth, height: 225).clipShape(RoundedRectangle(cornerRadius: 15))
                                             .overlay { RoundedRectangle(cornerRadius: 15).stroke(item.id == activeID ? NativeTheme.accent : NativeTheme.line, lineWidth: 1) }
                                             .background {
                                                 // Only the selected tile participates in the pinch
                                                 // transition. Ordinary overview scrolling needs no
                                                 // per-card geometry preferences or dictionary merges.
-                                                if item.id == activeID && !reduceMotion && p < 0.999 {
+                                                if item.id == activeID && transitionSnapshot != nil {
                                                     GeometryReader { tile in Color.clear.preference(key: PhoneTabRects.self, value: [item.id: tile.frame(in: .named("phone-overview"))]) }
                                                 }
                                             }
                                         Label(item.title, systemImage: item.symbol).font(.caption).lineLimit(2)
-                                        Text(item.detail).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                        Text(item.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                                     }.frame(width: tileWidth, alignment: .leading).contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityIdentifier("phone-tab-" + item.id).id(item.id)
                                 // N11-30: close in the corner, plus the tab's actions on long press.
@@ -597,7 +716,9 @@ struct NativePhoneOverview: View {
                                 }
                                 .contextMenu {
                                     Button("Open", systemImage: "arrow.up.forward.square") { chrome.closeOverview(select: item) }
-                                    if let browserID = item.browserID { NativeBrowserTabActions(id: browserID) }
+                                    if let browserID = item.browserID {
+                                        NativeBrowserTabActions(id: browserID, close: item.close, orderedBrowserIDs: items.compactMap(\.browserID))
+                                    }
                                     else if let close = item.close { Button("Close tab", systemImage: "xmark", role: .destructive, action: close) }
                                 }
                             }
@@ -624,15 +745,41 @@ struct NativePhoneOverview: View {
             // Consume tile geometry as an overlay preference, never as parent @State.
             // Writing each scrolling/lazy-grid rect back into layout creates a frame loop.
             .overlayPreferenceValue(PhoneTabRects.self, alignment: .topLeading) { targets in
-                if !reduceMotion, p < 0.999, let image = current?.preview {
-                    let rect = targets[activeID] ?? CGRect(x: 18, y: 70, width: (geometry.size.width - 48) / 2, height: 225)
-                    Image(uiImage: image).resizable().scaledToFill()
-                        .frame(width: geometry.size.width + (rect.width - geometry.size.width) * p, height: geometry.size.height + (rect.height - geometry.size.height) * p, alignment: .top)
-                        .clipped().clipShape(RoundedRectangle(cornerRadius: 15 * p))
-                        .offset(x: rect.minX * p, y: rect.minY * p).allowsHitTesting(false)
+                if let snapshot = transitionSnapshot {
+                    let overlay = geometry.frame(in: .global)
+                    let target = targets[activeID] ?? snapshot.frame.offsetBy(dx: -overlay.minX, dy: -overlay.minY)
+                    NativeOverviewZoom(snapshot: snapshot, overlay: overlay, target: target, progress: p)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-        }.background(NativeTheme.background.opacity(chrome.overviewProgress).ignoresSafeArea()).clipped().accessibilityElement(children: .contain).accessibilityIdentifier(accessibilityID)
+        // Cover the real WebKit surface before the first scaled frame appears.
+        }.background(NativeTheme.background.ignoresSafeArea()).clipped()
+            .task { await Task.yield(); if !Task.isCancelled { chrome.overviewDidAppear() } }
+            .accessibilityElement(children: .contain).accessibilityIdentifier(accessibilityID)
+    }
+
+    private func placeholder(_ item: NativePhoneTab) -> some View {
+        VStack(spacing: 12) { Image(systemName: item.symbol).font(.title); Text("Preview unavailable").font(.caption) }
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(NativeTheme.surface)
+    }
+}
+private struct NativeOverviewZoom: View, Animatable {
+    let snapshot: NativeOverviewSnapshot
+    let overlay: CGRect
+    let target: CGRect
+    var progress: CGFloat
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+    var body: some View {
+        let rect = snapshot.frame(at: progress, in: overlay, toward: target)
+        let p = min(max(progress, 0), 1)
+        Image(uiImage: snapshot.image).resizable().scaledToFill()
+            .frame(width: rect.width, height: rect.height, alignment: .top)
+            .clipped().clipShape(RoundedRectangle(cornerRadius: 15 * p))
+            .offset(x: rect.minX, y: rect.minY)
+            .opacity(min(1, (1 - p) / 0.12))
     }
 }
 private struct PhoneTabRects: PreferenceKey {
@@ -677,8 +824,9 @@ enum NativeThumbnailCache {
             }
         }
     }
+    static func cached(_ key: String) -> UIImage? { images.object(forKey: key as NSString) }
     static func load(_ key: String) -> UIImage? {
-        if let image = images.object(forKey: key as NSString) { return image }
+        if let image = cached(key) { return image }
         lock.lock()
         let recent = Date().timeIntervalSince(requested[key] ?? .distantPast) < 30
         if !recent {
@@ -698,14 +846,16 @@ enum NativeThumbnailCache {
         return nil
     }
     static func save(_ image: UIImage, key: String) {
-        images.setObject(image, forKey: key as NSString, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 262144)
         writer.async { autoreleasepool { write(image, key: key) } }
     }
     private static func write(_ image: UIImage, key: String) {
-        let width = min(360, image.size.width), height = image.size.height * width / max(1, image.size.width)
-        guard width > 0, height > 0, height < 4096 else { return }
+        guard image.size.width > 0, image.size.height > 0 else { return }
+        let scale = min(1, 360 / image.size.width, 640 / image.size.height)
+        let width = image.size.width * scale, height = image.size.height * scale
         let format = UIGraphicsImageRendererFormat(); format.scale = 1
         let resized = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in image.draw(in: CGRect(x: 0, y: 0, width: width, height: height)) }
+        images.setObject(resized, forKey: key as NSString, cost: resized.cgImage.map { $0.bytesPerRow * $0.height } ?? 262144)
+        announceReady()
         guard let data = resized.jpegData(compressionQuality: 0.65), data.count <= 262144 else { return }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -716,6 +866,33 @@ enum NativeThumbnailCache {
         } catch { /* Keep the previous good preview and the icon fallback. */ }
     }
     static func remove(_ key: String) { images.removeObject(forKey: key as NSString); writer.async { try? FileManager.default.removeItem(at: file(key)); images.removeObject(forKey: key as NSString) } }
+}
+
+struct NativeBrowserThumbnail<Placeholder: View>: View {
+    @EnvironmentObject private var shared: SharedAppStore
+    let id: String
+    @ViewBuilder let placeholder: () -> Placeholder
+    @State private var loadedKey: String?
+    @State private var image: UIImage?
+
+    var body: some View {
+        let key = shared.browserPreviewKey(id)
+        Group {
+            if loadedKey == key, let image {
+                Image(uiImage: image).resizable().scaledToFill().accessibilityIdentifier("browser-page-thumbnail")
+            } else { placeholder() }
+        }
+        .task(id: key) { refresh(key) }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("ProteusThumbnailReady"))) { _ in
+            refresh(key)
+        }
+    }
+
+    private func refresh(_ key: String?) {
+        if loadedKey != key { loadedKey = key; image = nil }
+        if let key, let cached = (image == nil ? NativeThumbnailCache.load(key) : NativeThumbnailCache.cached(key)),
+           image !== cached { image = cached }
+    }
 }
 
 struct NativeAdjacentTabSwipe: ViewModifier {
@@ -733,37 +910,72 @@ extension View {
     func nativeAdjacentTabSwipe(enabled: Bool = true, fallback: ((Int) -> Void)? = nil) -> some View { modifier(NativeAdjacentTabSwipe(enabled: enabled, fallback: fallback)) }
 }
 
-/// N11-30: one menu of browser-tab actions for the tab strip, tab overview and navigation, matching
-/// the desktop tab menu where it applies on iOS. Copying the Proteus tab ID copies the stable
-/// logical identity, never loads an unloaded page and grants no access.
-struct NativeBrowserDuplicateActions: View {
-    @EnvironmentObject var shared: SharedAppStore
-    let id: String
-    var body: some View {
-        Button("Duplicate tab", systemImage: "plus.square.on.square") { shared.duplicateBrowser(id) }
-        Button("Duplicate as Incognito tab", systemImage: "eye.slash") { shared.duplicateBrowser(id, incognito: true) }
+struct NativeBrowserTabDialog: Identifiable {
+    enum Action: Equatable { case rename, move, copy }
+    let tab: BrowserDescriptor
+    let action: Action
+    var id: String { tab.id }
+}
+
+private struct NativeBrowserTabDialogKey: EnvironmentKey {
+    static let defaultValue: ((NativeBrowserTabDialog) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var nativeBrowserTabDialog: ((NativeBrowserTabDialog) -> Void)? {
+        get { self[NativeBrowserTabDialogKey.self] }
+        set { self[NativeBrowserTabDialogKey.self] = newValue }
     }
 }
 
+/// Browser actions shared by the strip, navigation drawer, overview and More menu.
 struct NativeBrowserTabActions: View {
-    @EnvironmentObject var shared: SharedAppStore
+    @EnvironmentObject private var shared: SharedAppStore
+    @Environment(\.nativeBrowserTabDialog) private var presentDialog
     let id: String
-    var send: (() -> Void)? = nil
+    var close: (() -> Void)? = nil
+    var showsBulkClose = true
+    var orderedBrowserIDs: [String]? = nil
+
     var body: some View {
         if let tab = shared.browserTabs.first(where: { $0.id == id }) {
-            NativeBrowserDuplicateActions(id: id)
+            Button("New tab to left", systemImage: "plus") {
+                shared.open(nil, scope: tab.scope, profileId: tab.profileId, beforeSourceID: id, incognito: tab.incognito)
+            }
+            Button("New tab to right", systemImage: "plus") {
+                shared.open(nil, scope: tab.scope, profileId: tab.profileId, afterSourceID: id, incognito: tab.incognito)
+            }
+            Button("Duplicate tab", systemImage: "plus.square.on.square") { shared.duplicateBrowser(id) }
+            Button("Duplicate as Incognito tab", systemImage: "eye.slash") { shared.duplicateBrowser(id, incognito: true) }
+            if let presentDialog {
+                Button("Rename tab…", systemImage: "pencil") { presentDialog(.init(tab: tab, action: .rename)) }
+                if !tab.incognito {
+                    Button("Move to…", systemImage: "arrow.right.square") { presentDialog(.init(tab: tab, action: .move)) }
+                    Button("Copy to…", systemImage: "square.on.square") { presentDialog(.init(tab: tab, action: .copy)) }
+                }
+            }
             if shared.unloadedBrowsers.contains(tab.id) || !shared.isBrowserLoaded(tab.id) {
                 Button("Load tab", systemImage: "arrow.clockwise") { shared.reload(tab.id) }
             } else {
                 Button("Reload", systemImage: "arrow.clockwise") { shared.refreshBrowser(tab.id) }
-                Button("Unload", systemImage: "pause.circle") { shared.unload(tab.id) }
+                Button("Unload browser tab", systemImage: "pause.circle") { shared.unload(tab.id) }.disabled(tab.persist)
             }
             if !tab.incognito { Button(tab.persist ? "Do not persist tab" : "Persist tab", systemImage: tab.persist ? "pin.slash" : "pin") { shared.persistBrowser(tab.id, enabled: !tab.persist) } }
             if let url = tab.url, !url.isEmpty { Button("Copy link", systemImage: "link") { shared.copyBrowserText(url, id: id) } }
             Button("Copy Proteus tab ID", systemImage: "number") { shared.copyBrowserText(tab.contentTabId ?? tab.id, id: id) }
-            if !tab.incognito, let send { Button("Send tab", systemImage: "arrow.right.square", action: send) }
             Divider()
-            Button("Close tab", systemImage: "xmark", role: .destructive) { shared.close(tab.id) }
+            Button("Close tab", systemImage: "xmark", role: .destructive) {
+                if let close { close() } else { shared.close(tab.id) }
+            }
+            let visible = shared.tabs(in: tab.scope).filter { !$0.hidden }.map(\.id)
+            let allowed = Set(visible)
+            let siblings = orderedBrowserIDs?.filter(allowed.contains) ?? visible
+            if showsBulkClose, let index = siblings.firstIndex(of: id) {
+                let others = siblings.filter { $0 != id }
+                let toRight = Array(siblings.dropFirst(index + 1))
+                Button("Close other browser tabs", role: .destructive) { others.forEach { shared.close($0) } }.disabled(others.isEmpty)
+                Button("Close browser tabs to the right", role: .destructive) { toRight.forEach { shared.close($0) } }.disabled(toRight.isEmpty)
+            }
         }
     }
 }

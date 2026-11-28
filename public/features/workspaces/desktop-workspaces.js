@@ -5,6 +5,7 @@ import {mountWorkspaceTabs} from './workspace-tabs.js';
 import {workspaceDeleteDialog} from './workspace-delete-dialog.js';
 import {computerName} from '../../services/remote/computer-identity.js';
 import {orderedComputers} from '../../services/remote/computer-order.js';
+import {neighborAfterRemoval} from '../../shared/navigation/tab-interactions.js';
 import {renderWorkspaceList,mountWorkspaceConfiguration,workspaceCatalog,mountWorkspaceApprovals,workspaceIcon} from './workspace-ui.js';
 let ui;const catalogs=new Map();
 const projectOperations=new Map();
@@ -245,7 +246,16 @@ async function moveRemoteProjectChat(row,owner){
  if(!run)throw Error('This chat is no longer available on its owning computer.');const catalog=owner.workspaceProjects;let busy=false;
  showMoveMenu({showDialog:ui.showDialog,escape:esc,groups:projectMoveGroups(owner.context.workspaces,catalog.projects),current:run.projectId,application:false,submit:async projectId=>{
   if(busy)throw Error('Chat movement is already in progress.');const project=catalog.projects.find(item=>item.id===projectId);if(!project)throw Error('Choose an available project.');busy=true;
-  try{const result=await projectMutation(owner.hostId,'chat.move',{id:runId,workspaceId:project.workspaceId,projectId:project.id,expectedUpdatedAt:run.updatedAt,expectedRevision:catalog.revision});owner.workspaceProjects=result.memberships?result:await request(owner.hostId,'projects.get');const membership=owner.workspaceProjects.memberships?.[runId]||result;reconcileIndexedChat({...row,...membership,hostId:owner.hostId,chatId:runId,local:false});await ui.reconcileRemoteProjectPlacement?.(owner.hostId,owner.workspaceProjects);const parent=openRemoteProject(owner.hostId,project,{select:false});openWorkspaceChat(parent,{...run,...membership});ui.render();}finally{busy=false;}
+  const selected=ui.state.tabs.find(tab=>tab.id===ui.state.tab&&tab.hostId===owner.hostId&&tab.runId===runId);
+  const sourceParent=selected?.parentId,fallback=selected&&neighborAfterRemoval(ui.state.tabs,selected,undefined,{preferLeft:true});
+  try{
+   const result=await projectMutation(owner.hostId,'chat.move',{id:runId,workspaceId:project.workspaceId,projectId:project.id,expectedUpdatedAt:run.updatedAt,expectedRevision:catalog.revision});
+   owner.workspaceProjects=result.memberships?result:await request(owner.hostId,'projects.get');
+   const membership=owner.workspaceProjects.memberships?.[runId]||result;
+   reconcileIndexedChat({...row,...membership,hostId:owner.hostId,chatId:runId,local:false});
+   if(selected&&selected.id===ui.state.tab)ui.restoreMoveSource(sourceParent,fallback);
+   await ui.reconcileRemoteProjectPlacement?.(owner.hostId,owner.workspaceProjects);ui.render();
+  }finally{busy=false;}
  }});
 }
 

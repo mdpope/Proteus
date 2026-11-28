@@ -22,7 +22,7 @@ import {appInstructions,documentBridge} from '../services/chats/document-tools.j
 import { browserTools } from '../services/browser/browser-tools.js';
 import {codexToolContent} from '../shared/tool-results.js';
 import {captureAppCapabilities} from '../services/chats/app-capabilities.js';
-import { displayText, toolSummary } from '../shared/tool-activity.js';
+import { displayText, toolSummary, toolOutputText } from '../shared/tool-activity.js';
 import { canonicalPath, effectivePermissionMode } from '../services/settings/permissions.js';
 import { validateModelOptions } from '../models/model-catalog.js';
 const proteusVersion=JSON.parse(fs.readFileSync(new URL('../../package.json',import.meta.url),'utf8')).version;
@@ -233,7 +233,11 @@ export class CodexProvider {
   const capture=providerActivity({provider:'codex',emit,update});
   const onNotification=({method,params:p={}})=>{
    if(p.threadId&&p.threadId!==run.providerSessionId){
-    if(agents.codex({method,params:p})&&p.item)items.set(p.threadId+':'+p.item.id,p.item);
+    if(agents.codex({method,params:p})&&p.item?.type==='fileChange'){
+     const key=p.threadId+':'+p.item.id;
+     if(method==='item/started')items.set(key,p.item);
+     if(method==='item/completed')items.delete(key);
+    }
     return;
    }
    agents.codex({method,params:p});
@@ -250,14 +254,18 @@ export class CodexProvider {
    if(method==='error'&&p.willRetry)emit('system','Codex is retrying: '+displayText(p.error?.message||'temporary provider error',1500));
    if(method==='error'&&!p.willRetry)rejectTurn(Object.assign(new Error(p.error?.message||'Codex turn failed.'),{code:p.error?.codexErrorInfo||p.error?.code}));
    if(method==='item/started'||method==='item/completed'){
-    const item=p.item;items.set(item.id,item);
+    const item=p.item;
+    if(item.type==='fileChange'){
+     if(method==='item/started')items.set(item.id,item);
+     else items.delete(item.id);
+    }
     if(item.type==='agentMessage'&&method==='item/completed'){if(run.liveMessages)delete run.liveMessages[item.id];let lifeAskResult;try{if(lifeAnswer&&item.phase!=='commentary'){const value=JSON.parse(item.text);if(typeof value.answer==='string')lifeAskResult=value;}}catch{}emit('assistant',lifeAskResult?lifeAskResult.answer:item.text,{phase:item.phase,providerItemId:item.id,...(lifeAskResult?{lifeAskResult}:{}),...(Array.isArray(item.questions)&&item.questions.length?{userQuestions:item.questions}:{})});}
     else if(item.type==='contextCompaction'&&method==='item/completed')emit('system','Codex compacted conversation context.');
     else if(['commandExecution','fileChange','mcpToolCall','dynamicToolCall','webSearch','imageView'].includes(item.type)){
       const name=item.type==='commandExecution'?'shell':item.type==='fileChange'?'apply_patch':item.tool||item.type;
       const args=item.arguments||{command:item.command,cwd:item.cwd,path:item.path,query:item.query};
       let tool=calls.get(item.id);if(!tool){tool={callId:item.id,name,summary:toolSummary(name,args,item.type==='fileChange'?'Edit · '+(item.changes||[]).map(c=>c.path).join(', '):undefined),status:'running',startedAt:new Date().toISOString(),arguments:displayText(item.type==='fileChange'?(item.changes||[]).map(c=>'*** Update File: '+c.path+'\n'+(c.diff||'')).join('\n'):args,6000)};calls.set(item.id,tool);emit('tool',tool.summary,{tool});}
-      if(method==='item/completed'){tool.status=item.status==='failed'||(item.exitCode!=null&&item.exitCode!==0)?'failed':item.status==='declined'?'interrupted':'completed';tool.output=displayText(item.aggregatedOutput||item.result||item.contentItems?.map(x=>x.text).filter(Boolean).join('\n')||item.changes||'');tool.error=item.error?displayText(item.error):item.exitCode?`Command exited with code ${item.exitCode}.`:null;tool.durationMs=item.durationMs??Date.now()-Date.parse(tool.startedAt);tool.finishedAt=new Date().toISOString();}update();
+      if(method==='item/completed'){tool.status=item.status==='failed'||(item.exitCode!=null&&item.exitCode!==0)?'failed':item.status==='declined'?'interrupted':'completed';tool.output=toolOutputText(name,item.aggregatedOutput||item.result||item.contentItems?.map(x=>x.text).filter(Boolean).join('\n')||item.changes||'');tool.error=item.error?displayText(item.error):item.exitCode?`Command exited with code ${item.exitCode}.`:null;tool.durationMs=item.durationMs??Date.now()-Date.parse(tool.startedAt);tool.finishedAt=new Date().toISOString();}update();
     }
    }
    if(method==='item/commandExecution/outputDelta'){const tool=calls.get(p.itemId);if(tool){tool.output=displayText((tool.output||'')+p.delta);update();}}
@@ -365,13 +373,15 @@ export class CodexProvider {
       if(!['approve','approve-auto'].includes(answer))throw new Error('Document opening was declined.');
       return this.browser.openDocument(args,id);
     }},run.id,[...scopedTools.map(tool=>({...tool,handler:args=>invokeAppTool(tool,args)})),...currentIntegrationTools,...resumedBrowserTools]);
-    mcp.proteus_app={enabled:true,...appBridge.config};
+    // The app bridge includes human approvals that can outlive the native tool default.
+    mcp.proteus_app={enabled:true,...appBridge.config,tool_timeout_sec:1800};
    }
    const instructions=`${appInstructions}${resumedBrowserTools.length?'\nUse the fresh tools published by the proteus_app MCP server. Native desktop control uses its proteus_desktop tool so screenshots arrive as images. For browser and tab operations in resumed chats, also prefer that fresh catalog: older unprefixed dynamic schemas may be stale. The fresh catalog supports hidden/unloaded lifecycle actions and every available profile; normal workflow approvals still apply.':''}\nYou are working inside Proteus. Use only the selected sources below. Workspace folders:\n${roots.join('\n')}\n${managed?.instructionText||''}\n${(managed?.customAgents||[]).map(a=>`Agent: ${a.displayName}${a.name===managed.agent?' (main identity)':''}\n${a.prompt}`).join('\n\n')}\nEditor context: ${JSON.stringify(run.schedule.editorContext||null)}`;
-   const effectiveInstructions=lifeAnswer?lifeAskInstructions+'\n'+lifeReminderInstructions+'\nCaptured Life context: '+JSON.stringify(run.schedule.lifeAsk?.reminderContext||{})+"\n"+lifeHomeInstructions+"\nAllowed Home devices: "+JSON.stringify(run.schedule.lifeAsk?.homeContext||{}):instructions;
+   const folderApprovalInstructions=appBridge?'\nUse the proteus_app MCP tool for folder-access requests. That tool can wait for a human decision. If the result is interrupted, inspect the request status before claiming that it was saved.':'';
+   const effectiveInstructions=lifeAnswer?lifeAskInstructions+'\n'+lifeReminderInstructions+'\nCaptured Life context: '+JSON.stringify(run.schedule.lifeAsk?.reminderContext||{})+"\n"+lifeHomeInstructions+"\nAllowed Home devices: "+JSON.stringify(run.schedule.lifeAsk?.homeContext||{}):instructions+folderApprovalInstructions;
    const config={...sandbox.config,project_doc_max_bytes:0,developer_instructions:effectiveInstructions,mcp_servers:mcp,features:{skip_host_skill_discovery:true,skill_mcp_dependency_install:false,enable_mcp_apps:false,multi_agent:!lifeAnswer&&!scopedTools.length,...(lifeAnswer||scopedTools.length?{shell_tool:false,unified_exec:false}:{})},plugins:Object.fromEntries(Object.keys(plugins).map(name=>[name,{enabled:false}])),apps:{_default:{enabled:false}},web_search:lifeAnswer?'live':'disabled'};
    const params={model:run.schedule.model,cwd:sandbox.cwd,runtimeWorkspaceRoots:sandbox.runtimeWorkspaceRoots,approvalPolicy:sandbox.approvalPolicy||'untrusted',approvalsReviewer:'user',...(sandbox.managedProfile?{}:{sandbox:sandbox.sandbox}),developerInstructions:effectiveInstructions,config};
-   const thread=run.providerSessionId?await client.request('thread/resume',{...params,threadId:run.providerSessionId}):await client.request('thread/start',{...params,dynamicTools:browser.filter(t=>!['proteus_open_document','proteus_desktop'].includes(t.name)).map(t=>({type:'function',name:t.name,description:t.description,inputSchema:t.parameters}))});
+   const thread=run.providerSessionId?await client.request('thread/resume',{...params,threadId:run.providerSessionId}):await client.request('thread/start',{...params,dynamicTools:browser.filter(t=>!['proteus_open_document','proteus_desktop','proteus_folder_access'].includes(t.name)).map(t=>({type:'function',name:t.name,description:t.description,inputSchema:t.parameters}))});
    verifyCodexSandbox(thread,sandbox,sandbox.cwd);
    if(lifeAnswer&&(thread.sandbox?.type!=='readOnly'||thread.cwd!==sandbox.cwd||thread.approvalPolicy!=='untrusted'||thread.approvalsReviewer!=='user'||JSON.stringify(thread.runtimeWorkspaceRoots)!==JSON.stringify(sandbox.runtimeWorkspaceRoots)))throw Error('Codex did not confirm the Life Ask read-only policy. No turn was started.');
    run.providerSessionId=thread.thread.id;run.providerHome=this.options.env?.CODEX_HOME||process.env.CODEX_HOME||path.join(os.homedir(),'.codex');run.nativeSessionPath=thread.thread.path||null;run.modelCapabilities={id:model.id,controls:model.controls,capturedAt:new Date().toISOString()};run.explicitProviderContext={mcpNames:Object.keys(selected),skillDirectories:[],disabledSkills:managed?.disabledSkills||[]};if(snapshot){snapshot.suppliedAt=new Date().toISOString();snapshot.delivery='Codex thread configuration accepted';}update();

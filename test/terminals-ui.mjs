@@ -6,15 +6,57 @@ let app;const errors=[];const until=async cb=>{for(let i=0;i<100;i++){if(await c
 try{
  app=await electron.launch({...(process.env.PROTEUS_TEST_APP?{executablePath:process.env.PROTEUS_TEST_APP}:{}),args:[...(process.env.PROTEUS_TEST_APP?[]:['.']),'--use-mock-keychain','--user-data-dir='+path.join(home,'browser')],env:{...process.env,PROTEUS_HOME:home,COPILOT_HOME:path.join(home,'copilot'),PORT:'0'},timeout:60000});
  const page=await app.firstWindow();page.on('console',m=>{if(m.type()==='error')console.error(m.text());});page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(15000);await page.locator('#tab-add-menu summary').waitFor();
- await page.evaluate(async()=>{const state=await window.desktop.terminal({action:'state'});const profiles=state.profiles.profiles;profiles[0]={...profiles[0],name:'Interactive test',shell:'/bin/sh',command:'sleep 1; printf "READY_FOR_INPUT\\n"; read answer; printf "RECEIVED:%s\\n" "$answer"; read finish'};await window.desktop.terminal({action:'save-profiles',profiles,expectedRevision:state.profiles.revision});});
+ await page.evaluate(async()=>{const state=await window.desktop.terminal({action:'state'});const profiles=state.profiles.profiles;profiles[0]={...profiles[0],name:'Interactive test',shell:'/bin/sh',command:'printf "FIRST_OUTPUT_PAGE\\n"; head -c 75000 /dev/zero | tr "\\000" "x"; printf "\\n"; sleep 1; printf "READY_FOR_INPUT\\n"; read answer; printf "RECEIVED:%s\\n" "$answer"; read finish'};await window.desktop.terminal({action:'save-profiles',profiles,expectedRevision:state.profiles.revision});});
  await page.evaluate(async()=>{const terminal=await import('/features/tools/terminals.js');await terminal.openTerminalDialog();});await page.locator('#terminal-session').selectOption('process');await page.getByRole('button',{name:'Open terminal',exact:true}).last().click();
  await page.locator('.terminal-canvas canvas').waitFor();
  let session=(await page.evaluate(()=>window.desktop.terminal({action:'state'}))).sessions[0];assert.ok(session);
+ const title=page.locator('[data-terminal-title]'), tab=page.locator('[data-tab="terminal:'+session.id+'"]');
+ assert.equal(await title.inputValue(),'');assert.equal(await title.getAttribute('placeholder'),'Tab name');
+ assert.match(await page.locator('[data-terminal-status]').textContent(),/Started in/);
+ assert.equal(await page.locator('.terminal-notice').count(),0);
+ const borders=await page.locator('.terminal-canvas').evaluate(node=>{const style=getComputedStyle(node);return [style.borderLeft,style.borderRight,style.borderBottom];});
+ assert.equal(borders[0],borders[1]);assert.equal(borders[0],borders[2]);
+ await title.fill('Live custom tab');assert.match(await tab.textContent(),/Live custom tab/);
+ await title.press('Enter');
+ await app.evaluate(({app})=>{
+  const browser=process.mainModule.require(app.getAppPath()+'/desktop/main.cjs').getBrowser(),command=browser.command;
+  browser.command=function(value,...args){if(value.action==='popup-menu'&&value.items.some(item=>item.id==='rename-tab'))return Promise.resolve('rename-tab');return command.call(this,value,...args);};
+ });
+ await tab.click({button:'right'});
+ const rename=page.locator('#content-tab-title');await rename.fill('Discard this name');await rename.press('Tab');
+ assert.equal(await page.locator('#close-dialog').evaluate(node=>node===document.activeElement),true);
+ await page.keyboard.press('Enter');assert.equal(await title.inputValue(),'Live custom tab');
+ await tab.click({button:'right'});
+ await rename.fill('Saved from keyboard');await rename.press('Enter');await page.locator('#dialog').waitFor({state:'hidden'});
+ assert.equal(await title.inputValue(),'Saved from keyboard');assert.match(await tab.textContent(),/Saved from keyboard/);
  const snapshot=()=>page.evaluate(id=>window.desktop.terminal({action:'snapshot',id}),session.id);
  await until(async()=> (await snapshot()).data.includes('READY_FOR_INPUT'));
+ await page.getByRole('button',{name:'Output history',exact:true}).click();
+ await until(async()=> (await page.locator('.terminal-history-page').textContent()).includes('READY_FOR_INPUT'));
+ assert.doesNotMatch(await page.locator('.terminal-history-page').textContent(),/FIRST_OUTPUT_PAGE/);
+ await page.getByRole('button',{name:'Earlier',exact:true}).click();
+ await until(async()=> (await page.locator('.terminal-history-page').textContent()).includes('FIRST_OUTPUT_PAGE'));
+ assert.doesNotMatch(await page.locator('.terminal-history-page').textContent(),/READY_FOR_INPUT/);
+ await page.getByRole('button',{name:'Newer',exact:true}).click();
+ await until(async()=> (await page.locator('.terminal-history-page').textContent()).includes('READY_FOR_INPUT'));
+ assert.equal((await snapshot()).session.id,session.id);
+ await page.locator('#close-dialog').click();
+ await page.getByRole('button',{name:'Save transcript',exact:true}).click();
+ const select=page.locator('#dialog select');const projectId=await select.locator('option').nth(1).getAttribute('value');
+ await select.selectOption(projectId);await page.locator('#dialog-submit').click();await page.locator('#dialog').waitFor({state:'hidden'});
  await page.locator('.terminal-canvas').click();await page.keyboard.type('SYNTHETIC_TYPED_INPUT');await page.keyboard.press('Enter');
  await until(async()=> (await snapshot()).data.includes('RECEIVED:SYNTHETIC_TYPED_INPUT'));
  assert.equal((await snapshot()).session.status,'running');
+ await page.evaluate(async projectId=>{
+  const {previewProjects,openPreviewProject}=await import('/shared/navigation/desktop-preview.js');
+  openPreviewProject(previewProjects().find(project=>project.id===projectId));
+ },projectId);
+ const transcriptPage=page.getByRole('button',{name:'Transcripts',exact:true});
+ assert.deepEqual(await transcriptPage.evaluate(button=>[button.previousElementSibling.textContent,button.nextElementSibling.textContent.trim()]),['Reminders','Workspace configuration ↗']);
+ await transcriptPage.click();await page.locator('#workspace-page').getByRole('button',{name:/^Saved from keyboard/}).click();
+ await until(async()=> (await page.getByLabel('Saved terminal output').textContent()).includes('RECEIVED:SYNTHETIC_TYPED_INPUT'));
+ assert.match(await page.getByLabel('Saved terminal output').textContent(),/READY_FOR_INPUT/);
+ await tab.click();await page.locator('.terminal-canvas canvas').waitFor();
  const position=await page.evaluate(async id=>{const terminal=await import('/features/tools/terminals.js');const initial=terminal.captureTerminalScroll('terminal:'+id);return {initial,applied:terminal.applyTerminalScroll('terminal:'+id,{line:0,follow:true})};},session.id);assert.ok(position.initial&&Number.isSafeInteger(position.initial.line));assert.equal(position.applied,true);
  await page.locator('[data-page="schedules"]').click();assert.equal((await snapshot()).session.status,'running');await page.locator('[data-tab="terminal:'+session.id+'"]').click();await page.locator('.terminal-canvas canvas').waitFor();assert.equal((await page.evaluate(()=>window.desktop.terminal({action:'state'}))).sessions.length,1);
  // A renderer load failure must reconnect the existing shell, never launch a duplicate.

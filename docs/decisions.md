@@ -1,3 +1,16 @@
+## 2026-11-22 — Shared resource headers and separate Claude authentication
+
+File and chat headers use the page background. On files, the path, title and metadata occupy
+three rows. The owner supplies the path and resolves folder opens through the current Workspace
+Files grant. Each folder opens a new files tab. A chat uses its project location, title and
+metadata in the same order, with draft sync status alongside the metadata. The document or
+transcript keeps its own content surface.
+
+On macOS, the owner can select a dedicated Claude setup token in the login Keychain. Proteus
+passes that credential to its Claude processes while retaining their session identity. The
+ordinary Claude Code login stays available as a separate mode. The owner can choose either mode
+while no Claude work is active.
+
 ## 2026-11-20 — Hold Electron 45 for the main-process crash
 
 Both Build Mac crash stacks point to Electron's native certificate-error dispatch and
@@ -3714,3 +3727,18 @@ journal and its referenced snapshot still form a complete commit. New readers de
 the existing embedded snapshot on upgrade and migrate it at the first write. Journal-only
 writes reuse the current reference. Field rollback restores the verified pre-update
 container with its matching app.
+
+## Nov 22 large chats and terminal output
+
+Keep raw terminal output in the owner’s append-only capture and give the window bounded live
+frames and one older page at a time. A tool snapshot returns a cursor and a short-lived input ID.
+The owner commits a receipt before submitting input to the PTY. Retried input checks the existing
+receipt, and an expired ID cannot obtain a new observation. Record the difference between
+transport acceptance and an uncertain outcome.
+
+Keep the committed JSON history as the base for large chat records. Store metadata and event
+changes together in a durable SQLite transaction. After an unclean exit, reopen the committed base
+with its matching journal and preserve any incomplete temporary replacement. An orderly shutdown
+can stream a compatible JSON checkpoint for recovery and older readers. Index legacy event
+records one at a time. Keep large historical tool results at their file offsets and read them
+on demand, including during export and preservation verification.

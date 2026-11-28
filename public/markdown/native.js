@@ -10,6 +10,7 @@ const requestAsset=(type,source)=>new Promise((resolve,reject)=>{
 });
 window.updateMarkdown = text => ProteusMarkdown.mount(document.getElementById('message'), text, {
   copy: text => send({ type: 'copy', text }), link: url => send({ type: 'link', url }), resize: size,
+  obsidian: url => send({type: 'link', url}),
   image: source => requestAsset('image',source), pdf: source => requestAsset('pdf',source)
 });
 window.imageResult = (id, dataURL) => { const pending = pendingImages.get(id); pendingImages.delete(id); if (pending) dataURL ? pending.resolve(dataURL) : pending.reject(new Error('Image unavailable')); };

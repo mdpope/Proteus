@@ -5,7 +5,10 @@ import hljs from 'highlight.js/lib/common';
 
 const md = parser();
 const escape = md.utils.escapeHtml;
-md.renderer.rules.link_open = (tokens, index) => `<a href="#" data-link="${escape(tokens[index].attrGet('href'))}">`;
+md.renderer.rules.link_open = (tokens, index) => {
+  const source = tokens[index].attrGet('href');
+  return `<a href="${linkKind(source) === 'obsidian' ? escape(source) : '#'}" data-link="${escape(source)}">`;
+};
 md.renderer.rules.table_open = () => '<div class="md-table" tabindex="0" role="region" aria-label="Table"><table>';
 for (const tag of ['th', 'td']) md.renderer.rules[tag + '_open'] = (tokens, index) => {
   const align = tokens[index].attrGet('style')?.match(/text-align:(left|right|center)/)?.[1];
@@ -94,7 +97,18 @@ export function mount(element, text, options = {}) {
   element._images ??= new Map();
   element.onclick = async event => {
     const target = event.target.closest('button,a'); if (!target || !element.contains(target)) return;
-    if (target.matches('[data-link]')) { event.preventDefault(); const source=target.dataset.link; if(source.startsWith('#')){const name=decodeURIComponent(source.slice(1)).toLowerCase();[...element.querySelectorAll('h1,h2,h3,h4,h5,h6')].find(node=>node.textContent.toLowerCase()===name)?.scrollIntoView({block:'start'});}else options.link?.(source); }
+    if (target.matches('[data-link]')) {
+      const source = target.dataset.link;
+      if (linkKind(source) === 'obsidian') {
+        if (options.obsidian) {
+          event.preventDefault();
+          options.obsidian(source);
+        }
+        return;
+      }
+      event.preventDefault();
+      if(source.startsWith('#')){const name=decodeURIComponent(source.slice(1)).toLowerCase();[...element.querySelectorAll('h1,h2,h3,h4,h5,h6')].find(node=>node.textContent.toLowerCase()===name)?.scrollIntoView({block:'start'});}else options.link?.(source);
+    }
     if (target.matches('.md-copy')) {
       try { await options.copy?.(target.closest('.md-code').querySelector('code').textContent); target.textContent = 'Copied'; } catch { target.textContent = 'Copy failed'; }
     }

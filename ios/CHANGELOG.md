@@ -86,3 +86,22 @@ from physical installation and live paired-owner acceptance. See the desktop 0.2
 - Combine native Open/Completed/Deleted status toggles, hide timezone fields, and keep save feedback beside the editor heading with compact save/cancel/delete/completion actions.
 - Keep Items and Details proportional, bound narrow tablet content to its own column, and append new feature tabs. Palette lightness now selects system-control appearance.
 - Enable synthetic Life in the separate simulator preview launcher and provide interactive reminder fixtures. Physical installation remains a separate rollout step.
+
+
+## Nov 22 follow-up
+
+- Jump directly to a pending folder review from the chat.
+- Recognize HEIC and HEIF when adding an image from Files.
+
+## Nov 22 follow-up
+
+- Keep the title visible when switching between Chats, Scheduled Chats, and Internet Searches.
+- Open the photo picker from the attachment menu without a delayed presentation or an extra keyboard focus change. Cancelling keeps the draft.
+
+## Nov 22 — iPad review follow-up
+
+- Keep the composer at the window bottom with the floating keyboard and above a docked keyboard.
+- Keep screenshots for visited browser tabs and use the app background behind the overview transition.
+- Give chat cards clearer borders and status icons. Keep computer names visible in a shorter sidebar list.
+- Center chat image previews at 80% of the iPad window’s width and height. Tap outside to close.
+  Pinch or double-tap to zoom on iPhone and iPad.

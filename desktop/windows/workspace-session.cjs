@@ -27,7 +27,10 @@ function normalizeTeam(value,options={},historyBudget={bytes:0}){
     if(type==='remote-document'){if(!/^[a-f0-9-]{36}$/i.test(item.hostId||'')||!/^[a-f0-9]{64}$/i.test(item.documentId||''))continue;tabs.push({id,type,...common,title:text(item.title||item.label,200),hostId:item.hostId,runId:text(item.runId,128),workspaceId:text(item.workspaceId,128),projectId:text(item.projectId,128),documentId:item.documentId,mediaType:['text/html','image/png','image/jpeg','image/gif','image/webp'].includes(item.mediaType)?item.mediaType:'text/markdown',preview:item.preview===true});continue;}
     if(type==='unavailable'){const unavailable=unavailableDocument(item);if(!unavailable)continue;tabs.push({id,type,...common,...unavailable,title:text(item.title||item.label,200)});continue;}
     if(type==='markdown') {const file=text(item.file||item.markdown?.file);if(!path.isAbsolute(file))continue;tabs.push({id,type,...common,file,label:text(item.label,200)||path.basename(file)});continue;}
-    if(type==='terminal'){if(!item.terminal?.id)continue;tabs.push({id,type,...common,label:text(item.label,200)||'Terminal',terminal:Object.fromEntries(['id','profileId','rootId','directory','persistence','tmuxSessionId','tmuxSessionTag'].map(key=>[key,text(item.terminal[key])]))});continue;}
+    if(type==='terminal'){
+      if(!item.terminal?.id||item.hostId&&!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(item.hostId))continue;
+      tabs.push({id,type,...common,label:text(item.label,200)||'Terminal',...(item.hostId?{hostId:item.hostId,clientTerminalView:item.clientTerminalView===true}:{}),terminal:Object.fromEntries(['id','profileId','profileName','rootId','directory','persistence','tmuxSessionId','tmuxSessionTag'].map(key=>[key,text(item.terminal[key])]))});continue;
+    }
     const savedNavigation=savedBrowserNavigation(item,options,historyBudget);
     tabs.push({id,type,...common,...savedNavigation,...(item.pendingOpen===true?{pendingOpen:true}:{}),persist:item.persist===true,audioMuted:item.audioMuted===true,...(Number.isFinite(Date.parse(item.openedAt))?{openedAt:new Date(item.openedAt).toISOString()}:{}),profileId:/^[a-f0-9-]{36}$/i.test(item.profileId||'')?item.profileId:'default',...(text(item.customTitle,200)?{customTitle:text(item.customTitle,200)}:{}),...(text(item.contentTabId,256)?{contentTabId:text(item.contentTabId,256)}:{}),...(safeFavicon(item.favicon)?{favicon:item.favicon}:{}),browserId:text(item.browserId,128),url,title:text(item.title,200),loaded:false,...(Number.isFinite(Date.parse(item.lastTouchedAt))?{lastTouchedAt:new Date(item.lastTouchedAt).toISOString()}:{})});
   }
@@ -97,7 +100,7 @@ function normalizeSession(value, options={}) {
       if(!/^[a-zA-Z0-9_-]{1,128}$/.test(item.workspaceId||''))continue;
       if(item.hostId&&!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(item.hostId))continue;
       tab.workspaceId=item.workspaceId;if(item.hostId)tab.hostId=item.hostId;if(item.hostName)tab.hostName=text(item.hostName,200);
-      tab.workspacePage=['configuration','tabs','projects'].includes(item.workspacePage)?item.workspacePage:'chats';
+      tab.workspacePage=['configuration','tabs','projects','scratches','reminders','transcripts'].includes(item.workspacePage)?item.workspacePage:'chats';
       if(/^[a-zA-Z0-9_-]{1,128}$/.test(item.projectId||'')){
         tab.projectId=item.projectId;
         if(item.projectName)tab.projectName=text(item.projectName,200);
@@ -130,8 +133,9 @@ function normalizeSession(value, options={}) {
     if(tab.type==='scratch'){if(!/^[a-f0-9-]{36}$/i.test(item.scratchId||''))continue;tab.scratchId=item.scratchId;}
     if (tab.type === 'terminal') {
       if(item.hostId){if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(item.hostId))continue;tab.hostId=item.hostId;}
+      if(tab.hostId&&item.clientTerminalView===true)tab.clientTerminalView=true;
       if (!item.terminal?.id) continue;
-      tab.terminal=Object.fromEntries(['id','profileId','rootId','directory','persistence','tmuxSessionId','tmuxSessionTag'].map(key=>[key,text(item.terminal[key])]));
+      tab.terminal=Object.fromEntries(['id','profileId','profileName','rootId','directory','persistence','tmuxSessionId','tmuxSessionTag'].map(key=>[key,text(item.terminal[key])]));
     }
     if(seen.has(tab.id))continue;
     seen.add(tab.id); tabs.push(tab);

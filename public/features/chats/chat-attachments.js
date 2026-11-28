@@ -1,7 +1,8 @@
 import {textAttachmentReason,htmlToMarkdown,insertTextAtSelection} from './clipboard-input.js';
 import {bindScreenshotDrop} from '../../shared/ui/screenshot-drop.js';
-import {imageViewport,imageZoomView} from '../../shared/ui/content-zoom.js';
+import {imageViewport} from '../../shared/ui/content-zoom.js';
 const selections=new Map(),sentPreviews=new Map();
+const screenshotDestinations=new WeakMap();
 // N11-18: no file type or size limits. Files are hashed and uploaded in slices so even very large
 // files never need to fit in renderer memory; the owner checks its own free disk space.
 const MAX_BATCH_FILES=256,CHUNK_BYTES=256*1024,HASH_SLICE_BYTES=4*1024*1024;
@@ -22,8 +23,31 @@ export async function uploadFileChunks(file,chunkBytes,sendChunk){for(let offset
 const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const providerName=id=>({copilot:'Copilot',codex:'Codex',claude:'Claude'}[id]||id);
 const sizeLabel=size=>size>=1024*1024?(size/1024/1024).toFixed(1)+' MB':Math.ceil(size/1024)+' KB';
+const describeAttachment=(item,index)=>`“${item.file.name}” (${sizeLabel(item.file.size)}, attachment ${index+1})`;
+function refreshPicker(key){for(const host of globalThis.document?.querySelectorAll('.chat-attachment-picker')||[])if(host.dataset.attachmentKey===key)host.dispatchEvent(new Event('attachments-restored'));}
 function preview(file){if(!['image/png','image/jpeg','image/gif','image/webp'].includes(file.type))return null;return URL.createObjectURL(file);}
 function closePreview(){document.querySelector('#attachment-image-preview')?.close();document.querySelector('#attachment-image-preview')?.remove();}
+function attachmentImageView(dialog,image){
+  dialog.classList.add('attachment-photo-preview');
+  const {viewport,controls,reset,dispose}=imageViewport(image,{fitToFrame:true});
+  const container=document.createElement('div');
+  container.className='attachment-photo-frame';
+  container.append(controls,viewport);
+  function size(){
+    if(!image.naturalWidth)return;
+    dialog.style.setProperty('--attachment-image-width',image.naturalWidth+'px');
+    viewport.style.setProperty('--attachment-image-height',image.naturalHeight+'px');
+    viewport.style.aspectRatio=image.naturalWidth+' / '+image.naturalHeight;
+  }
+  image.addEventListener('load',size);
+  size();
+  return {container,reset,dispose(){
+    dispose();
+    image.removeEventListener('load',size);
+    dialog.classList.remove('attachment-photo-preview');
+    dialog.style.removeProperty('--attachment-image-width');
+  }};
+}
 function showPreview(attachments,item){
   closePreview();
   const items=attachments.filter(entry=>entry.url);
@@ -33,7 +57,7 @@ function showPreview(attachments,item){
   dialog.id='attachment-image-preview';dialog.className='attachment-image-preview';
   dialog.innerHTML='<div class="heading"><strong aria-live="polite"></strong><div class="actions"><button data-previous aria-label="Previous attachment">←</button><button data-next aria-label="Next attachment">→</button><button data-close aria-label="Close image preview">×</button></div></div><img alt="">';
   const previous=dialog.querySelector('[data-previous]'),next=dialog.querySelector('[data-next]'),image=dialog.querySelector('img');
-  const {viewport,controls,reset}=imageViewport(image);dialog.append(controls,viewport);
+  const {container,reset,dispose}=attachmentImageView(dialog,image);dialog.append(container);
   const update=()=>{
     const current=items[index];
     dialog.querySelector('strong').textContent=current.file.name;
@@ -45,7 +69,7 @@ function showPreview(attachments,item){
   dialog.querySelector('[data-close]').onclick=()=>dialog.close();
   dialog.addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();step(event.key==='ArrowLeft'?-1:1);}});
   dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
-  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.addEventListener('close',()=>{dispose();dialog.remove();},{once:true});
   document.body.append(dialog);update();dialog.showModal();
 }
 export function selectedAttachments(key){return selections.get(key)||[];}
@@ -54,29 +78,43 @@ export function appendDraftAttachments(key,files,maxFiles=MAX_BATCH_FILES){
   const added=files.slice(0,available).map(file=>({file,url:preview(file)}));
   if(added.length){
     selections.set(key,items.concat(added));
-    for(const host of document.querySelectorAll('.chat-attachment-picker'))if(host.dataset.attachmentKey===key)host.dispatchEvent(new Event('attachments-restored'));
+    refreshPicker(key);
   }
   return added.length;
 }
-export function clearAttachments(key){for(const item of selections.get(key)||[])if(item.url)URL.revokeObjectURL(item.url);selections.delete(key);for(const host of globalThis.document?.querySelectorAll('.chat-attachment-picker')||[])if(host.dataset.attachmentKey===key)host.dispatchEvent(new Event('attachments-restored'));}
+export function clearAttachments(key){for(const item of selections.get(key)||[])if(item.url)URL.revokeObjectURL(item.url);selections.delete(key);refreshPicker(key);}
 export function sentAttachmentPreview(messageId,name){return sentPreviews.get(messageId)?.find(item=>item.file.name===name)?.url||null;}
 export function openSentAttachmentPreview(messageId,name){const items=sentPreviews.get(messageId)||[],item=items.find(entry=>entry.file.name===name);if(item?.url)showPreview(items,item);}
+export function openReferenceImage(name,url){const item={file:{name},url};showPreview([item],item);}
 export function restoreSentAttachments(key,messageId){
   clearAttachments(key);const files=sentPreviews.get(messageId)||[];
   selections.set(key,files.map(item=>({...item,url:preview(item.file)})));
   document.querySelectorAll('.chat-attachment-picker').forEach(host=>{if(host.dataset.attachmentKey===key)host.dispatchEvent(new Event('attachments-restored'));});return files.length;
 }
+export async function attachScreenshotToVisibleChat(root,read){
+  const current=()=>[...root.querySelectorAll('.composer .chat-attachment-picker')].map(host=>screenshotDestinations.get(host)).find(destination=>destination?.ready());
+  const destination=current();
+  if(!destination)throw Error('Open a chat with an available message composer in this window.');
+  const value=await read();
+  if(current()?.key!==destination.key)throw Error('The visible chat changed. The screenshot is still in the tray.');
+  const {key,maxFiles}=destination;
+  if(!appendDraftAttachments(key,[new File([value.bytes],value.name,{type:value.type})],maxFiles))throw Error(`This chat draft already has ${maxFiles} attachments.`);
+}
 export function mountAttachmentPicker({key,host,textarea,provider,mediaTypes={},notify,onChange=()=>{},maxFiles=MAX_BATCH_FILES}){
   const accepted=()=>provider()?(mediaTypes[provider()]||[]):[...new Set(Object.values(mediaTypes).flat())];
+  // A new chat can collect attachments before its provider is chosen; delivery checks
+  // the chosen provider's media types at send time, as it does after a provider change.
+  const canAttach=()=>Boolean(provider())||accepted().length>0;
   host.classList.add('chat-attachment-picker');host.dataset.attachmentKey=key;
-  const render=()=>{const items=selectedAttachments(key);host.innerHTML=`<div class="attachment-strip">${items.map((item,index)=>`<div class="attachment-chip"><button type="button" data-attach-preview="${index}" ${item.url?'':'disabled'}>${item.url?`<img src="${item.url}" alt="">`:'▤'} <span>${escape(item.file.name)}<small>${sizeLabel(item.file.size)}</small></span></button><button type="button" data-attach-remove="${index}" aria-label="Remove ${escape(item.file.name)}">×</button></div>`).join('')}</div><div class="attachment-controls"><button type="button" class="subtle attachment-add" data-attach-add aria-label="Attach files" title="Attach files" ${provider()?'':'disabled'}><span aria-hidden="true">＋</span></button><input type="file" multiple hidden></div>`;
+  screenshotDestinations.set(host,{key,maxFiles,ready:()=>canAttach()&&!!textarea&&!textarea.disabled&&textarea.getClientRects().length>0});
+  const render=()=>{const items=selectedAttachments(key);host.innerHTML=`<div class="attachment-strip">${items.map((item,index)=>`<div class="attachment-chip"${item.unavailable?' data-unavailable title="Remove this attachment or attach it again."':''}><button type="button" data-attach-preview="${index}" ${item.url&&!item.unavailable?'':'disabled'}>${item.url?`<img src="${item.url}" alt="">`:'▤'} <span>${escape(item.file.name)}<small>${sizeLabel(item.file.size)}${item.unavailable?' · Unavailable':''}</small></span></button><button type="button" data-attach-remove="${index}" aria-label="Remove ${escape(item.file.name)}">×</button></div>`).join('')}</div><div class="attachment-controls"><button type="button" class="subtle attachment-add" data-attach-add aria-label="Attach files" title="Attach files" ${canAttach()?'':'disabled'}><span aria-hidden="true">＋</span></button><input type="file" multiple hidden></div>`;
     const input=host.querySelector('input[type=file]');input.accept='';host.querySelector('[data-attach-add]').onclick=()=>input.click();input.onchange=()=>{add([...input.files]);input.value='';};
     host.querySelectorAll('[data-attach-preview]').forEach(button=>button.onclick=()=>{const item=selectedAttachments(key)[Number(button.dataset.attachPreview)];if(item?.url)showPreview(selectedAttachments(key),item);});
     host.querySelectorAll('[data-attach-remove]').forEach(button=>button.onclick=()=>{const list=selectedAttachments(key),[item]=list.splice(Number(button.dataset.attachRemove),1);if(item?.url)URL.revokeObjectURL(item.url);render();onChange();});
   };
   const add=files=>{if(appendDraftAttachments(key,files,maxFiles)<files.length)notify('This reply accepts up to '+maxFiles+' attachments.');};
   const composer=host.closest('.composer,form');
-  const receiveScreenshot=()=>provider()&&!textarea?.disabled?async read=>add([await read()]):null;
+  const receiveScreenshot=()=>canAttach()&&!textarea?.disabled?async read=>add([await read()]):null;
   bindScreenshotDrop(composer||host,receiveScreenshot,notify);
   if(!composer&&textarea&&!host.contains(textarea))bindScreenshotDrop(textarea,receiveScreenshot,notify);
   textarea?.addEventListener('paste',event=>{
@@ -89,16 +127,67 @@ export function mountAttachmentPicker({key,host,textarea,provider,mediaTypes={},
   });
   host.addEventListener('attachments-restored',()=>{render();onChange();});render();return {refresh:render,clear:()=>{clearAttachments(key);render();onChange();}};
 }
-function confirmDelivery(files,destination,providerId){return new Promise(resolve=>{const dialog=document.createElement('dialog');dialog.className='attachment-confirm';dialog.innerHTML=`<h2>Send these files?</h2><p>Destination: <strong>${escape(destination)}</strong><br>AI provider: <strong>${escape(providerName(providerId))}</strong></p><ul>${files.map(item=>`<li>${escape(item.file.name)} · ${escape(item.file.type)} · ${sizeLabel(item.file.size)}</li>`).join('')}</ul><p class="note">Only these selected files will be sent with this message.</p><div class="actions"><button data-cancel>Cancel</button><button class="primary" data-confirm>Confirm Send</button></div>`;document.body.append(dialog);const finish=value=>{dialog.close();dialog.remove();resolve(value);};dialog.querySelector('[data-cancel]').onclick=()=>finish(false);dialog.querySelector('[data-confirm]').onclick=()=>finish(true);dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);},{once:true});dialog.showModal();});}
+export function showAttachmentConfirmation(dialog,{cancel,confirm,dismissOnBackdrop=false}){
+  return new Promise(resolve=>{
+    const previousFocus=document.activeElement;
+    const title=dialog.querySelector('h2');
+    title.id='attachment-confirmation-'+crypto.randomUUID();
+    dialog.setAttribute('aria-labelledby',title.id);
+    let approved=false;
+    cancel.onclick=()=>dialog.close();
+    confirm.onclick=()=>{approved=true;dialog.close();};
+    dialog.addEventListener('keydown',event=>{
+      if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+      const target=event.key==='ArrowLeft'?cancel:event.key==='ArrowRight'?confirm:null;
+      if(!target)return;
+      event.preventDefault();
+      target.focus();
+    });
+    if(dismissOnBackdrop)dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
+    dialog.addEventListener('close',()=>{
+      dialog.remove();
+      if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true});
+      resolve(approved);
+    },{once:true});
+    document.body.append(dialog);
+    dialog.showModal();
+    cancel.focus();
+  });
+}
+function confirmDelivery(files,destination,providerId){
+  const dialog=document.createElement('dialog');
+  dialog.className='attachment-confirm';
+  dialog.innerHTML=`<h2>Send these files?</h2><p>Destination: <strong>${escape(destination)}</strong><br>AI provider: <strong>${escape(providerName(providerId))}</strong></p><ul>${files.map(item=>`<li>${escape(item.file.name)} · ${escape(item.file.type)} · ${sizeLabel(item.file.size)}</li>`).join('')}</ul><p class="note">Only these selected files will be sent with this message.</p><div class="actions"><button type="button" data-cancel>Cancel</button><button type="button" class="primary" data-confirm>Confirm Send</button></div>`;
+  return showAttachmentConfirmation(dialog,{cancel:dialog.querySelector('[data-cancel]'),confirm:dialog.querySelector('[data-confirm]')});
+}
 function base64(bytes){let binary='';for(let offset=0;offset<bytes.length;offset+=32768)binary+=String.fromCharCode(...bytes.subarray(offset,offset+32768));return btoa(binary);}
 export async function prepareAttachments({key,providerId,destination,chatId,draftId,messageId,mediaTypes,send}){
-  const items=selectedAttachments(key);if(!items.length)return null;
+  const items=[...selectedAttachments(key)];if(!items.length)return null;
   if(items.length>MAX_BATCH_FILES)throw new Error('This message has more than '+MAX_BATCH_FILES+' attachments.');
 
+  const hashes=[],unavailable=[];
+  let refreshed=false;
+  // Check the file handles before confirmation or uploading any part of the batch.
+  for(const [index,item] of items.entries()){
+    try{hashes[index]=await sha256File(item.file);if(item.unavailable){delete item.unavailable;refreshed=true;}}
+    catch{item.unavailable=true;unavailable.push(describeAttachment(item,index));refreshed=true;}
+  }
+  if(refreshed)refreshPicker(key);
+  if(unavailable.length)throw new Error(`Cannot read ${unavailable.join(', ')}. Remove ${unavailable.length===1?'it':'them'} or attach a fresh copy, then send again.`);
   if(!await confirmDelivery(items,destination,providerId))throw new Error('Attachment send cancelled.');
-  const attachments=[];
-  for(const item of items){const hash=await sha256File(item.file),scope=chatId?{id:chatId}:{draftId};const begun=await send('begin',{...scope,providerId,messageId,name:item.file.name,mediaType:item.file.type||'application/octet-stream',size:item.file.size,sha256:hash,...(item.file.lastModified?{modifiedAt:new Date(item.file.lastModified).toISOString()}:{}),...(item.file.createdAt?{createdAt:item.file.createdAt}:{})});await uploadFileChunks(item.file,CHUNK_BYTES,(index,dataBase64)=>send('chunk',{uploadId:begun.uploadId,index,dataBase64}));attachments.push(await send('finish',{uploadId:begun.uploadId}));}
-  const scope=chatId?{id:chatId}:{draftId},grant=await send('authorize',{...scope,providerId,messageId,attachments});
+  if(items.some((item,index)=>selectedAttachments(key)[index]!==item)||selectedAttachments(key).length!==items.length)throw new Error('Attachments changed during confirmation. Review the current files and send again.');
+  const attachments=[],scope=chatId?{id:chatId}:{draftId};
+  for(const [index,item] of items.entries()){
+    try{
+      const begun=await send('begin',{...scope,providerId,messageId,name:item.file.name,mediaType:item.file.type||'application/octet-stream',size:item.file.size,sha256:hashes[index],...(item.file.lastModified?{modifiedAt:new Date(item.file.lastModified).toISOString()}:{}),...(item.file.createdAt?{createdAt:item.file.createdAt}:{})});
+      await uploadFileChunks(item.file,CHUNK_BYTES,(index,dataBase64)=>send('chunk',{uploadId:begun.uploadId,index,dataBase64}));
+      attachments.push(await send('finish',{uploadId:begun.uploadId}));
+    }catch(error){
+      if(['NotFoundError','NotReadableError'].includes(error.name)){item.unavailable=true;refreshPicker(key);}
+      throw new Error(`${describeAttachment(item,index)} could not be uploaded. ${error.message}`,{cause:error});
+    }
+  }
+  const grant=await send('authorize',{...scope,providerId,messageId,attachments});
   sentPreviews.set(messageId,items.map(item=>({...item,url:preview(item.file)})));
   while(sentPreviews.size>8||[...sentPreviews.values()].flat().reduce((total,item)=>total+item.file.size,0)>32*1024*1024){const id=sentPreviews.keys().next().value;for(const item of sentPreviews.get(id))if(item.url)URL.revokeObjectURL(item.url);sentPreviews.delete(id);}
   return {...scope,providerId,messageId,attachments:attachments.map(item=>item.attachmentId),consentId:grant.consentId};
@@ -110,11 +199,11 @@ export const prepareLocalAttachments=options=>prepareAttachments({...options,sen
 const textTypes=/^(text\/|application\/(json|xml|x-yaml|yaml|csv|x-sh|javascript|x-ndjson))/;
 export function openStoredAttachment(name,load){return openStoredAttachments([{name}],0,load);}
 export async function openStoredAttachments(items,index,load){
-  closePreview();items=items.slice();let selected=Math.max(0,Math.min(index,items.length-1)),generation=0,urls=[];
+  closePreview();items=items.slice();let selected=Math.max(0,Math.min(index,items.length-1)),generation=0,urls=[],photo;
   const dialog=document.createElement('dialog');dialog.id='attachment-image-preview';dialog.className='attachment-image-preview attachment-file-viewer';dialog.tabIndex=-1;
   dialog.innerHTML='<div class="heading"><strong></strong><small class="note" data-file-details></small><span class="actions"><button data-previous aria-label="Previous attachment">‹</button><button data-next aria-label="Next attachment">›</button><a class="button" hidden>Save a copy</a><button data-close aria-label="Close attachment">×</button></span></div><div data-file-content></div>';
   document.body.append(dialog);const previous=dialog.querySelector('[data-previous]'),next=dialog.querySelector('[data-next]'),content=dialog.querySelector('[data-file-content]');
-  const release=()=>{urls.forEach(url=>URL.revokeObjectURL(url));urls=[];};
+  const release=()=>{photo?.dispose();photo=null;urls.forEach(url=>URL.revokeObjectURL(url));urls=[];};
   const show=async()=>{
     const version=++generation,item=items[selected],active=document.activeElement;release();previous.disabled=selected===0;next.disabled=selected===items.length-1;
     if(active===previous&&previous.disabled||active===next&&next.disabled)dialog.focus();
@@ -124,7 +213,11 @@ export async function openStoredAttachments(items,index,load){
       const file=await load(item,selected);if(version!==generation||!dialog.isConnected)return;details({...item,...file});
       const type=String(file.mediaType||'').toLowerCase(),url=URL.createObjectURL(new Blob([file.bytes],{type:'application/octet-stream'}));urls.push(url);
       const save=dialog.querySelector('a');save.href=url;save.download=file.name||item.name||'Attachment';save.hidden=false;content.replaceChildren();
-      if(['image/png','image/jpeg','image/gif','image/webp'].includes(type)){const image=document.createElement('img');image.alt=item.name||'Attachment';image.src=URL.createObjectURL(new Blob([file.bytes],{type}));urls.push(image.src);content.append(imageZoomView(image));}
+      if(['image/png','image/jpeg','image/gif','image/webp'].includes(type)){
+        const image=document.createElement('img');image.alt=item.name||'Attachment';
+        photo=attachmentImageView(dialog,image);content.append(photo.container);
+        image.src=URL.createObjectURL(new Blob([file.bytes],{type}));urls.push(image.src);
+      }
       else if(textTypes.test(type)&&file.bytes.byteLength<=2*1024*1024){const pre=document.createElement('pre');pre.className='attachment-text';pre.textContent=new TextDecoder().decode(file.bytes);content.append(pre);}
       else content.textContent=(type||'This file type')+' is not previewed in Proteus. Save a copy to open it with another app.';
     }catch(error){if(version===generation)content.textContent=error.message||'This attachment could not be opened.';}

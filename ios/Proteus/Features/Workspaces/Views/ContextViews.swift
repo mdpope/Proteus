@@ -4,6 +4,7 @@ let contextModes = [("universal", "Every chat"), ("workspace", "With workspace")
 struct NativeChatWorkspaceMoveView: View {
     @Environment(RemoteStore.self) var store
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var shared: SharedAppStore
     let chatID: String
     @State private var catalog: JSON = .null
     @State private var workspace = ""
@@ -33,16 +34,27 @@ struct NativeChatWorkspaceMoveView: View {
     private func move() {
         let parts = destination.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return }
-        if parts[0] == "project", let target = store.projectCatalog.project(id: parts[1]) { project = parts[1]; workspace = target["workspaceId"].string }
-        else { workspace = parts[1]; project = store.projectCatalog.defaultProject(in: workspace)?["id"].string ?? "" }
+        let host = store.connection?.hostId ?? "", kind = project.isEmpty ? "workspace" : "project", ownerID = project.isEmpty ? workspace : project
+        let key = kind + "-navigation:" + ownerID, scope = kind + ":" + host + ":" + ownerID
+        let children = NativeWorkspaceNavigation.children(scope: scope, navigationKey: key, remote: store, shared: shared).map { $0["id"].string }
+        let sourceIndex = children.firstIndex(of: "chat:" + chatID)
+        let targetWorkspace: String, targetProject: String
+        if parts[0] == "project", let target = store.projectCatalog.project(id: parts[1]) { targetProject = parts[1]; targetWorkspace = target["workspaceId"].string }
+        else { targetWorkspace = parts[1]; targetProject = store.projectCatalog.defaultProject(in: targetWorkspace)?["id"].string ?? "" }
+        if ownerID == (targetProject.isEmpty ? targetWorkspace : targetProject) { dismiss(); return }
         busy = true; Task { defer { busy = false }; do {
         if store.supportsProjects {
             let chat = try await store.readChat(["id": .string(chatID)])
-            _ = try await store.moveChatToProject(id: chatID, workspaceID: workspace, projectID: project, expectedUpdatedAt: chat["updatedAt"].string)
-        } else { _ = try await store.request("chat.move", ["id": .string(chatID), "workspaceId": .string(workspace)]) }
-        await store.refresh(); await store.openChat(chatID)
-        NotificationCenter.default.post(name: Notification.Name("ProteusChatWorkspaceMoved"), object: nil, userInfo: ["hostID": store.connection?.hostId ?? "", "chatID": chatID, "workspaceID": workspace])
+            _ = try await store.moveChatToProject(id: chatID, workspaceID: targetWorkspace, projectID: targetProject, expectedUpdatedAt: chat["updatedAt"].string)
+        } else { _ = try await store.request("chat.move", ["id": .string(chatID), "workspaceId": .string(targetWorkspace)]) }
+        if store.draft(key)["selected"].string == "chat:" + chatID {
+            NativeWorkspaceNavigation.closeChat(chatID, navigationKey: key, remote: store)
+            let neighbor = sourceIndex.flatMap { index in index > 0 ? children[index - 1] : children.dropFirst().first } ?? "workspace"
+            NativeWorkspaceNavigation.select(neighbor, navigationKey: key, remote: store)
+        }
+        NotificationCenter.default.post(name: Notification.Name("ProteusChatWorkspaceMoved"), object: nil, userInfo: ["hostID": host, "chatID": chatID])
         dismiss()
+        await store.refresh()
     } catch { message = error.localizedDescription } } }
 }
 
@@ -675,7 +687,6 @@ struct NativeWorkspaceContentView: View {
     @Environment(\.nativePhoneAreaActive) private var areaActive
     @Environment(\.scenePhase) private var scenePhase
     @State private var page = "Projects"
-    @State private var transferTab: BrowserDescriptor?
     private var profile: JSON { store.stateValue("context")["workspaces"].array.first { $0["id"].string == workspaceID } ?? .null }
     private var hostID: String { store.connection?.hostId ?? "" }
     private var scopeKind: String { projectID == nil ? "workspace" : "project" }
@@ -689,7 +700,16 @@ struct NativeWorkspaceContentView: View {
         return owner + (navigation["setupPlaceholdersMigrated"].bool ? [] : navigation["setups"].array.compactMap(NativeChatSetup.decode).filter { old in !owner.contains(where: { $0.id == old.id }) })
     }
     private var orderedChildren: [JSON] {
-        NativeWorkspaceNavigation.children(scope: scope, navigationKey: navigationKey, remote: store, shared: shared) + scratchTabs.map { .object(["id": $0["tabID"], "type": .string("scratch"), "title": $0["title"]]) }
+        NativeWorkspaceNavigation.children(scope: scope, navigationKey: navigationKey, remote: store, shared: shared)
+            + scratchTabs.map { .object(["id": $0["tabID"], "type": .string("scratch"), "title": $0["title"]]) }
+            + fileLocations.map { .object(["id": $0["tabID"], "type": .string("files"), "title": $0["title"], "workspaceFile": $0]) }
+    }
+    private var fileLocations: [JSON] { store.draft(navigationKey + ":file-locations").array }
+    private func openFileLocation(_ reference: JSON) {
+        let id = "files:" + UUID().uuidString
+        var entry = reference.object; entry["tabID"] = .string(id)
+        store.setDraft(navigationKey + ":file-locations", .array(Array((fileLocations + [.object(entry)]).suffix(25))))
+        selected = id
     }
     // Scratches opened from this page are tabs of this workspace/project, like files and chats.
     @State private var scratchTabs: [JSON] = []
@@ -715,6 +735,11 @@ struct NativeWorkspaceContentView: View {
     }
     private func run(_ id: String) -> JSON { NativeWorkspaceNavigation.run(id, remote: store) }
     var body: some View {
+        contextualContent.onChange(of: shared.tabs(in: scope).map(\.id)) { previous, current in
+            if previous.contains(selected), !current.contains(selected) { selected = "workspace" }
+        }
+    }
+    private var contextualContent: some View {
         VStack(spacing: 0) {
             if !NativePhonePreview.enabled || !phoneChrome.controlsHidden { workspaceTabStrip; Divider() }
             // N11-32: Files (streamed from the owning computer) sits beside Chats and Tabs in a
@@ -722,7 +747,7 @@ struct NativeWorkspaceContentView: View {
             if selected == "workspace" && projectID == nil { Button("Files on \(store.displayName)", systemImage: "folder") { page = "Files" }.padding(.horizontal, 12).padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("workspace-files") }
             if selected == "workspace" {
                 if projectID != nil { Picker("Project page", selection: $page) { Text("Chats").tag("Chats"); Text("Tabs").tag("Tabs"); Text("Scratches").tag("Scratches"); Text("Reminders").tag("Reminders"); Text("Files").tag("Files") }.pickerStyle(.segmented).padding(12).accessibilityIdentifier("workspace-files") }
-                if page == "Files" { NativeFileBrowser(workspaceID: workspaceID, onOpenFile: openFile).environment(store) }
+                if page == "Files" { NativeFileBrowser(workspaceID: workspaceID, onOpenFile: openFile, onOpenLocation: openFileLocation).environment(store) }
                 else if page == "Scratches" { ScratchpadView(owner: store, projectID: projectID, workspaceID: projectID == nil ? workspaceID : nil) }
                 else if page == "Reminders" { LifeScopedRemindersView(workspaceID: workspaceID, projectID: projectID) }
                 else if page == "Projects" && projectID == nil && store.supportsProjects { NativeProjectsView(workspaceID: workspaceID, onOpen: onOpenProject) }
@@ -732,7 +757,8 @@ struct NativeWorkspaceContentView: View {
             } else if let setup = setups.first(where: { "draft:" + $0.id == selected }) {
                 NewChatView(internet: setup.internet, lockedWorkspaceID: workspaceID, lockedProjectID: projectID, draftKey: setup.draftKey, onCancel: { closeSetup(setup.id) }) { id in closeSetup(setup.id); openChat(id) }.environment(store).id(setup.id)
             } else if let file = orderedChildren.first(where: { $0["id"].string == selected })?["workspaceFile"], file != .null {
-                NativeFileBrowser(workspaceID: file["workspaceId"].string, initialFile: file, onOpenFile: openFile).environment(store).id(selected)
+                let location = file["kind"].string == "files"
+                NativeFileBrowser(workspaceID: file["workspaceId"].string, initialFile: location ? nil : file, initialLocation: location ? file : nil, onOpenFile: openFile, onOpenLocation: openFileLocation).environment(store).id(selected)
             } else if let reference = scratchTabs.first(where: { $0["tabID"].string == selected }) {
                 ScratchpadResourceTab(id: selected, reference: reference, changed: { updateScratch($0) }).id(selected)
             } else if selected.hasPrefix("chat:") { ChatView(id: String(selected.dropFirst(5)), onBack: { selected = "workspace" }, workspaceBrowserScope: scope).environment(store).id(selected) }
@@ -767,7 +793,6 @@ struct NativeWorkspaceContentView: View {
             .toolbar(NativePhonePreview.enabled && phoneChrome.controlsHidden ? .hidden : .automatic, for: .navigationBar)
             .nativeFeaturePage(projectID.flatMap { store.projectCatalog.project(id: $0, workspaceID: workspaceID)?["name"].string } ?? profile["name"].string, barHidden: NativePhonePreview.enabled)
             .sheet(isPresented: $reorder) { NativeTabReorderSheet(items: orderedChildren.filter { $0["sortId"] != .null }.map { (id: $0["id"].string, title: $0["title"].string) }) { ids in let children = orderedChildren; mutateTabs([.object(["action": .string("reorder"), "ids": .array(ids.compactMap { id in children.first { $0["id"].string == id }?["sortId"] })])]) } }
-            .sheet(item: $transferTab) { tab in NativeBrowserTransferView(tab: tab) }
             .environment(\.nativeOpenChatSetup, { request in if request.hostID == hostID { openSetup(internet: request.internet) } })
             .onAppear { let saved = store.draft(scopeKind + "-page:" + scopeID).string; page = saved.isEmpty ? (projectID != nil || !store.supportsProjects ? "Chats" : "Projects") : (saved == "Projects" && !store.supportsProjects ? "Chats" : saved) }
             .onChange(of: page) { _, value in store.setDraft(scopeKind + "-page:" + scopeID, .string(value)) }
@@ -790,15 +815,15 @@ struct NativeWorkspaceContentView: View {
         HStack(spacing: 0) {
             // The only sidebar control on iPhone and (for workspace tabs) iPad; no header bar.
             NativeSidebarButton()
-            NativeTabStrip(ids: (projectID == nil ? workspacePageNames.map { "page:" + $0 } : ["page:home"]) + orderedChildren.map { $0["id"].string }, selection: homeTabID) {
+            NativeTabStrip(ids: (projectID == nil ? workspacePageNames.map { "page:" + $0 } : ["page:home"]) + orderedChildren.map { $0["id"].string }, selection: homeTabID, revealRevision: phoneChrome.tabRevealRevision(in: scope, selection: homeTabID)) {
                 HStack(spacing: 0) {
                     // The project home scrolls with its tabs; a pinned tab costs too much width on iOS.
                     if let projectID {
-                        Button { selected = "workspace" } label: { Label(store.projectCatalog.project(id: projectID, workspaceID: workspaceID)?["name"].string ?? "Project", systemImage: "folder").lineLimit(1).frame(maxWidth: 200).padding(12).background(selected == "workspace" ? NativeTheme.accent.opacity(0.12) : .clear) }.overlay(alignment: .bottom) { Rectangle().fill(selected == "workspace" ? NativeTheme.accent : .clear).frame(height: 2) }.accessibilityIdentifier("project-pinned-tab").id("page:home")
+                        NativeTabSelectButton(id: "page:home") { selected = "workspace" } label: { Label(store.projectCatalog.project(id: projectID, workspaceID: workspaceID)?["name"].string ?? "Project", systemImage: "folder").lineLimit(1).frame(maxWidth: 200).padding(12).background(selected == "workspace" ? NativeTheme.accent.opacity(0.12) : .clear) }.overlay(alignment: .bottom) { Rectangle().fill(selected == "workspace" ? NativeTheme.accent : .clear).frame(height: 2) }.accessibilityIdentifier("project-pinned-tab").id("page:home")
                         Divider().frame(height: 24)
                     }
                     ForEach(workspacePageNames, id: \.self) { name in
-                        Button(name) { selected = "workspace"; page = name }.padding(.horizontal, 10).padding(.vertical, 12).background(selected == "workspace" && page == name ? NativeTheme.accent.opacity(0.12) : .clear).overlay(alignment: .bottom) { Rectangle().fill(selected == "workspace" && page == name ? NativeTheme.accent : .clear).frame(height: 2) }.accessibilityIdentifier("workspace-page-" + name).id("page:" + name)
+                        NativeTabSelectButton(id: "page:" + name) { selected = "workspace"; page = name } label: { Text(name) }.padding(.horizontal, 10).padding(.vertical, 12).background(selected == "workspace" && page == name ? NativeTheme.accent.opacity(0.12) : .clear).overlay(alignment: .bottom) { Rectangle().fill(selected == "workspace" && page == name ? NativeTheme.accent : .clear).frame(height: 2) }.accessibilityIdentifier("workspace-page-" + name).id("page:" + name)
                         Divider().frame(height: 24)
                     }
                     ForEach(orderedChildren, id: \.self) { child in workspaceChild(child); Divider().frame(height: 24) }
@@ -809,27 +834,40 @@ struct NativeWorkspaceContentView: View {
     }
     private func workspaceChild(_ child: JSON) -> some View {
         HStack {
-            Button { selected = child["id"].string; if child["type"].string == "browser" { shared.select(selected, in: scope) } } label: { NativeContentTabLabel(title: child["title"].string, symbol: NativeTabSymbol.name(kind: child["type"].string, chatType: child["type"].string == "chat" ? run(child["chatId"].string)["chatType"].string : "", mediaType: child["mediaType"].string), icon: child["type"].string == "browser" ? shared.browserFavicon(child["id"].string) : nil) }.lineLimit(1).frame(maxWidth: 220).accessibilityIdentifier("workspace-child-tab-" + child["id"].string).accessibilityLabel(child["title"].string).accessibilityValue(selected == child["id"].string ? "Selected" : "")
+            NativeTabSelectButton(id: child["id"].string) { selected = child["id"].string; if child["type"].string == "browser" { shared.select(selected, in: scope) } } label: { NativeContentTabLabel(title: child["title"].string, symbol: NativeTabSymbol.name(kind: child["type"].string, chatType: child["type"].string == "chat" ? run(child["chatId"].string)["chatType"].string : "", mediaType: child["mediaType"].string), icon: child["type"].string == "browser" ? shared.browserFavicon(child["id"].string) : nil) }.lineLimit(1).frame(maxWidth: 220).accessibilityIdentifier("workspace-child-tab-" + child["id"].string).accessibilityLabel(child["title"].string).accessibilityValue(selected == child["id"].string ? "Selected" : "")
             Button {
                 if child["type"].string == "chat-setup" { closeSetup(String(child["id"].string.dropFirst(6))) }
                 else if child["type"].string == "chat" { closeChat(child["chatId"].string) }
                 else if child["type"].string == "scratch" { closeScratch(child["id"].string) }
+                else if child["type"].string == "files" { store.setDraft(navigationKey + ":file-locations", .array(fileLocations.filter { $0["tabID"] != child["id"] })) }
                 else if child["type"].string == "browser" { shared.close(child["id"].string) }
                 else { mutateTabs([.object(["action": .string("close"), "id": child["sortId"]])]) }
                 if selected == child["id"].string { selected = "workspace" }
             } label: { Image(systemName: "xmark").font(.caption2) }.accessibilityLabel("Close " + child["title"].string)
         }.padding(12).background(selected == child["id"].string ? NativeTheme.accent.opacity(0.12) : .clear).overlay(alignment: .bottom) { Rectangle().fill(selected == child["id"].string ? NativeTheme.accent : .clear).frame(height: 2) }.id(child["id"].string)
-            .modifier(NativeWorkspaceChildMenu(child: child, scope: scope, hostID: hostID, onOpenMain: onOpenMain, transferTab: $transferTab))
+            .modifier(NativeWorkspaceChildMenu(child: child, scope: scope, hostID: hostID, onOpenMain: onOpenMain))
     }
     private func openManagedTab(_ tab: JSON) {
         if projectID == nil, tab["ownerScope"].string == "project" {
             let id = tab["ownerID"].string
-            let selected = tab["type"].string == "chat" ? "chat:" + tab["chatId"].string : tab["type"].string == "browser" ? (shared.tabs(in: "project:" + hostID + ":" + id).first { ($0.contentTabId ?? $0.id) == tab["id"].string }?.id ?? "remote:" + tab["id"].string) : "remote:" + tab["id"].string
+            let targetScope = "project:" + hostID + ":" + id
+            let selected = managedTabID(tab, in: targetScope)
+            phoneChrome.revealTab(selected, in: targetScope)
             var saved = store.draft("project-navigation:" + id).object; saved["selected"] = .string(selected); store.setDraft("project-navigation:" + id, .object(saved)); onOpenProject(id); return
         }
+        let target = managedTabID(tab, in: scope)
+        phoneChrome.revealTab(target, in: scope)
         if tab["type"].string == "chat" { NativeWorkspaceNavigation.openChat(tab["chatId"].string, workspaceID: workspaceID, projectID: projectID, remote: store, shared: shared) }
-        else if tab["type"].string == "browser", let browser = shared.tabs(in: scope).first(where: { ($0.contentTabId ?? $0.id) == tab["id"].string }) { shared.select(browser.id, in: scope); selected = browser.id }
-        else { selected = "remote:" + tab["id"].string }
+        else {
+            if tab["type"].string == "browser" { shared.select(target, in: scope) }
+            selected = target
+        }
+    }
+    private func managedTabID(_ tab: JSON, in scope: String) -> String {
+        if tab["type"].string == "chat" { return "chat:" + tab["chatId"].string }
+        let id = tab["id"].string
+        if tab["type"].string == "browser", let browser = shared.tabs(in: scope).first(where: { ($0.contentTabId ?? $0.id) == id }) { return browser.id }
+        return "remote:" + id
     }
     private func openFile(_ reference: JSON) {
         Task {
@@ -896,7 +934,6 @@ private struct NativeWorkspaceChildMenu: ViewModifier {
     let scope: String
     let hostID: String
     var onOpenMain: ((AggregateChat) -> Void)?
-    @Binding var transferTab: BrowserDescriptor?
     func body(content: Content) -> some View {
         if child["type"].string == "chat" {
             content.nativeChatTabActions(child["chatId"].string) {
@@ -904,7 +941,7 @@ private struct NativeWorkspaceChildMenu: ViewModifier {
             }
         } else {
             content.contextMenu {
-                if let tab = shared.tabs(in: scope).first(where: { $0.id == child["id"].string }) { NativeBrowserTabActions(id: tab.id, send: { transferTab = tab }) }
+                if let tab = shared.tabs(in: scope).first(where: { $0.id == child["id"].string }) { NativeBrowserTabActions(id: tab.id) }
             }
         }
     }
@@ -959,6 +996,32 @@ struct NativeWorkspaceCopyView: View {
     }
 }
 
+struct NativeBrowserRenameView: View {
+    @EnvironmentObject private var shared: SharedAppStore
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    let tab: BrowserDescriptor
+    @State private var name = ""
+    private var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form { TextField("Tab name", text: $name).focused($focused).submitLabel(.done).onSubmit(save) }
+                .navigationTitle("Rename tab")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).disabled(title.isEmpty) }
+                }
+                .onAppear { name = tab.customTitle ?? tab.title; focused = true }
+        }
+    }
+    private func save() {
+        guard !title.isEmpty else { return }
+        shared.renameBrowser(tab.id, title: title)
+        dismiss()
+    }
+}
+
 struct NativeBrowserTransferView: View {
     @EnvironmentObject var destinations: DestinationStore
     @EnvironmentObject var shared: SharedAppStore
@@ -967,6 +1030,7 @@ struct NativeBrowserTransferView: View {
     @State private var destination = "main"
     @State private var copy = false
     @State private var busy = false
+    init(tab: BrowserDescriptor, copy: Bool = false) { self.tab = tab; _copy = State(initialValue: copy) }
     var body: some View {
         NavigationStack {
             Form {
@@ -975,7 +1039,7 @@ struct NativeBrowserTransferView: View {
 
                 Toggle("Make a copy", isOn: $copy)
                 Text("Browser sessions stay on this device. A copy opens the address in the same browser profile; it does not copy a remote computer’s sign-in.").font(.caption).foregroundStyle(.secondary)
-            }.navigationTitle("Move tab").toolbar {
+            }.navigationTitle(copy ? "Copy tab" : "Move tab").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button(copy ? "Copy tab" : "Move tab") { transfer() }.disabled(busy || (!copy && destination == tab.scope)) }
             }.onAppear { destination = tab.scope.hasPrefix("main") ? "main" : tab.scope.hasPrefix("team") ? "team" : tab.scope }

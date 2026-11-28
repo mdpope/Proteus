@@ -18,7 +18,7 @@ function failureReason(error){
 }
 // This includes cold owner startup, signed-package inspection and full history
 // preservation. Large real profiles can finish correctly after the old minute.
-async function verifyRecovery(job,expected,{request,timeout=180000,interval=250,report=()=>{}}={}){
+async function verifyRecovery(job,expected,{request,timeout=600000,interval=250,report=()=>{}}={}){
  const started=Date.now(),end=started+timeout;let last='owner-request-failed',first=true,attempt=0;
  const progress=stage=>report({stage,attempt,startedAt:new Date(started).toISOString(),deadlineAt:new Date(end).toISOString(),lastProgressAt:new Date().toISOString(),...(attempt>1||stage==='failed'?{lastFailure:last}:{})});
  while(first||Date.now()<end){

@@ -41,8 +41,10 @@ function launch(job){
   child.unref();return child;
  }finally{fs.closeSync(log);}
 }
-function retire(file,job,{inspect=inspectPackage}={}){
+function retire(file,job,{inspect=inspectPackage,...dependencies}={}){
  const inventory=recoveryPolicy(file,job),rows=inventory.generations.slice().sort((a,b)=>a.at.localeCompare(b.at));
+ const windowsRetirement=require('./update-retirement.cjs');
+ if(windowsRetirement.pending(job))return windowsRetirement.resume(job,{inspect,...dependencies});
  if(rows.length<=2)return inventory;
  // A new full generation and the running outcome must verify before either
  // previous generation can retire. Budget the temporary third copy up front.
@@ -62,6 +64,10 @@ function retire(file,job,{inspect=inspectPackage}={}){
  const survivors=verified.slice(-2),retired=rows.filter(row=>!survivors.some(keep=>keep.id===row.id));
  if((retired.length&&verified.length<2)||!verified.some(row=>row.directory===job.recovery))throw Error('Two complete recovery generations including this update must verify before retirement.');
  if(retired.some(row=>row.eligible!==true))throw Error('An older unresolved recovery generation was preserved.');
+ if(job.platform==='win32'){
+  windowsRetirement.begin(job,inventory,retired,survivors,damaged);
+  return windowsRetirement.resume(job,{inspect,...dependencies});
+ }
  for(const row of retired){const commands=process.platform==='win32'?'':require('node:child_process').execFileSync('/bin/ps',['-ax','-o','command='],{encoding:'utf8'});if(process.platform==='win32'?require('./windows-installation.cjs').inUse(row.directory):commands.split('\n').some(command=>command.includes(row.directory+path.sep)))throw Error('A retained recovery application is in use. Finish that process before updating.');}
  const receiptFile=path.join(path.dirname(job.file),'recovery-retirement.json'),intentFile=path.join(path.dirname(job.file),'recovery-retirement-intent.json');
  if(fs.existsSync(intentFile))throw Error('A prior recovery retirement needs receipt-based reconciliation before retry.');
@@ -235,6 +241,6 @@ async function supervise(file,{inspect=inspectPackage,request=ownerRequest,launc
 }
 
 module.exports={smoke,supervise,installWindows,retire,retainGeneration,environment,ownerRequest,verifyLive,runCLI};
-function runCLI(args=process.argv.slice(2)){const [action,file]=args;if(!['arm','supervise'].includes(action)||!path.isAbsolute(file||''))throw Error('Use the bound update journal.');void (async()=>{if(action==='arm'){const job=readJob(file);const progress=phase=>{if(process.env.PROTEUS_UPDATE_READINESS_PROGRESS==='1')process.send?.({readiness:{jobId:job.id,phase}});};progress('journal-read');if(job.phase!=='waiting-for-idle')throw Error('This update is not waiting for handoff.');progress('candidate-verification');verifyCandidate(job,'readiness');progress('candidate-verified');writeJob(file,{helperPid:process.pid});process.send?.({ready:job.id});process.disconnect?.();await until(()=>{const phase=readJob(file).phase;if(['prepared','cancelled'].includes(phase))throw Error('The handoff was cancelled before shutdown.');return phase==='stopping';},60000,'host handoff');}return supervise(file);})().catch(error=>{console.error(error.message);process.exitCode=1;});}
+function runCLI(args=process.argv.slice(2)){const [action,file]=args;if(!['arm','supervise'].includes(action)||!path.isAbsolute(file||''))throw Error('Use the bound update journal.');void (async()=>{if(action==='arm'){const job=readJob(file);const progress=phase=>{if(process.env.PROTEUS_UPDATE_READINESS_PROGRESS==='1')process.send?.({readiness:{jobId:job.id,phase}});};progress('journal-read');if(job.phase!=='waiting-for-idle')throw Error('This update is not waiting for handoff.');progress('candidate-verification');verifyCandidate(job,'readiness');progress('candidate-verified');writeJob(file,{helperPid:process.pid});process.send?.({ready:job.id});process.disconnect?.();await until(()=>{const phase=readJob(file).phase;if(['prepared','cancelled'].includes(phase))throw Error('The handoff was cancelled before shutdown.');return phase==='stopping';},600000,'host handoff');}return supervise(file);})().catch(error=>{console.error(error.message);process.exitCode=1;});}
 
 if(require.main===module)runCLI();

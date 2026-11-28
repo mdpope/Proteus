@@ -62,7 +62,10 @@ struct ChatReturnKey: ViewModifier {
     @Binding var text: String
     let submit: () -> Void
     @State private var shiftedReturnAt = Date.distantPast
-    func body(content: Content) -> some View {
+    @ViewBuilder func body(content: Content) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            content
+        } else {
         content.submitLabel(.send).onSubmit(submit)
             .onKeyPress(keys: [.return], phases: .down) { press in
                 if press.modifiers.contains(.shift) {
@@ -78,6 +81,7 @@ struct ChatReturnKey: ViewModifier {
                 text = before
                 submit()
             }
+        }
     }
 }
 
@@ -146,7 +150,7 @@ private struct NativeAttachmentIssue: View {
     let remove: () -> Void
     var body: some View {
         HStack(spacing: 8) {
-            Label(count == 1 ? "Attachment unavailable. Choose it again or remove it." : "\(count) attachments unavailable. Choose again or remove them.", systemImage: "exclamationmark.triangle")
+            Label(count == 1 ? "A draft attachment needs to be reattached or removed." : "\(count) draft attachments need to be reattached or removed.", systemImage: "exclamationmark.triangle")
                 .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button(action: remove) { Text("Remove").frame(minHeight: 44) }.buttonStyle(.bordered).font(.caption)
@@ -206,10 +210,13 @@ struct NewChatView: View {
     @State private var sending = false
     @State private var startProgress: NativeUploadProgress?
     @State private var loading = true
+    @FocusState private var promptFocused: Bool
     @State private var photoPicker = false
     @State private var filePicker = false
     @State private var previewAttachment: NativeDraftAttachment?
     @State private var confirmAttachmentStart = false
+    @State private var workspaceReferences: [JSON] = []
+    @State private var workspaceReferenceOwner: String?
     private var attachmentScope: String { "\(draftKey):\(store.connection?.hostId ?? "local")" }
     private var attachments: [NativeDraftAttachment] { shared.draftAttachments[attachmentScope] ?? [] }
     private var missingAttachments: [JSON] { missingAttachmentRecords(store: store, draftKey: draftKey + "-attachments", items: attachments) }
@@ -231,13 +238,13 @@ struct NewChatView: View {
     }) }
     private var providerName: String { nativeProviderName(provider) }
     private func submitPrompt() {
-        guard !sending, !loading, (!prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty) else { return }
-        if attachments.isEmpty { start() } else { confirmAttachmentStart = true }
+        guard !sending, !loading, (!prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || !workspaceReferences.isEmpty) else { return }
+        if attachments.isEmpty && workspaceReferences.isEmpty { start() } else { confirmAttachmentStart = true }
     }
     private var promptField: some View {
         TextField("What would you like to work on?", text: syncedPrompt, axis: .vertical)
             .lineLimit(4...10).modifier(ChatReturnKey(text: syncedPrompt, submit: submitPrompt))
-            .accessibilityIdentifier("chat-prompt")
+            .focused($promptFocused).accessibilityIdentifier("chat-prompt")
     }
     var body: some View {
         NavigationStack {
@@ -247,10 +254,19 @@ struct NewChatView: View {
                     promptField
                 }
                 Section("Attachments") {
+                    if store.stateValue("capabilities").array.contains(.string("chat.file-references.v1")) {
+                        Button("Paste workspace reference", systemImage: "doc.on.clipboard") {
+                            let owner = store.connection?.hostId
+                            workspaceReferences = NativeReferenceClipboard.entries(for: owner)
+                            workspaceReferenceOwner = owner
+                            if workspaceReferences.isEmpty { store.error = "Copy a file or folder in Workspace Files on this chat’s computer first." }
+                        }
+                        NativeReferenceDraft(items: $workspaceReferences)
+                    }
                     HStack {
                     Menu {
-                        Button("Choose files", systemImage: "folder") { filePicker = false; Task { @MainActor in try? await Task.sleep(for: .milliseconds(250)); filePicker = true } }
-                        Button("Choose photos", systemImage: "photo") { photoPicker = false; Task { @MainActor in try? await Task.sleep(for: .milliseconds(250)); photoPicker = true } }
+                        Button("Choose files", systemImage: "folder") { promptFocused = false; filePicker = true }
+                        Button("Choose photos", systemImage: "photo") { promptFocused = false; photoPicker = true }
                     } label: { Label("Attach files or photos", systemImage: "paperclip").font(.subheadline) }
                         .accessibilityIdentifier("new-chat-attach")
                         .disabled(!attachmentsEnabled)
@@ -292,11 +308,11 @@ struct NewChatView: View {
                         }.accessibilityElement(children: .combine).accessibilityIdentifier("chat-start-upload-progress")
                     }
                 }
-                if internet { Section { LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) { ForEach(store.stateValue("providerStatuses").object.keys.sorted().filter { !["local-process", "rehearsal"].contains($0) }, id: \.self) { id in Button { searchWith(id) } label: { Text(nativeProviderName(id)).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity, minHeight: 44) }.buttonStyle(.bordered).accessibilityLabel("Search with " + nativeProviderName(id)).disabled((prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty) || sending || !store.connected) } } } header: { Text("Search with") } }
+                if internet { Section { LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) { ForEach(store.stateValue("providerStatuses").object.keys.sorted().filter { !["local-process", "rehearsal"].contains($0) }, id: \.self) { id in Button { searchWith(id) } label: { Text(nativeProviderName(id)).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity, minHeight: 44) }.buttonStyle(.bordered).accessibilityLabel("Search with " + nativeProviderName(id)).disabled((prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && workspaceReferences.isEmpty) || sending || !store.connected) } } } header: { Text("Search with") } }
                 if startIntent != .null { Section { Text("Start awaiting confirmation. Retry uses the same request and saved choices.").font(.caption) } }; if let error = store.error { Section { Text(error).foregroundStyle(.orange) } }
             }.scrollDismissesKeyboard(.interactively).disabled(loading || sending || startIntent != .null).accessibilityIdentifier("new-chat-form").navigationTitle(internet ? "Internet Search" : "New chat").toolbar {
                 ToolbarItem(placement: .cancellationAction) { HStack { if NativePhonePreview.enabled && onCancel != nil && lockedWorkspaceID == nil { NativeSidebarButton() }; Button("Cancel") { if let onCancel { onCancel() } else { dismiss() } } } }
-                ToolbarItem(placement: .confirmationAction) { if !internet || startIntent != .null { Button { if startIntent != .null || attachments.isEmpty { start() } else { confirmAttachmentStart = true } } label: { if sending { ProgressView() } else { Image(systemName: "arrow.up").font(.system(size: 19, weight: .semibold)).frame(width: 36, height: 36).background(NativeTheme.accent).foregroundStyle(NativeTheme.background).clipShape(Circle()) } }.disabled(loading || sending || !store.connected || (startIntent == .null && ((prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty) || workspace.isEmpty || (provider != "rehearsal" && model.isEmpty) || providerChoice?.available == false || !missingAttachments.isEmpty || (!attachments.isEmpty && (!attachmentsEnabled || hasUnsupportedAttachment))))).accessibilityLabel("Start chat").accessibilityIdentifier("start-chat") } }
+                ToolbarItem(placement: .confirmationAction) { if !internet || startIntent != .null { Button { if startIntent != .null || attachments.isEmpty && workspaceReferences.isEmpty { start() } else { confirmAttachmentStart = true } } label: { if sending { ProgressView() } else { Image(systemName: "arrow.up").font(.system(size: 19, weight: .semibold)).frame(width: 36, height: 36).background(NativeTheme.accent).foregroundStyle(NativeTheme.background).clipShape(Circle()) } }.disabled(loading || sending || !store.connected || (startIntent == .null && ((prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && workspaceReferences.isEmpty) || workspace.isEmpty || (provider != "rehearsal" && model.isEmpty) || providerChoice?.available == false || !missingAttachments.isEmpty || (!attachments.isEmpty && (!attachmentsEnabled || hasUnsupportedAttachment))))).accessibilityLabel("Start chat").accessibilityIdentifier("start-chat") } }
             }.onChange(of: workspace) { _, _ in if !loading { applyWorkspaceDefaults(); project = lockedProjectID ?? store.projectCatalog.defaultProject(in: workspace)?["id"].string ?? "" } }.onChange(of: draftValue) { _, value in if !loading { store.setDraft(draftKey, value) } }.onChange(of: prompt) { _, value in if !loading && !sending && value != sharedText.receivedText && nativeTextAttachmentRequired(value) { if addAttachment(Data(value.utf8), name: "Pasted text.txt", mediaType: "text/plain") { prompt = "[Attached: Pasted text.txt]" } } } .onChange(of: provider) { old, value in if !loading && old != value { model = ""; effort = ""; contextTier = "default"; serviceTier = "" }; if value != "rehearsal" { Task { await store.loadModels(provider: value) } } }.task { await store.refresh(); guard !Task.isCancelled else { return }; workspace = store.stateValue("context")["defaultWorkspaceId"].string; provider = store.stateValue("defaults")["provider"].string; model = store.stateValue("defaults")["model"].string; effort = store.stateValue("defaults")["reasoningEffort"].string; serviceTier = store.stateValue("defaults")["serviceTier"].string; contextTier = store.stateValue("defaults")["contextTier"].string.isEmpty ? "default" : store.stateValue("defaults")["contextTier"].string; applyWorkspaceDefaults(); if let saved = store.drafts[draftKey] { restore(saved) }; if let lockedWorkspaceID { workspace = lockedWorkspaceID; selected = []; agent = ""; includeDefaults = true }; project = lockedProjectID ?? (project.isEmpty ? store.projectCatalog.defaultProject(in: workspace)?["id"].string ?? "" : project); if provider != "rehearsal" { await store.loadModels(provider: provider) }; guard !Task.isCancelled else { return }; loading = false }
             .onChange(of: prompt) { _, value in sharedText.changed(value) }
             .task(id: loading) {
@@ -307,8 +323,8 @@ struct NewChatView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { NativeDraftSyncStatus(sync: sharedText).padding(.horizontal) }
             .sheet(isPresented: $photoPicker) { NativePhotoSelection(limit: NativeAttachmentBudget.maxFiles - attachments.count) { results in photoPicker = false; if !results.isEmpty { Task { await importPhotos(results) } } } }
             .fileImporter(isPresented: $filePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in if case .success(let urls) = result { for url in urls { if !importFile(url) { break } } } else if case .failure(let error) = result { store.error = error.localizedDescription } }
-            .sheet(item: $previewAttachment) { item in AttachmentPreview(attachment: item, siblings: attachments) { previewAttachment = nil } }
-            .sheet(isPresented: $confirmAttachmentStart) { AttachmentSendReview(attachments: attachments, providerName: providerName, hostName: store.displayName) { confirmAttachmentStart = false; start() } }
+            .nativeAttachmentViewer(item: $previewAttachment) { item in AttachmentPreview(attachment: item, siblings: attachments) { previewAttachment = nil } }
+            .sheet(isPresented: $confirmAttachmentStart) { AttachmentSendReview(attachments: attachments, providerName: providerName, hostName: store.displayName, references: workspaceReferences) { confirmAttachmentStart = false; start() } }
         }
     }
     private func applyWorkspaceDefaults() {
@@ -339,6 +355,10 @@ struct NewChatView: View {
                 if store.supportsProjects && !project.isEmpty { values["projectId"] = .string(project) }
                 if lockedWorkspaceID != nil && draftKey.hasPrefix("chat-setup:") {
                     values["setupId"] = .string(String(draftKey.dropFirst(11))); values["setupScope"] = .string(lockedProjectID == nil ? "workspace" : "project"); values["setupScopeId"] = .string(lockedProjectID ?? lockedWorkspaceID ?? "")
+                }
+                if !workspaceReferences.isEmpty {
+                    guard workspaceReferenceOwner == store.connection?.hostId else { throw RemoteError(message: "The chat computer changed. Copy the references again from its Files view.") }
+                    values["fileReferences"] = .array(workspaceReferences)
                 }
                 if startIntent == .null && !attachments.isEmpty {
                     guard attachmentsEnabled else { throw RemoteError(message: "\(store.displayName) has not enabled approved attachments.") }
@@ -417,7 +437,7 @@ struct NewChatView: View {
     }
     @discardableResult private func importFile(_ url: URL) -> Bool {
         let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let types = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "pdf": "application/pdf", "txt": "text/plain"]
+        let types = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "heic": "image/heic", "heif": "image/heif", "pdf": "application/pdf", "txt": "text/plain"]
         let mediaType = types[url.pathExtension.lowercased()] ?? "application/octet-stream"
         do { let values = try url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey]); return addAttachment(try NativeAttachmentBudget.mappedCopy(of: url), name: url.lastPathComponent, mediaType: mediaType, createdAt: values.creationDate.map { ISO8601DateFormatter().string(from: $0) }, modifiedAt: values.contentModificationDate.map { ISO8601DateFormatter().string(from: $0) }) }
         catch { store.error = error.localizedDescription; return false }
@@ -513,6 +533,7 @@ private struct ChatDocumentTab: Identifiable {
     var relativePath: String? = nil
     var fileCreatedAt = ""
     var fileModifiedAt = ""
+    var displayPath = ""
 }
 
 @MainActor final class NativeReplyDraft: ObservableObject {
@@ -594,6 +615,8 @@ struct ChatView: View {
     private var embedded: Bool { workspaceBrowserScope != nil }
     @State private var selectedAgent: String?
     @State private var replyDraft = NativeReplyDraft()
+    @State private var liveActivity = ""
+    @State private var handledLiveActivity = ""
     private var text: String {
         get { replyDraft.text }
         nonmutating set { replyDraft.text = newValue }
@@ -654,6 +677,8 @@ struct ChatView: View {
     @State private var filePicker = false
     @State private var previewAttachment: NativeDraftAttachment?
     @State private var confirmAttachmentSend = false
+    @State private var workspaceReferences: [JSON] = []
+    @State private var workspaceReferenceOwner: String?
     @State private var attachmentSendMode = "queue"
     @State private var questionAttachmentSubmission: JSON = .null
     @State private var questionRevealTask: Task<Void, Never>?
@@ -747,12 +772,21 @@ struct ChatView: View {
     private var active: Bool { ["running", "queued", "awaiting_input"].contains(run["status"].string) }
     private var contentRefreshIdentity: String { chatBrowserScope + ":" + String(phoneAreaActive) + ":" + String(describing: scenePhase) }
     private var chatBrowserScope: String { "chat:\(store.connection?.hostId ?? "local"):\(id)" }
+    private var overviewContentID: String {
+        guard let resourceDocumentID else { return chatBrowserScope }
+        return "document:\(store.connection?.hostId ?? "local"):\(resourceDocumentID)"
+    }
     private var resourceScope: String { workspaceBrowserScope ?? chatBrowserScope }
     private var attachmentDraftKey: String { pending["type"].string == "question" && !inlinePendingQuestion ? "question-attachments:" + id + ":" + pending["id"].string : "reply-attachments:" + id }
     private var attachmentScope: String { pending["type"].string == "question" && !inlinePendingQuestion ? chatBrowserScope + ":" + pending["id"].string : chatBrowserScope }
     private var supportedAttachmentTypes: [String] { store.state[pending["type"].string == "question" && !inlinePendingQuestion ? "questionAttachmentMediaTypes" : "attachmentMediaTypes"][run["schedule"]["provider"].string].array.map(\.string) }
     private var attachmentsEnabled: Bool { store.stateValue("capabilities").array.contains(.string("chat.attachments.v1")) && !supportedAttachmentTypes.isEmpty }
-    private var attachments: [NativeDraftAttachment] { shared.draftAttachments[attachmentScope] ?? [] }
+    private var attachments: [NativeDraftAttachment] {
+        let items = shared.draftAttachments[attachmentScope] ?? []
+        guard !items.isEmpty else { return [] }
+        let stored = Set(attachmentRecords(store: store, draftKey: attachmentDraftKey).map { $0["id"].string })
+        return items.filter { stored.contains($0.id) }
+    }
     private var canSteerAttachments: Bool { let types = run["chatControls"]["steeringMediaTypes"].array.map(\.string); return attachments.allSatisfy { types.contains($0.mediaType) } }
     private var missingAttachments: [JSON] { missingAttachmentRecords(store: store, draftKey: attachmentDraftKey, items: attachments) }
     @ViewBuilder private var scrollFixtureControls: some View {
@@ -782,11 +816,12 @@ struct ChatView: View {
     }
     private var chatLayout: some View {
         VStack(spacing: 0) {
-            // No chat header: its actions are on the chat tab (press and hold), and the
-            // project/tab bars own navigation. Only compact iPad split views keep Back.
-            if sizeClass != .regular && !NativePhonePreview.enabled && !embedded { compactHeader }
             if NativePhonePreview.enabled && resourceDocumentID == nil { phoneChatNavigation }
+            if selectedChild == "chat" { conversationHeading }
             if selectedChild == "chat" && pageSearch.visible { HStack { Spacer(minLength: 0); NativePageFindBar(search: pageSearch, loadedOnly: true) }.padding(8) }
+            if selectedChild == "chat", !liveActivity.isEmpty, liveActivity != handledLiveActivity {
+                HStack { Spacer(); Button("Watch live", systemImage: "play.rectangle") { selectConversationMode("live") } }.font(.caption).padding(.horizontal)
+            }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--history-diagnostics") {
                 Text("\(renderedEventStart):\(visibleEventIndices.count)").accessibilityIdentifier("history-window")
@@ -813,9 +848,9 @@ struct ChatView: View {
                 NativeSubagentConversation(parentID: id, summaries: run["subagents"].array, selected: Binding(get: { self.selectedAgent ?? selectedAgent }, set: { self.selectedAgent = $0 }))
             }
             else if selectedChild == "chat" { conversation }
-            else if selectedChild == "live" { LiveBrowserView(chatID: id, modeStatus: NativePhonePreview.enabled ? nil : AnyView(composerStatus)).environment(store) }
+            else if selectedChild == "live" { LiveBrowserView(chatID: id, showChat: { selectConversationMode("chat") }).environment(store) }
             else if resourceDocumentID != nil, let document = documents.first(where: { $0.id == selectedChild }) {
-                ChatDocumentReader(document: document, store: store, runID: id, requestLatest: {
+                ChatDocumentReader(document: document, store: store, runID: id, workspaceID: run["workspaceId"].string.isEmpty ? run["context"]["workspaceId"].string : run["workspaceId"].string, requestLatest: {
                     if document.requestID.hasPrefix("preview:") {
                         Task { await shared.reloadPreview(document.id, scope: resourceScope, remote: store, chatID: id) }
                     } else if let parentID = document.parentID, let relativePath = document.relativePath {
@@ -832,7 +867,7 @@ struct ChatView: View {
     var body: some View {
         AnyView(chatLayout).environment(\.nativeBrowserContainer, workspaceBrowserScope ?? "main").onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in let available = max(160, height - 88); if abs(composerAvailableHeight - available) > 1 { composerAvailableHeight = available } }.background(NativeTheme.background).navigationBarBackButtonHidden(true).toolbar(.hidden, for: .navigationBar)
         .modifier(NativePhoneBackNavigation())
-        .background { if NativeDesignPreview.enabled && phoneAreaActive { NativePhoneSurface(chrome: phoneChrome, overviewEnabled: !shared.tabs(in: chatBrowserScope).contains(where: { $0.id == selectedChild })) } }
+        .background { if NativeDesignPreview.enabled && phoneAreaActive { NativePhoneSurface(chrome: phoneChrome, contentID: overviewContentID, overviewEnabled: !shared.tabs(in: chatBrowserScope).contains(where: { $0.id == selectedChild })) } }
         .onChange(of: selectedChild) { _, _ in if NativeDesignPreview.enabled { registerPhoneTab() } }
         .onChange(of: phoneAreaActive) { _, active in if NativePhonePreview.enabled && active { phoneChrome.browserOwnsBack = false; registerPhoneTab() } }
         // A project chat swipes back to its project home; unassigned iPhone chats use UIKit's pop.
@@ -847,6 +882,20 @@ struct ChatView: View {
                 guard !Task.isCancelled else { return }
                 await shared.refreshPreviews(scope: resourceScope, remote: store, chatID: id)
                 try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        .task(id: "\(id):\(store.connected):\(scenePhase):\(phoneAreaActive):\(run["status"].string)") {
+            guard resourceDocumentID == nil, store.connected, scenePhase == .active, (!NativePhonePreview.enabled || phoneAreaActive), ["running", "awaiting_input"].contains(run["status"].string), store.stateValue("capabilities").array.contains(.string("browser.live.v1")) else { liveActivity = ""; return }
+            while !Task.isCancelled {
+                do {
+                    let tabs = try await store.request("browser.live.list", ["id": .string(id)])["tabs"].array
+                    try Task.checkCancellation()
+                    liveActivity = tabs.max { $0["playwrightActivity"]["at"].int < $1["playwrightActivity"]["at"].int }?["playwrightActivity"]["id"].string ?? ""
+                    if selectedChild == "chat", !liveActivity.isEmpty, liveActivity != handledLiveActivity, followLatest, !editingAnswer, !userReadingGesture, !busy, run["pending"] == .null, !pageSearch.visible {
+                        selectConversationMode("live")
+                    }
+                } catch { if !Task.isCancelled { liveActivity = "" }; return }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
         }
         .onAppear {
@@ -867,8 +916,11 @@ struct ChatView: View {
             }
             .sheet(isPresented: $photoPicker) { NativePhotoSelection(limit: NativeAttachmentBudget.maxFiles - attachments.count) { results in photoPicker = false; if !results.isEmpty { Task { await importPhotos(results) } } } }
             .fileImporter(isPresented: $filePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in if case .success(let urls) = result { for url in urls { if !importFile(url) { break } } } else if case .failure(let error) = result { store.error = error.localizedDescription } }
-            .sheet(item: $previewAttachment) { attachment in AttachmentPreview(attachment: attachment, siblings: attachments) { previewAttachment = nil } }
-            .sheet(isPresented: $confirmAttachmentSend) { AttachmentSendReview(attachments: attachments, providerName: providerName, hostName: store.displayName) { confirmAttachmentSend = false; Task { await sendAttachments() } } }
+            .nativeAttachmentViewer(item: $previewAttachment) { attachment in AttachmentPreview(attachment: attachment, siblings: attachments) { previewAttachment = nil } }
+            .sheet(isPresented: $confirmAttachmentSend) { AttachmentSendReview(attachments: attachments, providerName: providerName, hostName: store.displayName, references: attachmentSendMode == "answer" ? [] : workspaceReferences) {
+                confirmAttachmentSend = false
+                if attachments.isEmpty { sendReferences() } else { Task { await sendAttachments() } }
+            } }
             .alert("Rename tab", isPresented: Binding(get: { renameChildID != nil }, set: { if !$0 { renameChildID = nil } })) {
                 TextField("Tab name", text: $renameChildTitle)
                 Button("Save") { if let childID = renameChildID { if shared.tabs(in: chatBrowserScope).contains(where: { $0.id == childID }) { shared.renameBrowser(childID, title: renameChildTitle) } else { shared.renameDocument(childID, title: renameChildTitle, in: chatBrowserScope) } }; renameChildID = nil }
@@ -884,6 +936,14 @@ struct ChatView: View {
             .alert("Proteus", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) { Button("OK") { store.error = nil } } message: { Text(store.error ?? "") }
 
             .onChange(of: desiredDraftKey) { _, key in composerDraftKey = key; replyDraft.activate(store: store, key: key) }
+            .onChange(of: store.draft(attachmentDraftKey)) { previous, current in
+                if let items = shared.draftAttachments[attachmentScope], items.count != attachments.count {
+                    shared.draftAttachments[attachmentScope] = attachments
+                }
+                if current == .null && previous.array.contains(where: { !$0["submittedMessageId"].string.isEmpty }) {
+                    attachmentFailure = ""
+                }
+            }
             .sheet(isPresented: $reorderTabs) { NativeTabReorderSheet(items: shared.orderedChatChildren(in: chatBrowserScope, documentIDs: documents.map(\.id)).map { child in (id: child, title: shared.tabs(in: chatBrowserScope).first { $0.id == child }?.title ?? documents.first { $0.id == child }?.title ?? "Tab") }) { ids in shared.reorderChatChildren(ids, in: chatBrowserScope, documentIDs: documents.map(\.id)) } }
             .task(id: id + ":" + contentRefreshIdentity) {
                 guard scenePhase == .active, !NativePhonePreview.enabled || phoneAreaActive else {
@@ -913,7 +973,7 @@ struct ChatView: View {
         shared.documents(in: resourceScope).map { descriptor in
             let existing = documents.first { $0.id == descriptor.id }
             let session = shared.documentSession(for: descriptor.id, in: resourceScope)
-            return ChatDocumentTab(id: descriptor.id, title: descriptor.title, version: session?.version ?? existing?.version ?? "", content: shared.content(for: descriptor.id, in: resourceScope) ?? existing?.content, mediaType: descriptor.mediaType, readAt: session?.readAt ?? existing?.readAt ?? "", requestID: session?.requestID ?? existing?.requestID ?? (descriptor.previewSource == nil ? "" : "preview:" + descriptor.id), assets: session?.assets ?? existing?.assets ?? [], links: session?.links ?? existing?.links ?? [], assetDataURLs: session?.assetDataURLs ?? existing?.assetDataURLs ?? [:], parentID: descriptor.parentID, relativePath: descriptor.relativePath, fileCreatedAt: session?.fileCreatedAt ?? existing?.fileCreatedAt ?? "", fileModifiedAt: session?.fileModifiedAt ?? existing?.fileModifiedAt ?? "")
+            return ChatDocumentTab(id: descriptor.id, title: descriptor.title, version: session?.version ?? existing?.version ?? "", content: shared.content(for: descriptor.id, in: resourceScope) ?? existing?.content, mediaType: descriptor.mediaType, readAt: session?.readAt ?? existing?.readAt ?? "", requestID: session?.requestID ?? existing?.requestID ?? (descriptor.previewSource == nil ? "" : "preview:" + descriptor.id), assets: session?.assets ?? existing?.assets ?? [], links: session?.links ?? existing?.links ?? [], assetDataURLs: session?.assetDataURLs ?? existing?.assetDataURLs ?? [:], parentID: descriptor.parentID, relativePath: descriptor.relativePath, fileCreatedAt: session?.fileCreatedAt ?? existing?.fileCreatedAt ?? "", fileModifiedAt: session?.fileModifiedAt ?? existing?.fileModifiedAt ?? "", displayPath: session?.displayPath ?? existing?.displayPath ?? "")
         }
     }
     private func registerPhoneTab() {
@@ -941,17 +1001,38 @@ struct ChatView: View {
             }.font(.caption).padding(.horizontal, 8)
             Spacer(minLength: 0)
             Button { phoneChrome.showTabs?() } label: { NativeTabOverviewIcon().frame(width: 44, height: 44) }.accessibilityLabel("Tab overview").accessibilityIdentifier("chat-tab-overview")
-            chatActions
+            if selectedChild != "chat" { chatActions }
         }.buttonStyle(.plain).nativeTabBar().accessibilityElement(children: .contain).accessibilityIdentifier("phone-chat-navigation")
     }
-    private var compactHeader: some View {
-        HStack(spacing: 4) {
-            if !NativePhonePreview.enabled && !embedded { Button { returnToChats() } label: { Image(systemName: "chevron.left").font(.system(size: 19, weight: .medium)).frame(width: 44, height: 44).contentShape(Rectangle()) }.frame(width: 44, height: 44).contentShape(Rectangle()).accessibilityLabel("Back to Chats").accessibilityIdentifier("chat-back") }
-            if NativePhonePreview.enabled { Button { phoneChrome.drawer = true } label: { Image(systemName: "sidebar.left").frame(width: 44, height: 44) }.accessibilityLabel("App navigation").accessibilityIdentifier("phone-app-navigation") }
-            Text(run["title"].string.isEmpty ? "Conversation" : run["title"].string).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("chat-header-title")
-            chatActions
-            if NativePhonePreview.enabled { NativeMainTabAdd() }
-        }.nativeAdjacentTabSwipe().buttonStyle(.plain).padding(.horizontal, NativePhonePreview.enabled || !embedded ? 4 : 12).frame(height: 44).background(NativeTheme.surface)
+    private var conversationHeading: some View {
+        let workspaceID = run["workspaceId"].string
+        let workspace = store.stateValue("context")["workspaces"].array.first { $0["id"].string == workspaceID }?["name"].string ?? ""
+        let project = store.projectCatalog.project(id: run["projectId"].string, workspaceID: workspaceID)?["name"].string ?? ""
+        let trail = [workspace, project].filter { !$0.isEmpty }.joined(separator: " › ")
+        let lastMessage = run["events"].array.last { event in
+            ["user", "assistant", "feedback"].contains(event["role"].string) && !["queued", "removed", "sending", "failed"].contains(event["data"]["delivery"]["state"].string)
+        }
+        let provider = nativeProviderName(run["provider"].string.isEmpty ? run["schedule"]["provider"].string : run["provider"].string)
+        let nextModel = run["nextModelOptions"]["model"].string
+        let details = [NativeChatTimestamp.date(run["createdAt"].string).map { "Created " + nativeTimestamp($0) } ?? "",
+                       NativeChatTimestamp.date(lastMessage?["at"].string ?? "").map { "Last message " + nativeTimestamp($0) } ?? "",
+                       provider, nextModel.isEmpty ? run["schedule"]["model"].string : nextModel].filter { !$0.isEmpty }.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 0) {
+            Text((trail.isEmpty ? store.displayName : trail) + " · " + String(id.prefix(8))).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            HStack(spacing: 4) {
+                if sizeClass != .regular && !NativePhonePreview.enabled && !embedded {
+                    Button("Back to Chats", systemImage: "chevron.left", action: returnToChats).labelStyle(.iconOnly).accessibilityIdentifier("chat-back")
+                }
+                Text(run["title"].string.isEmpty ? "Conversation" : run["title"].string).font(.title3.bold()).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("chat-header-title")
+                if !run["status"].string.isEmpty { Text(run["status"].string.replacingOccurrences(of: "_", with: " ").capitalized).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                chatActions
+            }
+            HStack(spacing: 8) {
+                Text(details).font(.caption).foregroundStyle(.secondary).lineLimit(1).accessibilityLabel(details)
+                Spacer(minLength: 0)
+                NativeDraftSyncBadge(sync: replyDraft.sharedText).fixedSize()
+            }
+        }.buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 5).background(NativeTheme.background)
     }
     private var chatActions: some View {
             Menu {
@@ -976,7 +1057,7 @@ struct ChatView: View {
         guard key == run["liveMessages"].object.keys.sorted().first, let turn = run["turns"].array.last else { return .null }
         return run["events"].array.contains { $0["role"].string == "assistant" && $0["data"]["turnId"].string == turn["id"].string && !$0["text"].string.isEmpty } ? .null : turn
     }
-    private var conversation: some View {
+    @ViewBuilder private var conversation: some View {
         let presentationStart = renderedEventStart
         let recovery = ["chat", "scheduled", "manual", "schedule"].contains(run["trigger"].string) && run["chatControls"]["recovery"].bool ? NativeChatRecoveryState.read(run) : nil
         // Derive question and turn associations once per presentation update,
@@ -989,7 +1070,7 @@ struct ChatView: View {
             let key = item.element["data"]["turnId"].string
             if !key.isEmpty, item.element["role"].string == "assistant", !item.element["text"].string.isEmpty, result[key] == nil { result[key] = item.offset }
         }
-        return ScrollViewReader { proxy in
+        let history = ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if run["status"].string == "queued" { Text(run["queueReason"].string.isEmpty ? "Preparing this chat…" : run["queueReason"].string).font(.caption).foregroundStyle(.secondary) }
@@ -1006,7 +1087,7 @@ struct ChatView: View {
                             ChatActivityGroupView(events: activityGroup(startingAt: index), hostName: store.stateValue("hostName").string, runID: id, runStatus: run["status"].string, search: pageSearch, eventStart: absoluteIndex)
                         } else if event["role"].string != "assistant" || !event["text"].string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             if !event["data"]["delivery"]["state"].string.isEmpty { Text(event["data"]["delivery"]["state"].string.capitalized).font(.caption2).foregroundStyle(.teal) }
-                            MessageView(role: event["role"].string == "assistant" ? assistantName(event) : event["role"].string, text: NativeUserQuestion.presentationText(event["text"].string, questions: eventQuestions), runID: id, timestamp: event["timestamp"].string.isEmpty ? event["at"].string : event["timestamp"].string, turn: firstAssistant[event["data"]["turnId"].string] == index ? turns[event["data"]["turnId"].string] ?? .null : .null, actionID: MessageActions.eligible(event) ? "\(store.connection?.hostId ?? "local"):\(id):\(absoluteIndex):\(event["at"].string)" : nil, sentAttachments: event["data"]["attachments"].array, onDocumentLink: event["role"].string == "assistant" ? { source in openDocument(source) } : nil, search: pageSearch, searchKey: absoluteIndex, renderViewport: scrollMeasurements.renderViewport, questionContent: eventQuestions.isEmpty ? nil : AnyView(VStack(alignment: .leading, spacing: 0) {
+                            MessageView(role: event["role"].string == "assistant" ? assistantName(event) : event["role"].string, text: NativeUserQuestion.presentationText(event["text"].string, questions: eventQuestions), runID: id, timestamp: event["timestamp"].string.isEmpty ? event["at"].string : event["timestamp"].string, turn: firstAssistant[event["data"]["turnId"].string] == index ? turns[event["data"]["turnId"].string] ?? .null : .null, actionID: MessageActions.eligible(event) ? "\(store.connection?.hostId ?? "local"):\(id):\(absoluteIndex):\(event["at"].string)" : nil, sentAttachments: event["data"]["attachments"].array, workspaceReferences: event["data"]["delivery"]["state"].string == "removed" ? [] : event["data"]["fileReferences"].array, onDocumentLink: event["role"].string == "assistant" ? { source in openDocument(source) } : nil, search: pageSearch, searchKey: absoluteIndex, renderViewport: scrollMeasurements.renderViewport, questionContent: eventQuestions.isEmpty ? nil : AnyView(VStack(alignment: .leading, spacing: 0) {
                             ForEach(eventQuestions) { question in
                                 NativeUserQuestionCard(question: question, showHeading: questionFocus?.id == question.id || !question.promptVisible(in: event["text"].string, among: eventQuestions.count), chatID: id, focusRequest: questionFocus?.id == question.id ? questionFocus?.request : nil, focusChanged: { focused in
                                     if focused { focusedQuestionID = question.id }
@@ -1067,11 +1148,10 @@ struct ChatView: View {
                         Text(NativeChatLink.attributed(pending["question"].string))
                         if pending["details"] != .null { PermissionRequestSummary(request: pending["details"]); DisclosureGroup("Request details") { Text(pending["details"].pretty).font(.caption.monospaced()).textSelection(.enabled) } }
                         if pending["type"].string == "permission" {
-                            Text("Approve once applies only to this request on \(store.displayName). Saved workspace choices survive restart and affect matching chats and schedules until revoked.").font(.caption).foregroundStyle(.secondary)
-                            HStack { Button("Deny", role: .destructive) { answer("deny") }; Button(pending["details"]["kind"].string == "folder-access" ? "Add folder to this chat" : "Approve once") { answer("approve") }.buttonStyle(.borderedProminent) }
+                            Text("Allow once applies to this request on \(store.displayName). Remembered permissions keep the scope you select.").font(.caption).foregroundStyle(.secondary)
+                            CompactPermissionActions(pending: pending, answer: answer)
                             if pending["details"]["kind"].string != "folder-access" { PendingChatApprovalView(run: run) }
                             if !pending["permissionReason"].string.isEmpty { Text(pending["permissionReason"].string).font(.caption).foregroundStyle(.secondary) }
-                            ForEach(pending["permissionChoices"].array, id: \.self) { choice in Button(choice["label"].string) { answer(choice["value"].string) } }
                         } else if pending["type"].string == "question" {
                             ForEach(pending["choices"].array, id: \.self) { choice in
                                 Button(choice.string.isEmpty ? choice["label"].string : choice.string) {
@@ -1114,10 +1194,9 @@ struct ChatView: View {
                         if run["contextUsage"]["modelContextWindow"].int > 0 { Text("Runtime context window: \(modelTokenSize(run["contextUsage"]["modelContextWindow"])) tokens").font(.caption) }
                         }
                         ChatDetailSection("Permissions & continuation", icon: "checkmark.shield") { ChatPermissionsView(run: run) }
-                        ChatDetailSection("Files & connections", icon: "folder") {
-                        NativeRunFilesView(run: run, hostName: store.displayName)
-                        if mcpControlsAvailable { DisclosureGroup("MCP connections") { MCPConnectionsView(runID: id, loginAvailable: mcpLoginAvailable) } }
-
+                        ChatDetailSection("Files & exports", icon: "folder") { NativeRunFilesView(run: run, hostName: store.displayName) }
+                        if mcpControlsAvailable {
+                            ChatDetailSection("Tool connections", icon: "link") { MCPConnectionsView(runID: id, loginAvailable: mcpLoginAvailable) }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -1268,9 +1347,20 @@ struct ChatView: View {
                 if shared.chatInputRequest?.token == target.token { shared.chatInputRequest = nil }
             }
             .safeAreaInset(edge: .top) {
-                NativeUserQuestionQueue(questions: questions, chatKey: chatBrowserScope) { question in
-                    questionRevealTask?.cancel(); let request = UUID(); questionRevealID = request
-                    questionRevealTask = Task { await revealQuestion(question, request: request, with: proxy) }
+                VStack(spacing: 0) {
+                    NativeUserQuestionQueue(questions: questions, chatKey: chatBrowserScope) { question in
+                        questionRevealTask?.cancel(); let request = UUID(); questionRevealID = request
+                        questionRevealTask = Task { await revealQuestion(question, request: request, with: proxy) }
+                    }
+                    if pending["type"].string == "permission" && pending["details"]["kind"].string == "folder-access" {
+                        Button {
+                            cancelReadingRestore(); followLatest = false; composerHasFocus = false
+                            proxy.scrollTo("chat-pending-input", anchor: .top)
+                        } label: {
+                            Label("Review folder access", systemImage: "folder.badge.questionmark").frame(minHeight: 44)
+                        }.buttonStyle(.bordered).padding(.vertical, 4)
+                        .frame(maxWidth: .infinity).background(NativeTheme.background)
+                    }
                 }
             }
             // N11-26: compact jump-to-latest control while reading history.
@@ -1285,7 +1375,27 @@ struct ChatView: View {
                 }
             }
         }
-            .safeAreaInset(edge: .bottom, spacing: 0) { if nativeRun { VStack { Text("Native Omi processing · outcomes are recorded by the worker.").font(.caption); if active { Button("Stop process", role: .destructive) { act("chat.cancel", [:]) } } }.padding().background(NativeTheme.surface) } else { composer } }
+        if NativePadPreview.enabled {
+            // The iPad shell owns the docked inset. A nested navigation host
+            // can report a keyboard safe area even while it is floating.
+            VStack(spacing: 0) {
+                history
+                conversationComposer
+            }.ignoresSafeArea(.keyboard, edges: .bottom)
+        } else {
+            history.safeAreaInset(edge: .bottom, spacing: 0) { conversationComposer }
+        }
+    }
+
+    @ViewBuilder private var conversationComposer: some View {
+        if nativeRun {
+            VStack {
+                Text("Native Omi processing · outcomes are recorded by the worker.").font(.caption)
+                if active { Button("Stop process", role: .destructive) { act("chat.cancel", [:]) } }
+            }.padding().background(NativeTheme.surface)
+        } else {
+            composer
+        }
     }
     /// Return to the newest message and resume following new output.
     private func jumpToLatest(_ proxy: ScrollViewProxy) {
@@ -1417,7 +1527,7 @@ struct ChatView: View {
         Group {
         if NativeDesignPreview.enabled {
             NativeGrowingReplyEditor(text: textBinding, placeholder: replyPlaceholder, isFocused: composerHasFocus,
-                screenHeight: composerCardHeightLimit * 2, chromeHeight: composerEditorChromeHeight, submitOnReturn: NativePadPreview.enabled,
+                screenHeight: composerCardHeightLimit * 2, chromeHeight: composerEditorChromeHeight, submitOnReturn: false,
                 focusChanged: { composerHasFocus = $0 }, windowHeightChanged: { composerWindowHeight = $0 }, submit: submitReply, attachLargeText: { addAttachment(Data($0.utf8), name: "Pasted text.txt", mediaType: "text/plain") })
         } else {
         TextField(replyPlaceholder, text: textBinding, axis: .vertical)
@@ -1454,14 +1564,19 @@ struct ChatView: View {
         }
     }
     private func modeLink(_ title: String, mode: String, identifier: String) -> some View {
-        Button { composerHasFocus = false; selectedChild = mode; shared.selectChatChild(mode, for: chatBrowserScope) } label: {
+        Button { selectConversationMode(mode) } label: {
             Text(title).foregroundStyle(selectedChild == mode ? NativeTheme.accent : .secondary).fixedSize()
         }.accessibilityIdentifier(identifier).accessibilityAddTraits(selectedChild == mode ? .isSelected : [])
+    }
+    private func selectConversationMode(_ mode: String) {
+        if !liveActivity.isEmpty { handledLiveActivity = liveActivity }
+        composerHasFocus = false
+        selectedChild = mode
+        shared.selectChatChild(mode, for: chatBrowserScope)
     }
     private var composerStatus: some View {
             HStack(spacing: 8) {
                 ConnectionStatus().accessibilityIdentifier("chat-composer-connection-status")
-                NativeDraftSyncBadge(sync: replyDraft.sharedText)
                 if !NativePhonePreview.enabled && store.stateValue("capabilities").array.contains(.string("browser.live.v1")) {
                     modeLink("Chat", mode: "chat", identifier: "chat-mode-conversation")
                     Text("|").foregroundStyle(.secondary)
@@ -1497,6 +1612,7 @@ struct ChatView: View {
                 }.padding(.horizontal, 12).padding(.vertical, 8).accessibilityElement(children: .combine).accessibilityIdentifier("chat-attachment-upload-progress")
             }
                 if showsComposerActions && !attachments.isEmpty { composerAttachmentSection }
+                if showsComposerActions && !workspaceReferences.isEmpty { NativeReferenceDraft(items: $workspaceReferences).padding(.horizontal, 12) }
                 if composerExpanded || NativePadPreview.enabled { replyField } else {
                     HStack(spacing: 0) {
                         Button { composerExpanded = true; composerHasFocus = true } label: {
@@ -1507,13 +1623,21 @@ struct ChatView: View {
                 }
                 if showsComposerActions {
                 HStack(spacing: 8) {
-                    if attachmentsEnabled || NativeDesignPreview.enabled {
+                    if attachmentsEnabled || NativeDesignPreview.enabled || store.stateValue("capabilities").array.contains(.string("chat.file-references.v1")) {
                         Menu {
+                            if store.stateValue("capabilities").array.contains(.string("chat.file-references.v1")) {
+                                Button("Paste workspace reference", systemImage: "doc.on.clipboard") {
+                                    let owner = store.connection?.hostId
+                                    workspaceReferences = NativeReferenceClipboard.entries(for: owner)
+                                    workspaceReferenceOwner = owner
+                                    if workspaceReferences.isEmpty { store.error = "Copy a file or folder in Workspace Files on this chat’s computer first." }
+                                }
+                            }
                             if !attachmentsEnabled { Text(NativeDesignPreview.isolated ? "Attachments are unavailable in this rehearsal." : "Attachments are unavailable for this provider.") }
                             Group {
                             Button("Paste image or file", systemImage: "doc.on.clipboard") { pasteAttachment() }
-                            Button("Choose files", systemImage: "folder") { filePicker = false; Task { @MainActor in try? await Task.sleep(for: .milliseconds(250)); filePicker = true } }
-                            Button("Choose photos", systemImage: "photo") { photoPicker = false; Task { @MainActor in try? await Task.sleep(for: .milliseconds(250)); photoPicker = true } }
+                            Button("Choose files", systemImage: "folder") { composerHasFocus = false; filePicker = true }
+                            Button("Choose photos", systemImage: "photo") { composerHasFocus = false; photoPicker = true }
                             }.disabled(!attachmentsEnabled)
                         } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
                             .accessibilityLabel("Attach files")
@@ -1536,11 +1660,10 @@ struct ChatView: View {
                 }.font(.subheadline)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerActionsHeight = $0 }
                 }
-            }.padding(NativePhonePreview.enabled && !composerExpanded ? 4 : 12).background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
-                // The card owns its empty padding. Child editor/control gestures
-                // retain precedence over this ordinary parent tap gesture.
-                .contentShape(RoundedRectangle(cornerRadius: 16))
-                .onTapGesture { composerExpanded = true; composerHasFocus = true }
+            }.padding(NativePhonePreview.enabled && !composerExpanded ? 4 : 12).background {
+                RoundedRectangle(cornerRadius: 16).fill(Color.secondary.opacity(0.1))
+                    .onTapGesture { composerExpanded = true; composerHasFocus = true }
+            }
                 .accessibilityElement(children: .contain).accessibilityIdentifier("reply-composer-card")
 
         }.padding(.horizontal).padding(.vertical, 4).padding(.bottom, NativePhonePreview.enabled && !composerHasFocus ? -10 : 0).background((NativePhonePreview.enabled ? NativeTheme.rail : NativePalette.shared.color("composer")).ignoresSafeArea(edges: .bottom))
@@ -1550,11 +1673,12 @@ struct ChatView: View {
             Image(systemName: "stop.fill").font(.system(size: 14)).frame(width: 44, height: 44).contentShape(Circle()).background(Color.red.opacity(0.12), in: Circle()).overlay(Circle().stroke(Color.red.opacity(0.4), lineWidth: 1))
         }.buttonStyle(.plain).disabled(busy || !store.connected).accessibilityLabel("Stop current turn").accessibilityIdentifier("stop-turn")
     }
-    private var cannotSend: Bool { busy || !store.connected || !missingAttachments.isEmpty || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty) }
+    private var cannotSend: Bool { busy || !store.connected || !missingAttachments.isEmpty || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && workspaceReferences.isEmpty) }
     private func send(_ mode: String) {
         guard replyDraft.sharedText.conflict == .null else { store.error = "Choose which draft to use before sending. Both versions are retained."; return }
         guard missingAttachments.isEmpty else { store.error = "Remove or reattach the missing files before sending."; return }
-        if !attachments.isEmpty {
+        if !workspaceReferences.isEmpty && mode == "steer" { store.error = "Queue this message to share workspace references."; return }
+        if !attachments.isEmpty || !workspaceReferences.isEmpty {
             guard mode != "steer" || (run["status"].string == "running" && canSteerAttachments) else { store.error = "This computer cannot steer with these attachment types. Queue this message instead."; return }
             attachmentSendMode = mode; confirmAttachmentSend = true; return
         }
@@ -1564,27 +1688,50 @@ struct ChatView: View {
         }
         act("chat.send", values)
     }
+    private func sendReferences() {
+        guard !workspaceReferences.isEmpty, workspaceReferenceOwner == store.connection?.hostId else { store.error = "Copy the references again from this chat’s computer."; return }
+        let values: [String: JSON] = ["prompt": .string(text), "mode": .string("queue"), "messageId": .string(UUID().uuidString), "fileReferences": .array(workspaceReferences)]
+        act("chat.send", values)
+    }
     private func sendAttachments() async {
         guard attachmentsEnabled, !busy, store.connected, missingAttachments.isEmpty else { return }
+        let key = attachmentScope, recordKey = attachmentDraftKey, textKey = composerDraftKey
+        let selectedFiles = attachments
+        guard !selectedFiles.isEmpty else { return }
         busy = true
         attachmentFailure = ""
         // N11-33: show progress, keep the connection and process alive if the user switches apps
         // or locks the phone, and release both when the submission settles.
         let release = store.holdConnection(), work = NativeBackgroundWork.begin("Send Proteus attachments")
-        uploadProgress = NativeUploadProgress(total: max(1, attachments.reduce(0) { $0 + $1.bytes.count }), files: attachments.count)
+        uploadProgress = NativeUploadProgress(total: max(1, selectedFiles.reduce(0) { $0 + $1.bytes.count }), files: selectedFiles.count)
         defer { busy = false; uploadProgress = nil; release(); NativeBackgroundWork.end(work) }
         let mode = attachmentSendMode
+        let submittedReferences = mode == "answer" ? [] : workspaceReferences
+        guard submittedReferences.isEmpty || workspaceReferenceOwner == store.connection?.hostId else { store.error = "Copy the references again from this chat’s computer."; return }
         guard mode != "steer" || (run["status"].string == "running" && canSteerAttachments) else { store.error = "The active turn or supported attachment types changed. Review the message again."; return }
-        let key = attachmentScope
-        let messageID = shared.draftMessageIDs[key] ?? UUID().uuidString
-        shared.draftMessageIDs[key] = messageID
-        let selectedFiles = attachments
+        let fileIDs = Set(selectedFiles.map(\.id))
+        let pendingSubmission = store.attachmentSubmissionID(draftKey: recordKey, fileIDs: fileIDs)
+        var messageID = pendingSubmission ?? UUID().uuidString
         let submittedPrompt = text
         let providerID = run["schedule"]["provider"].string
         let hostID = store.connection?.hostId
         let turnID = run["turns"].array.last?["id"] ?? .null
         let questionID = pending["id"]
         let questionSignature = JSON.array([questionID, .string(submittedPrompt), .string(providerID), .array(selectedFiles.map { .string($0.id) })])
+        func finishAcceptedSend(clearText: Bool = true) {
+            shared.draftAttachments[key]?.removeAll { fileIDs.contains($0.id) }
+            store.removeSubmittedAttachments(draftKey: recordKey, fileIDs: fileIDs)
+            questionAttachmentSubmission = .null
+            if !submittedReferences.isEmpty { workspaceReferences.removeAll { submittedReferences.contains($0) } }
+            if clearText && composerDraftKey == textKey && text == submittedPrompt { text = ""; composerHasFocus = false }
+            followLatest = true
+        }
+        func submit(_ method: String, _ values: [String: JSON]) async throws {
+            do { _ = try await store.request(method, values) }
+            catch {
+                guard await store.ownerAcceptedAttachmentSubmission(chatID: id, messageID: messageID) else { throw error }
+            }
+        }
         func verifySteering() async throws {
             guard store.connected, store.connection?.hostId == hostID else { throw RemoteError(message: "The destination changed. Review the files again.") }
             guard mode == "steer" else { return }
@@ -1595,12 +1742,25 @@ struct ChatView: View {
             else { throw RemoteError(message: "The active turn or supported attachment types changed. Review the message again.") }
         }
         do {
+            if let priorID = pendingSubmission,
+               let state = try await store.ownerAttachmentDeliveryState(chatID: id, messageID: priorID) {
+                switch state {
+                case "queued", "delivered", "steered":
+                    finishAcceptedSend(clearText: false)
+                    return
+                case "failed", "removed":
+                    messageID = UUID().uuidString
+                default:
+                    throw RemoteError(message: "Check the earlier message in this chat before sending these files again.")
+                }
+            }
             try await verifySteering()
-            if mode == "answer", questionAttachmentSubmission["signature"] == questionSignature {
-                _ = try await store.request("chat.reply", questionAttachmentSubmission["payload"].object)
-                shared.draftAttachments[key] = []; shared.draftMessageIDs[key] = nil
-                store.setDraft(attachmentDraftKey, .null); questionAttachmentSubmission = .null
-                text = ""; composerHasFocus = false; await store.openChat(id); return
+            if mode == "answer", questionAttachmentSubmission["signature"] == questionSignature,
+               questionAttachmentSubmission["payload"]["messageId"].string == messageID {
+                try await submit("chat.reply", questionAttachmentSubmission["payload"].object)
+                finishAcceptedSend()
+                await store.openChat(id)
+                return
             }
             var attachmentIDs: [JSON] = []
             var attachmentClaims: [JSON] = []
@@ -1630,26 +1790,24 @@ struct ChatView: View {
             if mode == "queue" && run["schedule"]["provider"].string != "rehearsal" {
                 values["modelOptions"] = .object(["model": .string(model), "reasoningEffort": .string(effort), "contextTier": .string(contextTier), "serviceTier": .string(serviceTier)])
             }
+            if !submittedReferences.isEmpty { values["fileReferences"] = .array(submittedReferences) }
             if mode == "answer" {
                 values.removeValue(forKey: "prompt"); values.removeValue(forKey: "mode")
                 values["answer"] = .string(submittedPrompt); values["requestId"] = questionID
                 questionAttachmentSubmission = .object(["signature": questionSignature, "payload": .object(values)])
             }
-            _ = try await store.request(mode == "answer" ? "chat.reply" : "chat.send", values)
-            questionAttachmentSubmission = .null
-            shared.draftAttachments[key] = []
-            shared.draftMessageIDs[key] = nil
-            store.setDraft(attachmentDraftKey, .null)
-            text = ""; composerHasFocus = false; followLatest = true
+            store.trackAttachmentSubmission(draftKey: recordKey, fileIDs: fileIDs, messageID: messageID)
+            try await submit(mode == "answer" ? "chat.reply" : "chat.send", values)
+            finishAcceptedSend()
             await store.openChat(id)
-        } catch { attachmentFailure = "Attachment was not sent: " + error.localizedDescription }
+        } catch { attachmentFailure = "Couldn’t confirm attachment delivery: " + error.localizedDescription }
     }
     @discardableResult private func addAttachment(_ data: Data, name: String, mediaType: String, createdAt: String? = nil, modifiedAt: String? = nil) -> Bool {
         guard !busy else { return false }
         guard attachmentsEnabled else { store.error = "\(store.displayName) has not enabled approved attachments for this provider yet."; return false }
         if let reason = NativeAttachmentBudget.rejection(existingCount: attachments.count, existingBytes: attachments.reduce(0) { $0 + $1.bytes.count }, incomingBytes: data.count) { store.error = reason; return false }
         let item = NativeDraftAttachment(id: UUID().uuidString, name: String(name.prefix(120)), mediaType: mediaType, bytes: data, createdAt: createdAt, modifiedAt: modifiedAt)
-        shared.draftAttachments[attachmentScope, default: []].append(item)
+        shared.draftAttachments[attachmentScope] = attachments + [item]
         appendAttachmentRecord(store: store, draftKey: attachmentDraftKey, item: item)
         return true
     }
@@ -1678,7 +1836,7 @@ struct ChatView: View {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let suffix = url.pathExtension.lowercased()
-        let types = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "pdf": "application/pdf", "txt": "text/plain"]
+        let types = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "heic": "image/heic", "heif": "image/heif", "pdf": "application/pdf", "txt": "text/plain"]
         let mediaType = types[suffix] ?? "application/octet-stream"
         do {
             let values = try url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey])
@@ -1744,6 +1902,7 @@ struct ChatView: View {
             var args = values; args["id"] = .string(id)
             if method == "chat.recover" { _ = try await store.recoverChat(run, action: values["action"]?.string ?? "", expectedFailureEventAt: values["expectedFailureEventAt"] ?? .null) }
             else { _ = try await store.request(method, args) }
+            if method == "chat.send", let references = values["fileReferences"] { workspaceReferences.removeAll { references.array.contains($0) } }
             if sendsText, store.draft(draftKey).string == submitted { store.setDraft(draftKey, .null); if composerDraftKey == draftKey && text == submitted { text = ""; composerHasFocus = false; followLatest = true } }
             await store.openChat(id)
         } catch { store.error = error.localizedDescription } }
@@ -1869,10 +2028,10 @@ struct ChatView: View {
                     assetURLs[asset["source"].string] = "data:\(mediaType);base64,\(response["dataBase64"].string)"
                 }
                 let title = result["title"].string.isEmpty ? "Document" : result["title"].string
-                let tab = ChatDocumentTab(id: stableID, title: title, version: result["version"].string, content: result["content"].string, mediaType: mediaType, readAt: result["readAt"].string, requestID: requestID, assets: assets, links: result["links"].array, assetDataURLs: assetURLs, parentID: parentID, relativePath: relativePath, fileCreatedAt: result["fileCreatedAt"].string, fileModifiedAt: result["fileModifiedAt"].string)
+                let tab = ChatDocumentTab(id: stableID, title: title, version: result["version"].string, content: result["content"].string, mediaType: mediaType, readAt: result["readAt"].string, requestID: requestID, assets: assets, links: result["links"].array, assetDataURLs: assetURLs, parentID: parentID, relativePath: relativePath, fileCreatedAt: result["fileCreatedAt"].string, fileModifiedAt: result["fileModifiedAt"].string, displayPath: result["displayPath"].string)
                 if let index = documents.firstIndex(where: { $0.id == stableID }) { documents[index] = tab } else { documents.append(tab) }
                 shared.rememberDocument(NativeDocumentDescriptor(id: tab.id, chatKey: resourceScope, title: tab.title, mediaType: tab.mediaType, parentID: parentID, relativePath: relativePath, sourceChatID: id), content: result["content"].string)
-                shared.rememberDocumentSession(NativeDocumentSession(requestID: requestID, version: tab.version, readAt: tab.readAt, assets: assets, links: tab.links, assetDataURLs: assetURLs, fileCreatedAt: tab.fileCreatedAt, fileModifiedAt: tab.fileModifiedAt), for: stableID, in: resourceScope)
+                shared.rememberDocumentSession(NativeDocumentSession(requestID: requestID, version: tab.version, readAt: tab.readAt, assets: assets, links: tab.links, assetDataURLs: assetURLs, fileCreatedAt: tab.fileCreatedAt, fileModifiedAt: tab.fileModifiedAt, displayPath: tab.displayPath), for: stableID, in: resourceScope)
                 if let selectResource { selectResource("document:" + tab.id, resourceScope) }
                 else { store.error = "Document approved. Open it from the parent tab list." }
             } catch is CancellationError { }
@@ -1884,9 +2043,11 @@ struct ChatView: View {
 private struct ChatDocumentReader: View {
     @StateObject private var pageSearch = NativePageSearch()
     @EnvironmentObject var shared: SharedAppStore
+    @Environment(\.nativeOpenFileLocation) private var openLocation
     let document: ChatDocumentTab
     let store: RemoteStore
     let runID: String
+    let workspaceID: String
     var requestLatest: () -> Void
     var openRelativeDocument: (String) -> Void
     var showChat: () -> Void
@@ -1894,26 +2055,59 @@ private struct ChatDocumentReader: View {
     @State private var scrollCommand: NativeScrollCommand?
     @State private var restoringOffset = true
     private var scrollKey: String { "chat:\(store.connection?.hostId ?? "local"):\(runID):\(document.id)" }
+    private func browse(_ folder: String, reveal: String?) {
+        Task {
+            do {
+                guard let host = store.connection?.hostId, !workspaceID.isEmpty else { throw RemoteError(message: "This chat has no shared Workspace Files location.") }
+                let roots = try await store.request("files.roots", ["workspaceId": .string(workspaceID)])["roots"].array
+                openLocation?(try NativeFileBrowser.location(workspaceID: workspaceID, roots: roots, folder: folder, reveal: reveal), host)
+            } catch { store.error = error.localizedDescription }
+        }
+    }
     var body: some View {
+        if document.mediaType == "text/html", let content = document.content {
+            SafeArtifactPreview(content: content, title: document.title, version: document.version, hostName: store.displayName, assetDataURLs: document.assetDataURLs, connected: store.connected, filePath: document.displayPath, metadata: fileMetadata("HTML"), browse: openLocation == nil ? nil : browse) {
+                if !document.version.isEmpty { Text("Version \(document.version) · Last read \(document.readAt.isEmpty ? "this session" : document.readAt)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                linkedDocuments
+            }
+            .padding(.horizontal, 12).padding(.bottom, 8).background(NativeTheme.background)
+        } else {
+            documentBody
+        }
+    }
+    private func fileMetadata(_ type: String) -> String {
+        nativeFileMetadata(type: type, size: document.content?.utf8.count, created: document.fileCreatedAt, modified: document.fileModifiedAt)
+    }
+    @ViewBuilder private var linkedDocuments: some View {
+        if !document.links.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Linked documents").font(.headline)
+                ForEach(document.links, id: \.self) { link in
+                    Button(link["title"].string.isEmpty ? link["source"].string : link["title"].string) { openRelativeDocument(link["source"].string) }
+                        .disabled(document.requestID.isEmpty || !store.connected)
+                }
+                Text("Each linked document needs its own approval on \(store.displayName).").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private var documentBody: some View {
+        VStack(spacing: 0) {
+        NativeFileHeading(file: document.displayPath.isEmpty ? (document.relativePath ?? "") : document.displayPath, title: document.title, metadata: fileMetadata("Markdown"), browse: openLocation == nil || document.displayPath.isEmpty ? nil : browse) {
+            if pageSearch.visible { NativePageFindBar(search: pageSearch) }
+            else { Button("Find in document", systemImage: "magnifyingglass") { pageSearch.visible = true }.labelStyle(.iconOnly).keyboardShortcut("f", modifiers: .command) }
+        }
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text(document.title).font(.title2.bold())
-                Text("Created: \(document.fileCreatedAt.isEmpty ? "Unknown" : document.fileCreatedAt) · Modified: \(document.fileModifiedAt.isEmpty ? "Unknown" : document.fileModifiedAt)").font(.caption).foregroundStyle(.secondary)
-                if !document.version.isEmpty { Text("Version \(document.version) · Last read \(document.readAt.isEmpty ? "this session" : document.readAt)").font(.caption).foregroundStyle(.secondary) }
+                if !document.version.isEmpty {
+                    DisclosureGroup("Document version") {
+                        Text(document.version).textSelection(.enabled)
+                        if let readAt = NativeChatTimestamp.date(document.readAt) { Text("Last read " + nativeTimestamp(readAt)) }
+                    }.font(.caption).foregroundStyle(.secondary)
+                }
                 if let content = document.content {
                     if !store.connected { Text("Offline · showing the version read earlier in this session.").font(.caption).foregroundStyle(.orange) }
-                    if document.mediaType == "text/html" { SafeArtifactPreview(content: content, title: document.title, version: document.version, hostName: store.stateValue("hostName").string, assetDataURLs: document.assetDataURLs).frame(minHeight: 420) }
-                    else { MarkdownView(text: content, runID: runID, store: store, height: $height, onDocumentLink: openRelativeDocument, documentAssetURLs: document.assetDataURLs, search: pageSearch).frame(height: max(height, 1)) }
-                    if !document.links.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Linked documents").font(.headline)
-                            ForEach(document.links, id: \.self) { link in
-                                Button(link["title"].string.isEmpty ? link["source"].string : link["title"].string) { openRelativeDocument(link["source"].string) }
-                                    .disabled(document.requestID.isEmpty || !store.connected)
-                            }
-                            Text("Each linked document needs its own approval on \(store.displayName).").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                    MarkdownView(text: content, runID: runID, store: store, height: $height, onDocumentLink: openRelativeDocument, documentAssetURLs: document.assetDataURLs, search: pageSearch).frame(height: max(height, 1))
+                    linkedDocuments
                 } else {
                     ContentUnavailableView("Document unloaded", systemImage: "doc.text", description: Text("This tab was restored without a saved document copy. Request current-version access from \(store.displayName) again."))
                     Button("Request current version", action: requestLatest).buttonStyle(.borderedProminent).disabled(!store.connected)
@@ -1926,8 +2120,8 @@ private struct ChatDocumentReader: View {
             }, onApplied: { commandID, _ in
                 if scrollCommand?.id == commandID { restoringOffset = false }
             }).frame(width: 1, height: 1).opacity(0))
+        }.background(NativeTheme.surface)
         }.background(NativeTheme.background).navigationTitle(document.title)
-            .safeAreaInset(edge: .top) { HStack { Spacer(); if pageSearch.visible { NativePageFindBar(search: pageSearch) } else { Button { pageSearch.visible = true } label: { Image(systemName: "magnifyingglass") }.accessibilityLabel("Find in document").keyboardShortcut("f", modifiers: .command) } }.padding(8).background(NativeTheme.background) }
             .onDisappear { shared.flushDocumentScrollPositions() }
             .task(id: scrollKey + ":" + document.version) {
                 restoringOffset = true
@@ -1936,31 +2130,44 @@ private struct ChatDocumentReader: View {
             }
     }
 }
-private struct SafeArtifactPreview: View {
+private struct SafeArtifactPreview<Details: View>: View {
     let content: String
     let title: String
     let version: String
     let hostName: String
     var assetDataURLs: [String: String] = [:]
+    let connected: Bool
+    var filePath = ""
+    var metadata = ""
+    var browse: ((String, String?) -> Void)? = nil
+    @ViewBuilder let details: () -> Details
     @State private var interactive = false
     @State private var contextID = UUID()
     @State private var previewError: String?
     @State private var findRequest = 0
+    @State private var showingDetails = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label(interactive ? "Interactive preview" : "Static preview · scripts off", systemImage: interactive ? "play.rectangle" : "hand.raised")
-                    .font(.caption.bold())
-                Spacer()
-                Button("Find", systemImage: "magnifyingglass") { findRequest += 1 }.keyboardShortcut("f", modifiers: .command)
-                if interactive { Button("Stop scripts", systemImage: "stop.fill") { interactive = false; contextID = UUID() }.buttonStyle(.bordered) }
-                else { Button("Enable interactive preview", systemImage: "play.fill") { interactive = true; contextID = UUID() }.buttonStyle(.bordered) }
+        VStack(alignment: .leading, spacing: 6) {
+            NativeFileHeading(file: filePath, title: title, metadata: metadata, browse: browse) {
+                Button("Find", systemImage: "magnifyingglass") { findRequest += 1 }.labelStyle(.iconOnly).keyboardShortcut("f", modifiers: .command)
+                Button(interactive ? "Stop scripts" : "Enable interactive preview", systemImage: interactive ? "stop.fill" : "play.fill") { interactive.toggle(); contextID = UUID() }
+                    .labelStyle(.iconOnly).buttonStyle(.bordered)
+                Button("Preview details", systemImage: "info.circle") { showingDetails = true }.labelStyle(.iconOnly)
+                    .popover(isPresented: $showingDetails) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(interactive ? "Interactive preview" : "Static preview").font(.headline)
+                                Text(interactive ? "Scripts are enabled for this version and session from \(hostName). Network, file, and Proteus actions are blocked." : "Scripts are off. You can enable them for this version and session.").font(.subheadline)
+                                details()
+                                Button("Done") { showingDetails = false }
+                            }.padding().frame(maxWidth: 460, alignment: .leading)
+                        }.presentationDetents([.medium])
+                    }
             }
-            Text(interactive ? "Browser JavaScript is enabled for \(title), version \(version), from \(hostName.isEmpty ? "the connected computer" : hostName), in this preview session only. Network, files and Proteus actions stay blocked." : "This preview is isolated. If the document needs browser JavaScript, enable it for this version and session.")
-                .font(.caption).foregroundStyle(.secondary)
+            if !connected { Text("Offline · showing the previously read version").font(.caption).foregroundStyle(.orange) }
             if let previewError { Text(previewError).font(.caption).foregroundStyle(.orange) }
             IsolatedArtifactWebView(content: htmlWithApprovedAssets(content, assetDataURLs: assetDataURLs), scriptsEnabled: interactive, error: $previewError, findRequest: findRequest)
-                .id(contextID).frame(minHeight: 420).clipShape(RoundedRectangle(cornerRadius: 10))
+                .id(contextID).frame(maxWidth: .infinity, maxHeight: .infinity).clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.3)))
         }.onChange(of: version) { _, _ in interactive = false; contextID = UUID() }
             .onDisappear { interactive = false; contextID = UUID() }
@@ -2145,6 +2352,8 @@ struct MessageView: View {
     var turn: JSON = .null
     var actionID: String? = nil
     var sentAttachments: [JSON] = []
+    var workspaceReferences: [JSON] = []
+    @State private var referencePreview: Int?
     @State private var attachmentPreviewIndex: Int?
     @State private var loadingAttachment: String?
     var onDocumentLink: ((String) -> Void)? = nil
@@ -2171,6 +2380,11 @@ struct MessageView: View {
                     }.font(.caption).padding(6).background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
                 }.buttonStyle(.plain).disabled(!viewable || loadingAttachment != nil).accessibilityLabel(viewable ? "Open " + item["name"].string : item["name"].string)
             }
+            ForEach(Array(workspaceReferences.enumerated()), id: \.offset) { index, reference in
+                Button { referencePreview = index } label: {
+                    Label(reference["name"].string, systemImage: NativeReferenceClipboard.icon(reference["kind"].string)).font(.caption)
+                }.buttonStyle(.bordered).accessibilityLabel("Open " + reference["name"].string)
+            }
             if let questionContent { questionContent }
             if let actionID { MessageActionBar(messageID: actionID, markdown: text) }
         }.onGeometryChange(for: CGRect.self) { geometry in
@@ -2178,7 +2392,10 @@ struct MessageView: View {
         } action: { frame in renderVisibility.updateFrame(frame) }
         .onAppear { renderVisibility.bind(renderViewport) }
         .onDisappear { renderVisibility.detach() }
-        .sheet(isPresented: Binding(get: { attachmentPreviewIndex != nil }, set: { if !$0 { attachmentPreviewIndex = nil } })) { if let index = attachmentPreviewIndex { NativeStoredAttachmentViewer(chatID: runID, items: sentAttachments, index: index).environment(store) } }
+        .sheet(isPresented: Binding(get: { referencePreview != nil }, set: { if !$0 { referencePreview = nil } })) {
+            if let referencePreview, workspaceReferences.indices.contains(referencePreview) { NativeWorkspaceReferenceViewer(chatID: runID, item: workspaceReferences[referencePreview]).environment(store) }
+        }
+        .nativeAttachmentViewer(isPresented: Binding(get: { attachmentPreviewIndex != nil }, set: { if !$0 { attachmentPreviewIndex = nil } })) { if let index = attachmentPreviewIndex { NativeStoredAttachmentViewer(chatID: runID, items: sentAttachments, index: index).environment(store) } }
         .padding().background(role == "user" ? NativePalette.shared.color("user") : role == "system" ? NativeTheme.background : NativePalette.shared.color("assistant"), in: RoundedRectangle(cornerRadius: 16)).overlay(alignment: .leading) { Rectangle().fill(NativePalette.shared.color(role == "user" ? "userEdge" : "assistantEdge")).frame(width: 3) }.clipShape(RoundedRectangle(cornerRadius: 16)).padding(.leading, role == "user" ? 20 : 0).padding(.trailing, actionID != nil || role.contains("streaming") ? 20 : 0)
     }
 }
@@ -2188,11 +2405,17 @@ struct AttachmentSendReview: View {
     let attachments: [NativeDraftAttachment]
     let providerName: String
     let hostName: String
+    var references: [JSON] = []
     let send: () -> Void
     var body: some View {
         NavigationStack {
             NativeList {
                 Section { Text("Send these selected files to \(providerName) on \(hostName)?").font(.subheadline) }
+                if !references.isEmpty {
+                    Section("Read-only workspace references") {
+                        ForEach(references, id: \.self) { item in Label(item["name"].string, systemImage: NativeReferenceClipboard.icon(item["kind"].string)) }
+                    }
+                }
                 Section("Selected files") {
                     ForEach(attachments) { item in
                         VStack(alignment: .leading, spacing: 3) {
@@ -2213,18 +2436,161 @@ struct AttachmentSendReview: View {
 struct BackdropImagePreview: View {
     let image: UIImage
     let imageLabel: String
+    var step: ((Int) -> Void)? = nil
     let close: () -> Void
     var body: some View {
-        GeometryReader { geometry in
-            let scale = min(geometry.size.width / max(image.size.width, 1), geometry.size.height / max(image.size.height, 1))
-            ZStack {
-                Button(action: close) { Color.black.opacity(0.94) }
-                    .buttonStyle(.plain).accessibilityLabel("Close preview background")
-                Image(uiImage: image).resizable().scaledToFit()
-                    .frame(width: image.size.width * scale, height: image.size.height * scale)
-                    .contentShape(Rectangle()).onTapGesture {}
-                    .accessibilityLabel(imageLabel)
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        ZStack {
+            Button(action: close) { Color.black.opacity(0.94) }
+                .buttonStyle(.plain).accessibilityLabel("Close preview background")
+            NativeAttachmentImage(image: image, label: imageLabel, step: step)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct NativeAttachmentImage: UIViewRepresentable {
+    let image: UIImage
+    let label: String
+    let step: ((Int) -> Void)?
+
+    func makeUIView(context: Context) -> ZoomView { ZoomView() }
+
+    func updateUIView(_ view: ZoomView, context: Context) {
+        view.step = step
+        view.imageView.accessibilityLabel = label
+        guard view.imageView.image !== image else { return }
+        view.imageView.image = image
+        view.fittedSize = .zero
+        view.setNeedsLayout()
+    }
+
+    final class ZoomView: UIScrollView, UIScrollViewDelegate {
+        let imageView = UIImageView()
+        var fittedSize = CGSize.zero
+        var step: ((Int) -> Void)?
+        private var pinchStartScale: CGFloat = 1
+        private var pinchAnchor = CGPoint.zero
+
+        init() {
+            super.init(frame: .zero)
+            minimumZoomScale = 1
+            maximumZoomScale = 5
+            contentInsetAdjustmentBehavior = .never
+            showsHorizontalScrollIndicator = false
+            showsVerticalScrollIndicator = false
+            imageView.contentMode = .scaleAspectFit
+            imageView.isAccessibilityElement = true
+            imageView.accessibilityTraits = .image
+            addSubview(imageView)
+            delegate = self
+            pinchGestureRecognizer?.isEnabled = false
+            addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(zoomImage(_:))))
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom(_:)))
+            doubleTap.numberOfTapsRequired = 2
+            addGestureRecognizer(doubleTap)
+            for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
+                let swipe = UISwipeGestureRecognizer(target: self, action: #selector(turnPage(_:)))
+                swipe.direction = direction
+                addGestureRecognizer(swipe)
+                panGestureRecognizer.require(toFail: swipe)
+            }
+        }
+
+        required init?(coder: NSCoder) { fatalError("Use init()") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if bounds.size != fittedSize, bounds.width > 0, bounds.height > 0, let image = imageView.image {
+                fittedSize = bounds.size
+                setZoomScale(minimumZoomScale, animated: false)
+                let scale = min(bounds.width / image.size.width, bounds.height / image.size.height)
+                imageView.frame = CGRect(origin: .zero, size: CGSize(width: image.size.width * scale, height: image.size.height * scale))
+                contentSize = imageView.bounds.size
+                contentOffset = .zero
+            }
+            centerImage()
+        }
+
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+            super.point(inside: point, with: event) && (zoomScale > minimumZoomScale || imageView.frame.contains(point))
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+        func scrollViewDidZoom(_ scrollView: UIScrollView) { centerImage() }
+
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer is UISwipeGestureRecognizer {
+                return step != nil && zoomScale <= minimumZoomScale + 0.01
+            }
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+
+        private func centerImage() {
+            imageView.center = CGPoint(x: max(bounds.width, contentSize.width) / 2, y: max(bounds.height, contentSize.height) / 2)
+        }
+
+        @objc private func zoomImage(_ gesture: UIPinchGestureRecognizer) {
+            if gesture.state == .began {
+                pinchStartScale = zoomScale
+                pinchAnchor = gesture.location(in: imageView)
+            }
+            guard gesture.state == .began || gesture.state == .changed else { return }
+            let touch = gesture.location(in: self)
+            let viewport = CGPoint(x: touch.x - bounds.minX, y: touch.y - bounds.minY)
+            setZoomScale(min(maximumZoomScale, max(minimumZoomScale, pinchStartScale * gesture.scale)), animated: false)
+            let anchor = imageView.convert(pinchAnchor, to: self)
+            contentOffset = CGPoint(
+                x: min(max(0, contentSize.width - bounds.width), max(0, anchor.x - viewport.x)),
+                y: min(max(0, contentSize.height - bounds.height), max(0, anchor.y - viewport.y))
+            )
+        }
+
+        @objc private func toggleZoom(_ gesture: UITapGestureRecognizer) {
+            if zoomScale > minimumZoomScale {
+                setZoomScale(minimumZoomScale, animated: true)
+            } else {
+                let point = gesture.location(in: imageView)
+                let size = CGSize(width: bounds.width / 2.5, height: bounds.height / 2.5)
+                zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height), animated: true)
+            }
+        }
+
+        @objc private func turnPage(_ gesture: UISwipeGestureRecognizer) {
+            step?(gesture.direction == .left ? 1 : -1)
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder func nativeAttachmentViewer<Content: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            fullScreenCover(isPresented: isPresented) {
+                GeometryReader { window in
+                    ZStack {
+                        Button { isPresented.wrappedValue = false } label: {
+                            Color.black.opacity(0.45).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel("Dismiss attachment preview")
+
+                        content()
+                            .frame(width: window.size.width * 0.8, height: window.size.height * 0.8)
+                            .background(NativeTheme.background)
+                            .clipShape(RoundedRectangle(cornerRadius: 22))
+                            .contentShape(RoundedRectangle(cornerRadius: 22))
+                            .shadow(color: .black.opacity(0.3), radius: 24, y: 10)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("attachment-preview-panel")
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .ignoresSafeArea()
+                .presentationBackground(.clear)
+            }
+        } else {
+            sheet(isPresented: isPresented, content: content)
+        }
+    }
+
+    func nativeAttachmentViewer<Item: Identifiable, Content: View>(item: Binding<Item?>, @ViewBuilder content: @escaping (Item) -> Content) -> some View {
+        nativeAttachmentViewer(isPresented: Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })) {
+            if let selection = item.wrappedValue { content(selection) }
         }
     }
 }
@@ -2235,6 +2601,7 @@ struct AttachmentPreview: View {
     var siblings: [NativeDraftAttachment] = []
     let close: () -> Void
     @State private var selectedID: String?
+    @State private var image: UIImage?
     private var items: [NativeDraftAttachment] { siblings.isEmpty ? [attachment] : siblings }
     private var index: Int { items.firstIndex { $0.id == (selectedID ?? attachment.id) } ?? 0 }
     private var current: NativeDraftAttachment { items[index] }
@@ -2242,8 +2609,10 @@ struct AttachmentPreview: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let image = current.image {
-                    BackdropImagePreview(image: image, imageLabel: "Attachment image preview") { close(); dismiss() }
+                if let image {
+                    BackdropImagePreview(image: image, imageLabel: "Attachment image preview", step: step) { close(); dismiss() }
+                } else if current.mediaType.hasPrefix("image/") {
+                    ContentUnavailableView("Image preview unavailable", systemImage: "photo.badge.exclamationmark", description: Text(current.name))
                 } else if current.mediaType == "text/plain", let text = String(data: current.bytes, encoding: .utf8) {
                     ScrollView { Text(text).font(.body.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding() }
                 } else {
@@ -2253,11 +2622,12 @@ struct AttachmentPreview: View {
                 .safeAreaInset(edge: .top, spacing: 0) {
                     HStack { Text(current.name).lineLimit(1); Spacer(); Text([current.createdAt.map { "Created " + $0 }, current.modifiedAt.map { "Modified " + $0 }, ByteCountFormatter.string(fromByteCount: Int64(current.bytes.count), countStyle: .file)].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }.padding(12)
                 }
-                .simultaneousGesture(DragGesture(minimumDistance: 80).onEnded { value in if abs(value.translation.width) > abs(value.translation.height) * 2 { step(value.translation.width < 0 ? 1 : -1) } })
+                .simultaneousGesture(DragGesture(minimumDistance: 80).onEnded { value in if abs(value.translation.width) > abs(value.translation.height) * 2 { step(value.translation.width < 0 ? 1 : -1) } }, including: image == nil ? .all : .none)
                 .toolbar { ToolbarItemGroup(placement: .topBarLeading) {
                     Button { step(-1) } label: { Image(systemName: "chevron.left") }.disabled(index == 0).accessibilityLabel("Previous attachment").keyboardShortcut(.leftArrow, modifiers: [])
                     Button { step(1) } label: { Image(systemName: "chevron.right") }.disabled(index + 1 == items.count).accessibilityLabel("Next attachment").keyboardShortcut(.rightArrow, modifiers: [])
                 }; ToolbarItem(placement: .confirmationAction) { Button { close(); dismiss() } label: { Image(systemName: "xmark") }.accessibilityLabel("Close preview").keyboardShortcut(.cancelAction) } }
+                .task(id: current.id) { image = current.image }
         }
     }
 }
@@ -2293,7 +2663,7 @@ struct AttachmentPreviewFixture: View {
         VStack {
             if let image = Self.sample.image { Image(uiImage: image).resizable().frame(width: 48, height: 48).accessibilityLabel("Selected image thumbnail") }
             Button("Open attachment preview") { showing = true }
-        }.sheet(isPresented: $showing) { AttachmentPreview(attachment: Self.sample) { showing = false } }
+        }.nativeAttachmentViewer(isPresented: $showing) { AttachmentPreview(attachment: Self.sample) { showing = false } }
     }
 }
 /// A rendered-message fixture verifies the environment dependency, including a timezone change.
@@ -2589,7 +2959,7 @@ struct LiveBrowserView: View {
     @Environment(RemoteStore.self) var store
     @Environment(\.scenePhase) private var scenePhase
     let chatID: String
-    var modeStatus: AnyView? = nil
+    let showChat: () -> Void
     @State private var tabs: [JSON] = []
     @State private var selected = ""
     @State private var frame: JSON = .null
@@ -2601,41 +2971,60 @@ struct LiveBrowserView: View {
     @State private var point: CGPoint?
     @State private var zoom = 1.0
     @State private var sending = false
+    @State private var showingZoom = false
+    @State private var showingInstruction = false
+    @FocusState private var instructionFocused: Bool
     private var pending: JSON { store.chats[chatID]?["pending"] ?? .null }
     var body: some View {
-        VStack(spacing: 10) {
-            HStack {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Button("Chat", systemImage: "chevron.left", action: showChat).accessibilityIdentifier("live-browser-return")
                 Picker("Desktop tab", selection: $selected) { Text("Follow agent").tag(""); ForEach(tabs, id: \.self) { tab in Text(tab["title"].string).tag(tab["id"].string) } }
+                Spacer(minLength: 0)
                 Button { frozen = false; point = nil } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Refresh live browser")
-                Toggle("Freeze", isOn: $frozen).fixedSize()
-            }
-            Text(status).font(.caption).frame(maxWidth: .infinity, alignment: .leading)
-            GeometryReader { viewport in ScrollView([.horizontal, .vertical]) {
+                Button(frozen ? "Resume live frame" : "Freeze", systemImage: frozen ? "play.fill" : "pause.fill") { frozen.toggle() }.labelStyle(.iconOnly)
+                Button("Zoom", systemImage: "magnifyingglass") { showingZoom = true }.labelStyle(.iconOnly)
+                    .popover(isPresented: $showingZoom) {
+                        HStack { Slider(value: $zoom, in: 0.5...3) { Text("Zoom") }; Button("Fit") { zoom = 1 } }.frame(width: 240).padding().presentationCompactAdaptation(.popover)
+                    }
+                Button("Instruction", systemImage: "square.and.pencil") {
+                    if instructionFocused {
+                        instructionFocused = false
+                        showingInstruction = false
+                    } else {
+                        showingInstruction = true
+                        instructionFocused = true
+                    }
+                }.labelStyle(.iconOnly)
+            }.font(.subheadline)
+            GeometryReader { viewport in
                 if let image {
-                    GeometryReader { geometry in
+                    let scale = min(viewport.size.width / max(1, image.size.width), viewport.size.height / max(1, image.size.height)) * zoom
+                    ScrollView([.horizontal, .vertical]) {
+                        GeometryReader { geometry in
                         Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Live desktop browser page").accessibilityIdentifier("live-browser-image")
                             .overlay { if let point { Image(systemName: "scope").font(.title).foregroundStyle(NativeTheme.accent).position(x: point.x * geometry.size.width, y: point.y * geometry.size.height) } }
                             .onTapGesture { location in point = CGPoint(x: max(0,min(1,location.x / geometry.size.width)), y: max(0,min(1,location.y / geometry.size.height))); frozen = true; status = "Frozen reference · refresh if the page changes" }
-                    }.frame(width: max(1, viewport.size.width) * zoom, height: max(1, viewport.size.width) * zoom * image.size.height / image.size.width)
+                        }.frame(width: image.size.width * scale, height: image.size.height * scale)
+                            .frame(minWidth: viewport.size.width, minHeight: viewport.size.height)
+                    }.scrollBounceBehavior(.basedOnSize)
                 } else { ContentUnavailableView("Desktop browser", systemImage: "rectangle.on.rectangle", description: Text(status)) }
-            }.background(NativeTheme.surface) }
-            HStack { Image(systemName: "minus.magnifyingglass"); Slider(value: $zoom, in: 0.5...3); Image(systemName: "plus.magnifyingglass") }
-            if pending != .null { Text(NativeChatLink.attributed(pending["question"].string)).font(.callout).lineLimit(6) }
+            }.background(NativeTheme.surface)
+            if pending != .null { Text(NativeChatLink.attributed(pending["question"].string)).font(.caption).lineLimit(3) }
             if pending["type"].string == "permission" {
-                ScrollView(.horizontal) { HStack {
-                    Button("Approve once") { decision("approve") }
-                    Button("Deny", role: .destructive) { decision("deny") }
-                    ForEach(pending["permissionChoices"].array, id: \.self) { choice in Button(choice["label"].string) { decision(choice["value"].string) } }
-                }.disabled(sending || !store.connected) }
+                CompactPermissionActions(pending: pending, answer: decision).disabled(sending || !store.connected)
             }
-            if let modeStatus { modeStatus }
-            TextField("Tell the agent what to do…", text: $text, axis: .vertical).accessibilityIdentifier("live-browser-instruction").lineLimit(2...5).textFieldStyle(.roundedBorder)
-            HStack {
-                Button("Queue") { send("queue") }.buttonStyle(.borderedProminent).foregroundStyle(NativeTheme.background)
-                if (store.chats[chatID]?["status"].string ?? "") == "running" && (store.chats[chatID]?["chatControls"]["steering"].bool ?? false) { Button("Steer") { send("steer") }.buttonStyle(.bordered) }
-                if pending["type"].string == "question" { Button("Answer") { send("answer") }.buttonStyle(.bordered) }
-            }.disabled(sending || frame == .null || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.connected)
-        }.padding(12).background(NativeTheme.background)
+            if showingInstruction || pending["type"].string == "question" {
+                TextField("Tell the agent what to do…", text: $text, axis: .vertical)
+                    .accessibilityIdentifier("live-browser-instruction").focused($instructionFocused)
+                    .lineLimit(1...4).textFieldStyle(.roundedBorder).layoutPriority(1)
+                HStack {
+                    Button("Queue") { send("queue") }.buttonStyle(.borderedProminent).foregroundStyle(NativeTheme.background)
+                    if (store.chats[chatID]?["status"].string ?? "") == "running" && (store.chats[chatID]?["chatControls"]["steering"].bool ?? false) { Button("Steer") { send("steer") }.buttonStyle(.bordered) }
+                    if pending["type"].string == "question" { Button("Answer") { send("answer") }.buttonStyle(.bordered) }
+                }.disabled(sending || frame == .null || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.connected)
+            }
+        }.padding(8).background(NativeTheme.background)
             .onAppear { text = store.draft("live:" + chatID).string }
             .onChange(of: text) { _, value in store.setDraft("live:" + chatID, .string(value)) }
             .onChange(of: selected) { _, _ in frame = .null; image = nil; point = nil; frozen = false }
@@ -2657,7 +3046,8 @@ struct LiveBrowserView: View {
                 if tabs.contains(where: { $0["id"] == frame["tabId"] }), Date().timeIntervalSince(receivedAt) < 30 { return }
                 frozen = false; point = nil
             }
-            let tab = tabs.first { $0["id"].string == selected } ?? tabs.first { $0["agentControlling"].bool } ?? tabs.first { $0["id"] == frame["tabId"] } ?? tabs.first
+            let active = tabs.filter { !$0["playwrightActivity"]["id"].string.isEmpty }.max { $0["playwrightActivity"]["at"].int < $1["playwrightActivity"]["at"].int }
+            let tab = tabs.first { $0["id"].string == selected } ?? active ?? tabs.first { $0["agentControlling"].bool } ?? tabs.first { $0["id"] == frame["tabId"] } ?? tabs.first
             guard let tab else { image = nil; frame = .null; status = "No loaded desktop browser tabs for this chat"; return }
             let next = try await store.request("browser.live.frame", ["id": .string(chatID), "tabId": tab["id"]])
             guard !Task.isCancelled, !frozen else { return }

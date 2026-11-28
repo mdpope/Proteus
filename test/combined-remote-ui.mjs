@@ -3,7 +3,8 @@
 import fs from 'node:fs';import path from 'node:path';import http from 'node:http';
 import assert from 'node:assert/strict';import {chromium} from 'playwright';
 const root=process.env.PROTEUS_TEST_APP_ROOT||path.resolve(import.meta.dirname,'..');
-const html='<!doctype html><link rel="stylesheet" href="/public/style.css"><link rel="stylesheet" href="/public/parity.css"><link rel="stylesheet" href="/public/chat-design.css"><link rel="stylesheet" href="/public/palette.css"><link rel="stylesheet" href="/public/toast.css"><main id="main"></main><dialog id="dialog"></dialog><div id="toast"></div><script src="/public/markdown/runtime.js"></script>';
+const styles=['style.css','remote-desktops.css','parity.css','chat-design.css','palette.css','toast.css','features/workspaces/file-browser.css','shared/ui/content-zoom.css'];
+const html='<!doctype html>'+styles.map(file=>`<link rel="stylesheet" href="/public/${file}">`).join('')+'<main id="main"></main><dialog id="dialog"></dialog><div id="toast"></div><script src="/public/markdown/runtime.js"></script>';
 const server=http.createServer((req,res)=>{const pathname=new URL(req.url,'http://fixture').pathname,file=path.resolve(root,'.'+pathname);if(pathname.startsWith('/public/')&&file.startsWith(root+path.sep)){res.setHeader('Content-Type',file.endsWith('.css')?'text/css':'text/javascript');res.end(fs.readFileSync(file));}else{res.setHeader('Content-Type','text/html');res.end(html);}});
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
 try{
@@ -36,11 +37,28 @@ try{
     return {runId:run.id};
    }
    if(call.method==='chat.send'){run.status='queued';run.events.push({role:'user',at:new Date().toISOString(),text:a.prompt,data:{delivery:{id:a.messageId,state:'delivered'}}});return {runId:run.id};}
+   if(call.method==='chat.reply'&&a.id===run.id&&a.requestId===run.pending?.id&&a.answer==='approve'){
+    run.pending=null;run.status='completed';return {runId:run.id};
+   }
    throw Error('Unexpected owner method '+call.method);
   }};
   const ui={state,escape:value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),toast:message=>notices.push(message),time:value=>new Date(value).toLocaleString(),api:async()=>{throw Error('A remote operation reached the local API');},replaceChatContent:html=>document.querySelector('#main').innerHTML=html,openTab:()=>{throw Error('Must retain original remote chat');},showDialog:(html,submit)=>{const dialog=document.querySelector('#dialog');dialog.innerHTML=html;dialog.showModal();dialog.querySelector('#close-dialog')?.addEventListener('click',()=>dialog.close());dialog.querySelector('#dialog-submit')?.addEventListener('click',async()=>{try{await submit();dialog.close();}catch(error){ui.toast(error.message);}});},openWorkspace:value=>{fixture.openedWorkspace=value;}};
   features.initFeatures(ui);remote.initRemoteDesktops(ui);fixture.render=()=>remote.renderRemoteRun(tab);fixture.expectedPermissions=()=>{const host=document.createElement('div');host.innerHTML=details.approvalDetails(run.permissionContext,{desktopPreview:true,workspaceName:workspace.name});return host.firstElementChild.outerHTML;};links.installLinkPreview();fixture.toast=toast.createToast(document.querySelector('#toast'));await fixture.render();
  });
+ const remoteHeader=await page.locator('.chat-resource-heading').evaluate(header=>{
+  const status=header.querySelector('[data-chat-draft-status]');
+  const contentRight=header.nextElementSibling.getBoundingClientRect().right;
+  const controls=[header.querySelector('#peer-run-actions'),header.querySelector('.document-size-control')];
+  const message=document.createTextNode('');
+  status.append(message);
+  try{
+   return ['Draft synced','Draft changed on another device. Both versions are retained.'].map(text=>{
+    message.textContent=text;
+    return controls.map(control=>contentRight-control.getBoundingClientRect().right);
+   });
+  }finally{message.remove();}
+ });
+ assert.ok(remoteHeader.flat().every(gap=>Math.abs(gap)<1),JSON.stringify(remoteHeader));
  await page.locator('#peer-next-model option[value="owner-model"]').waitFor({state:'attached'});assert.equal(await page.locator('#peer-next-model').inputValue(),'owner-model');assert.equal(await page.locator('#peer-next-model-effort').getAttribute('aria-label'),'Thinking effort');assert.equal(await page.locator('#peer-next-model option[value="local-model"]').count(),0);
  assert.equal(await page.locator('.preview-permissions').evaluate(node=>node.outerHTML),await page.evaluate(()=>fixture.expectedPermissions()));
  await page.locator('#peer-followup').fill('Retained remote draft');await page.locator('#peer-next-model-effort').selectOption('high');
@@ -51,13 +69,29 @@ try{
  await page.locator('#peer-next-model').selectOption('owner-fixed');
  assert.equal(await page.locator('#peer-next-model-context').isVisible(),false);assert.equal(await page.locator('#peer-next-model-context').inputValue(),'default');
  await page.locator('#peer-next-model').selectOption('owner-model');assert.equal(await page.locator('#peer-next-model-context').isVisible(),true);
- await page.locator('[data-preview-chat-mode="ask"]').click();await page.waitForFunction(()=>fixture.run.permissionContext.chatMode==='ask');await page.locator('[data-preview-chat-mode="ask"][aria-pressed=true]').waitFor();assert.equal(await page.locator('#peer-followup').inputValue(),'Retained remote draft');assert.equal(await page.locator('#peer-next-model-effort').inputValue(),'high');
+ const openDetails=async name=>{const summary=page.locator(`[data-chat-detail="${name}"]:not([open]) > summary`);if(await summary.count())await summary.click();};
+ await openDetails('permissions');
+ await page.locator('[data-preview-chat-mode="ask"]').click();await page.waitForFunction(()=>fixture.run.permissionContext.chatMode==='ask');await page.locator('[data-preview-chat-mode="ask"][aria-pressed=true]').waitFor({state:'attached'});assert.equal(await page.locator('#peer-followup').inputValue(),'Retained remote draft');assert.equal(await page.locator('#peer-next-model-effort').inputValue(),'high');
+ await openDetails('permissions');
+ await openDetails('folder-access');
  await page.locator('[data-preview-add-folder]').click();assert.equal(await page.locator('[data-preview-pick-folder]').isDisabled(),true);await page.locator('#preview-folder-path').fill('/synthetic/owner/extra');await page.locator('#preview-folder-access').selectOption('read-write');await page.locator('#dialog-submit').click();await page.locator('#dialog').waitFor({state:'hidden'});await page.waitForFunction(()=>fixture.run.permissionContext.chatFolders.length===1);
- await page.locator('[data-allowance-auto]').check();await page.getByRole('button',{name:'Cancel allowance continuation',exact:true}).waitFor();assert.equal(await page.locator('[data-allowance-auto]').isChecked(),true);await page.locator('[data-allowance-auto]').uncheck();await page.getByRole('button',{name:/Continue chat when allowance resets at/}).click();await page.getByRole('button',{name:'Cancel allowance continuation',exact:true}).waitFor();await page.getByRole('button',{name:'Cancel allowance continuation',exact:true}).click();
+ await openDetails('continuation');
+ await page.locator('[data-allowance-auto]').check();await page.getByRole('button',{name:'Cancel allowance continuation',exact:true}).waitFor();assert.equal(await page.locator('[data-allowance-auto]').isChecked(),true);await openDetails('continuation');await page.locator('[data-allowance-auto]').uncheck();await page.getByRole('button',{name:/Continue chat when allowance resets at/}).click();await page.getByRole('button',{name:'Cancel allowance continuation',exact:true}).waitFor();await page.getByRole('button',{name:'Cancel allowance continuation',exact:true}).click();
  const link=page.locator('.message a').first();const beforeHover=await page.evaluate(()=>fixture.calls.length);await link.hover();await page.locator('.link-destination-preview').filter({hasText:'file:///synthetic/owner/Notes/a.md'}).waitFor();assert.equal(await page.evaluate(()=>fixture.calls.length),beforeHover);await page.mouse.move(0,0);await page.locator('.link-destination-preview').waitFor({state:'hidden'});
  await page.evaluate(()=>fixture.toast('Synthetic bottom notification'));const bounds=await page.locator('#toast').boundingBox();assert.ok(bounds.y>800);await page.locator('[aria-label="Dismiss notification"]').click();
  await page.evaluate(()=>{fixture.legacy=true;});await page.getByRole('button',{name:'Continue chat',exact:true}).click();await page.waitForFunction(()=>fixture.run.status==='queued');assert.equal(await page.evaluate(()=>fixture.calls.filter(c=>c.method==='chat.send').length),1);assert.equal(await page.evaluate(()=>fixture.run.providerSessionId),'owner-session');assert.equal(await page.evaluate(()=>fixture.run.queuedMessages[0].id),'retained-queue');assert.equal(await page.locator('#peer-followup').inputValue(),'Retained remote draft');
+ await page.evaluate(()=>{
+  fixture.run.status='awaiting_input';
+  fixture.run.pending={id:'reset-one',type:'permission',question:'Clear two saved approvals for Example schedule on Synthetic owner?',details:{kind:'schedule-access-reset',managedApprovalRequired:true},permissionChoices:[]};
+  return fixture.render();
+ });
+ const resetPrompt=page.locator('#peer-pending');
+ await resetPrompt.getByText('Clear two saved approvals for Example schedule on Synthetic owner?',{exact:true}).waitFor();
+ assert.equal(await resetPrompt.getByRole('button',{name:'Remember…'}).count(),0);
+ await resetPrompt.getByRole('button',{name:'Reset saved permissions',exact:true}).click();
+ await page.waitForFunction(()=>fixture.run.pending===null);
+ assert.equal(await page.evaluate(()=>fixture.calls.filter(call=>call.method==='chat.reply'&&call.args?.requestId==='reset-one').length),1);
  assert.deepEqual(await page.evaluate(()=>fixture.state.data.providerStatuses.codex.models.map(m=>m.id)),['local-model']);assert.deepEqual(await page.evaluate(()=>fixture.notices),[]);assert.deepEqual(errors,[]);
  await page.setViewportSize({width:640,height:900});await page.screenshot({path:process.cwd()+'/.runtime-tests/combined-remote-narrow.png'});
- console.log(JSON.stringify({passed:true,sharedPermissions:true,ownerModelCatalog:true,unsupportedContextHidden:true,supportedContextSelectable:true,remoteDraftAndModelRetained:true,ownerAllowanceControls:true,legacyScheduledContinue:true,relativeLinkPreviewWithoutReads:true,bottomWebToast:true,noProviderCalls:true}));
+ console.log(JSON.stringify({passed:true,remoteHeaderAligned:true,scheduleResetApproval:true,sharedPermissions:true,ownerModelCatalog:true,unsupportedContextHidden:true,supportedContextSelectable:true,remoteDraftAndModelRetained:true,ownerAllowanceControls:true,legacyScheduledContinue:true,relativeLinkPreviewWithoutReads:true,bottomWebToast:true,noProviderCalls:true}));
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}

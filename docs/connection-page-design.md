@@ -32,6 +32,9 @@ does not imply endorsement. Logos make no external requests and have text servic
 
 ## Verification
 
+The desktop Connections page uses its existing connection check to show new paired devices.
+Existing device controls, expanded workspace lists and unsaved connection fields stay in place.
+
 `node test/managed-connections-ui.mjs` exercises the real renderer in disposable Electron:
 managed-first composition, deferred inventory loading, both adapter forms, revision conflict
 draft retention, active/reference restrictions, responsive widths and ordinary verify/disable/remove.

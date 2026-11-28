@@ -10,6 +10,7 @@ import path from 'node:path';
 import {once} from 'node:events';
 import {execFileSync} from 'node:child_process';
 import {claudeAllowanceError,ClaudeProvider,ClaudeRPC,claudeModel,claudeMcpConfig,stopClaudeProcess,claudeAccountAvailable,claudeQuota} from '../src/providers/claude.js';
+import {ClaudeSetupToken,claudeSetupTokenReference} from '../src/providers/claude-setup-token.js';
 import {normalizeProviderUsage,ProviderUsageCache} from '../src/services/telemetry/usage.js';
 import {providerUsageSummary} from '../public/features/settings/usage.js';
 const model={value:'test',displayName:'Synthetic',supportedEffortLevels:['low','high'],supportsFastMode:true};
@@ -23,6 +24,48 @@ class Fake extends EventEmitter {
 const schedule={model:'test',workspace:{cwd:'/tmp',additionalDirectories:[]},reasoningEffort:'high'};
 const runArgs=()=>({run:{id:'test',schedule:structuredClone(schedule)},prompt:'synthetic',emit:()=>{},update:()=>{},stream:()=>{},ask:async()=> 'approve',signal:new AbortController().signal});
 const result=c=>c.emit('message',{type:'result',subtype:'success',usage:{input_tokens:10,output_tokens:2},session_id:'native-test'});
+test('Claude setup mode keeps the token out of saved settings and isolates the child environment',async t=>{
+  if(process.platform==='win32')return t.skip('The setup token uses the Mac Keychain.');
+  const home=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-claude-setup-'));
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+  const command=path.join(home,'claude');
+  fs.writeFileSync(command,"#!/bin/sh\nprintf '2.1.330 (Claude Code)\\n'\n",{mode:0o700});
+  const token='sk-ant-oat01-synthetic_setup_token_for_tests';
+  let reads=0;
+  const setup=new ClaudeSetupToken(home,{enabled:true,resolve:async reference=>{
+    assert.deepEqual(reference,claudeSetupTokenReference);
+    reads++;
+    return token;
+  }});
+  assert.equal(await setup.runtimeEnvironment(command),null);
+  assert.equal(reads,0);
+  setup.select('setup-token');
+  assert.deepEqual(JSON.parse(fs.readFileSync(setup.file,'utf8')),{schemaVersion:1,mode:'setup-token'});
+  const provider=new ClaudeProvider({command,setupToken:setup,env:{ANTHROPIC_API_KEY:'other',CLAUDE_CODE_USE_VERTEX:'1'},clientFactory:options=>{
+    assert.equal(options.env.CLAUDE_CODE_OAUTH_TOKEN,token);
+    assert.equal(options.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB,'1');
+    assert.equal(options.env.ANTHROPIC_API_KEY,undefined);
+    assert.equal(options.env.CLAUDE_CODE_USE_VERTEX,undefined);
+    assert.equal(options.args.some(arg=>arg.includes(token)),false);
+    if(options.mcpConfigPath){
+      const config=JSON.parse(fs.readFileSync(options.mcpConfigPath,'utf8'));
+      assert.equal(config.mcpServers.local.env.CLAUDE_CODE_OAUTH_TOKEN,'');
+    }
+    const client=new Fake(result);
+    client.request=async()=>({mcpServers:[{name:'local',status:'connected'}]});
+    return client;
+  }});
+  assert.equal((await provider.status()).authenticationMode,'setup-token');
+  const turn=runArgs();
+  turn.run.schedule.mcpServers={local:{type:'stdio',command:'/usr/bin/false'}};
+  await provider.run(turn);
+  assert.equal(reads,2);
+  fs.writeFileSync(command,"#!/bin/sh\nprintf '2.1.329 (Claude Code)\\n'\n");
+  await assert.rejects(setup.runtimeEnvironment(command),/2.1.330/);
+  assert.equal(reads,2);
+  setup.select('claude-code');
+  assert.equal(await setup.runtimeEnvironment(command),null);
+});
 test('Claude capabilities originate in runtime metadata; disabled fast mode is not offered',()=>{
   assert.deepEqual(claudeModel(model).controls.reasoningEfforts,['low','high']);assert.equal(claudeModel(model).controls.contextTiers[0].totalTokens,null);
   assert.equal(claudeModel(model,{fast_mode_disabled_reason:'sdk_opt_in_required'}).controls.serviceTiers.length,0);

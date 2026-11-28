@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { atomicRename } from '../../shared/atomic-rename.cjs';
+import { largeRunBytes } from './run-event-journal.js';
 
 /**
  * Owns chat record files. Lifecycle, approval and user-input saves stay immediate
@@ -20,8 +21,8 @@ import { atomicRename } from '../../shared/atomic-rename.cjs';
  * question answers and status transitions are never deferred.
  */
 export class RunWriter {
-  constructor({ fileFor, delayMs = 250, canWrite = () => true, onError = () => {} }) {
-    Object.assign(this, { fileFor, delayMs, canWrite, onError });
+  constructor({ fileFor, journal, delayMs = 250, canWrite = () => true, onError = () => {} }) {
+    Object.assign(this, { fileFor, journal, delayMs, canWrite, onError });
     this.generations = new Map(); this.timers = new Map(); this.inflight = new Map(); this.failed = new Set(); this.closed = false;
   }
   next(id) { const value = (this.generations.get(id) || 0) + 1; this.generations.set(id, value); return value; }
@@ -29,7 +30,11 @@ export class RunWriter {
   /** Synchronous durable save; supersedes any queued or in-flight deferred save. */
   writeNow(run) {
     this.cancel(run.id); this.next(run.id);
-    return writeSync(this.fileFor(run.id), JSON.stringify(run));
+    const file=this.fileFor(run.id);
+    if(this.journal?.large.has(run.id))return this.journal.save(file,run);
+    const bytes=writeSync(file, JSON.stringify(run));
+    if(this.journal&&bytes>=largeRunBytes)this.journal.track(run.id,run.events);
+    return bytes;
   }
   /** Coalesce a save for this chat; returns immediately. */
   defer(run) {
@@ -49,7 +54,10 @@ export class RunWriter {
   }
   async write(run) {
     if (!this.canWrite(run)) return;
-    const generation = this.next(run.id), file = this.fileFor(run.id), contents = JSON.stringify(run);
+    const generation = this.next(run.id), file = this.fileFor(run.id);
+    if(this.journal?.large.has(run.id)){this.journal.save(file,run);return;}
+    const contents = JSON.stringify(run);
+    const events=run.events,checkpoint=this.journal&&Buffer.byteLength(contents)>=largeRunBytes?this.journal.capture(events):undefined;
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const temporary = `${file}.${randomUUID()}.tmp`;
     let handle, created = false;
@@ -59,6 +67,7 @@ export class RunWriter {
       // A newer immediate save or deletion wins; this snapshot is obsolete.
       if (this.generations.get(run.id) !== generation || !this.canWrite(run)) return;
       atomicRename(temporary, file); created = false;
+      if(checkpoint)this.journal.track(run.id,events,checkpoint);
     } finally {
       if (handle) await handle.close().catch(() => {});
       if (created) await fsp.unlink(temporary).catch(() => {});
@@ -69,7 +78,16 @@ export class RunWriter {
     for (const [id, timer] of [...this.timers]) { clearTimeout(timer); this.timers.delete(id); const run = runs(id); if (run) void this.flush(run); }
     await Promise.allSettled([...this.inflight.values()]);
   }
-  async close(runs) { await this.drain(runs); this.closed = true; }
+  async close(runs) {
+    await this.drain(runs); this.closed = true;
+    if(!this.journal)return;
+    try{
+      for(const id of this.journal.large){
+        const run=runs(id);
+        if(run&&this.canWrite(run))await this.journal.checkpoint(this.fileFor(id),run);
+      }
+    }finally{this.journal.close();}
+  }
 }
 
 function writeSync(file, contents) {

@@ -26,6 +26,17 @@ try{
   return ['pending','held'].map(prompt=>engine.createRun({...structuredClone(base),id:'synthetic-recovery-'+prompt,prompt},'chat').id);
  });
  await until(()=>host((main,turns)=>{const service=main.getService();return service.recoveryProbe.starts===2&&service.engine.getRun(turns[0]).pending&&service.engine.getRun(turns[1]).status==='running';},turns),'two synthetic provider invocations held');
+ const terminal=await first.evaluate(async()=>{
+  const state=await window.desktop.terminal({action:'state'}),profile=state.profiles.profiles[0];
+  const command=window.navigator.platform.startsWith('Win')
+    ?"[Console]::WriteLine('RECOVERY_SHELL:'+$PID); $message=[Console]::ReadLine(); [Console]::WriteLine('AFTER:'+ $message); [Console]::ReadLine()"
+    :"printf 'RECOVERY_SHELL:%s\\n' \"$$\"; read message; printf 'AFTER:%s\\n' \"$message\"; read finish";
+  await window.desktop.terminal({action:'save-profiles',profiles:[{...profile,shell:window.navigator.platform.startsWith('Win')?profile.shell:'/bin/sh',command}],expectedRevision:state.profiles.revision});
+  return window.desktop.terminal({action:'create'});
+ });
+ const terminalSnapshot=id=>host((main,{owner,terminalId})=>main.getWindows().contexts.get(owner).window.webContents.executeJavaScript('window.desktop.terminal('+JSON.stringify({action:'snapshot',id:terminalId})+')'),{owner:ids[0],terminalId:id});
+ let shellPid;
+ await until(async()=>{shellPid=(await terminalSnapshot(terminal.id)).data.match(/RECOVERY_SHELL:(\d+)/)?.[1];return !!shellPid;},'real terminal shell is ready');
  const before=await host((main,{ids,browsers,turns})=>({pid:process.pid,pending:structuredClone(main.getService().engine.getRun(turns[0]).pending),windows:ids.map(id=>({id,session:main.getWindows().contexts.get(id).session.get(),generation:main.getWindows().contexts.get(id).recovery.generation})),pages:browsers.map(id=>{const wc=main.getBrowser().get(id).view.webContents;void wc.executeJavaScript('window.syntheticRecoveryMarker="retained-form-state"');return {id,wc:wc.id,pid:wc.getOSProcessId()};}),ticks:main.getService().recoveryProbe.ticks}),{ids,browsers,turns});
  await first.locator('#all-tabs-overview').click();await first.getByRole('dialog',{name:'App tab overview',exact:true}).waitFor();
  const crashed=first.waitForEvent('crash');await host((main,id)=>main.getWindows().contexts.get(id).window.webContents.forcefullyCrashRenderer(),ids[0]);await crashed;
@@ -42,6 +53,12 @@ try{
  };
  await until(()=>host((main,ticks)=>main.getService().recoveryProbe.ticks>ticks,before.ticks),'actual scheduler polling continues');await verify();assert.equal(await host((main,id)=>main.getWindows().contexts.get(id).window.webContents.executeJavaScript("document.querySelectorAll('dialog[open]').length"),ids[0]),0);
  assert.equal(await host((main,id)=>main.getWindows().run(id,()=>{const browser=main.getBrowser();return browser.get(browser.active).view.getVisible()&&!browser.overviewOpen&&!browser.overlays.size;}),ids[0]),true,'The stale overview cannot leave a black native page');
+ const recoveredTerminal=await terminalSnapshot(terminal.id);
+ assert.equal(recoveredTerminal.session.id,terminal.id);
+ assert.match(recoveredTerminal.data,new RegExp('RECOVERY_SHELL:'+shellPid));
+ assert.equal(recoveredTerminal.session.status,'running');
+ await host((main,{owner,terminalId})=>main.getWindows().contexts.get(owner).window.webContents.executeJavaScript('window.desktop.terminal('+JSON.stringify({action:'write',id:terminalId,data:'synthetic-recovered-input\r'})+')'),{owner:ids[0],terminalId:terminal.id});
+ await until(async()=> (await terminalSnapshot(terminal.id)).data.includes('AFTER:synthetic-recovered-input'),'same shell accepts input after renderer replacement');
  // Exercise recovery again with the other window owning selection/focus.
  const otherCrash=second.waitForEvent('crash');await host((main,id)=>main.getWindows().contexts.get(id).window.webContents.forcefullyCrashRenderer(),ids[1]);await otherCrash;
  await until(()=>host((main,ids)=>ids.every(id=>!main.getWindows().contexts.get(id).recovery.restoring&&!main.getWindows().contexts.get(id).window.webContents.isCrashed()),ids),'second window recovers');await verify();

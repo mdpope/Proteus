@@ -49,6 +49,68 @@ enum NativeCodeHighlighter {
     }
 }
 
+struct NativeFileHeading<Controls: View>: View {
+    let file: String
+    let title: String
+    let metadata: String
+    var browse: ((String, String?) -> Void)? = nil
+    @ViewBuilder var controls: () -> Controls
+
+    private var separator: String { file.hasPrefix("\\\\") || file.dropFirst().hasPrefix(":\\") || file.dropFirst().hasPrefix(":/") ? "\\" : "/" }
+    private var fullPath: String { separator == "\\" ? file.replacingOccurrences(of: "/", with: "\\") : file }
+    private var components: [(label: String, path: String)] {
+        let parts = fullPath.components(separatedBy: separator).filter { !$0.isEmpty }
+        var base = fullPath.hasPrefix(separator) ? (separator == "\\" ? "\\\\" : "/") : ""
+        var result: [(String, String)] = separator == "/" && base == "/" ? [("/", "/")] : []
+        for part in parts {
+            if !base.isEmpty && !base.hasSuffix(separator) { base += separator }
+            base += part
+            result.append((part, base.hasSuffix(":") ? base + separator : base))
+        }
+        return result
+    }
+    private var fileTitle: String {
+        let name = components.last?.label ?? title
+        let basename = (name as NSString).deletingPathExtension
+        return basename.isEmpty ? name : basename
+    }
+    var body: some View {
+        let path = components
+        VStack(alignment: .leading, spacing: 3) {
+            if !path.isEmpty {
+                HStack(spacing: 6) {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 0) {
+                            if fullPath.hasPrefix("\\\\") { Text("\\\\") }
+                            ForEach(path.indices, id: \.self) { index in
+                                if index > 0 && path[index - 1].label != "/" { Text(separator) }
+                                let part = path[index]
+                                if let browse { Button(part.label) { browse(index == path.count - 1 ? (index > 0 ? path[index - 1].path : "") : part.path, index == path.count - 1 ? fullPath : nil) }.buttonStyle(.plain).foregroundStyle(NativeTheme.accent) }
+                                else { Text(part.label) }
+                            }
+                        }.lineLimit(1)
+                    }.scrollIndicators(.hidden)
+                    Button("Copy path", systemImage: "document.on.document") { UIPasteboard.general.string = fullPath }.labelStyle(.iconOnly).buttonStyle(.plain)
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Text(fileTitle).font(.title3.bold()).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                controls()
+            }
+            if !metadata.isEmpty { Text(metadata).font(.caption).foregroundStyle(.secondary).lineLimit(1).accessibilityLabel(metadata) }
+        }.padding(.horizontal, 12).padding(.vertical, 6).background(NativeTheme.background)
+    }
+}
+
+@MainActor func nativeFileMetadata(type: String, size: Int?, created: String, modified: String) -> String {
+    var details: [String] = []
+    if let date = NativeChatTimestamp.date(created) { details.append("Created " + nativeTimestamp(date)) }
+    if let date = NativeChatTimestamp.date(modified) { details.append("Modified " + nativeTimestamp(date)) }
+    if !type.isEmpty { details.append(type) }
+    if let size { details.append(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)) }
+    return details.joined(separator: " · ")
+}
+
 /// One viewer for text, code and Markdown on iPhone and iPad: read-only until Edit is chosen,
 /// saved through the owner with the identity returned at preview time.
 struct NativeTextDocument: View {
@@ -60,8 +122,15 @@ struct NativeTextDocument: View {
     let save: (String) async throws -> Void
     var paste: (([String: JSON]) async throws -> JSON)? = nil
     var draftStore: Binding<String?>? = nil
+    var file = ""
+    var fileSize: Int? = nil
+    var created = ""
+    var modified = ""
+    var browse: ((String, String?) -> Void)? = nil
+    var refreshBase: (() -> Void)? = nil
     let markdown: () -> AnyView
     @State private var editing = false
+    @State private var sourceMode = false
     @State private var editCommand: ScratchEditCommand?
     @State private var draft = ""
     @State private var saving = false
@@ -69,35 +138,44 @@ struct NativeTextDocument: View {
     private var dirty: Bool { editing && draft != content }
     private static let names = ["javascript": "JavaScript", "typescript": "TypeScript", "python": "Python", "swift": "Swift", "json": "JSON", "shell": "Shell", "html": "HTML", "css": "CSS", "yaml": "YAML", "markdown": "Markdown", "text": "Plain text"]
     var body: some View {
-        // The bar and the text scroll together as one page, so the document gets the whole height.
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
-                    Text(Self.names[language] ?? language.capitalized).font(.caption.weight(.semibold))
-                    Text(status.isEmpty ? (dirty ? "Unsaved changes" : "") : status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer()
+        VStack(alignment: .leading, spacing: 0) {
+                NativeFileHeading(file: file, title: title, metadata: [nativeFileMetadata(type: Self.names[language] ?? language.capitalized, size: fileSize, created: created, modified: modified), status.isEmpty && dirty ? "Unsaved changes" : status].filter { !$0.isEmpty }.joined(separator: " · "), browse: browse) {
                     if editing {
+                        if isMarkdown {
+                            Picker("Markdown editing mode", selection: $sourceMode) {
+                                Text("Live Preview").tag(false)
+                                Text("Source").tag(true)
+                            }.pickerStyle(.menu).disabled(saving)
+                        }
                         if isMarkdown, paste != nil { Button("Paste image or PDF", systemImage: "clipboard") { pasteDocumentAsset() }.labelStyle(.iconOnly).disabled(saving) }
                         Button("Discard") { editing = false; draftStore?.wrappedValue = nil; status = "" }.buttonStyle(.bordered).disabled(saving)
                         Button { Task { await commit() } } label: { HStack(spacing: 5) { LifeFloppyDisk().frame(width: 16, height: 16); Text("Save") } }.buttonStyle(.borderedProminent).tint(NativeTheme.accent).disabled(!dirty || saving)
-                    } else if editable { Button("Edit", systemImage: "pencil") { draft = content; editing = true; status = "" }.buttonStyle(.bordered).accessibilityIdentifier("file-edit") }
-                }.padding(.horizontal, 12).padding(.vertical, 8).font(.callout)
+                    } else {
+                        if let refreshBase { Button("Refresh Base", systemImage: "arrow.clockwise", action: refreshBase).labelStyle(.iconOnly).buttonStyle(.bordered) }
+                        if editable { Button("Edit", systemImage: "pencil") { draft = content; editing = true; status = "" }.buttonStyle(.bordered).accessibilityIdentifier("file-edit") }
+                    }
+                }.font(.callout)
                 Divider()
                 if editing && isMarkdown {
-                    NativeScratchMarkdownEditor(text: $draft, source: true, command: editCommand).frame(minHeight: 420)
+                    NativeScratchMarkdownEditor(text: $draft, source: sourceMode, command: editCommand)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if editing {
-                    // An invisible copy of the text sizes the editor to its content, so the page (not the editor) scrolls.
-                    ZStack(alignment: .topLeading) {
-                        Text(draft + "\n").font(.system(.body, design: .monospaced)).padding(.horizontal, 5).padding(.vertical, 8).opacity(0).accessibilityHidden(true)
-                        TextEditor(text: $draft).font(.system(.body, design: .monospaced)).autocorrectionDisabled().textInputAutocapitalization(.never).scrollContentBackground(.hidden).scrollDisabled(true)
-                    }.padding(.horizontal, 6).frame(maxWidth: .infinity, alignment: .topLeading)
-                } else if isMarkdown {
-                    markdown().padding(.horizontal, 12).padding(.vertical, 8)
+                    TextEditor(text: $draft).font(.system(.body, design: .monospaced)).autocorrectionDisabled().textInputAutocapitalization(.never).scrollContentBackground(.hidden)
+                        .padding(.horizontal, 6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 } else {
-                    ScrollView(.horizontal) { Text(NativeCodeHighlighter.attributed(content, language: language)).textSelection(.enabled).padding(12).frame(maxWidth: .infinity, alignment: .leading) }.scrollBounceBehavior(.basedOnSize)
+                    ScrollView {
+                        if isMarkdown {
+                            markdown().padding(.horizontal, 12).padding(.vertical, 8)
+                        } else {
+                            ScrollView(.horizontal) {
+                                Text(NativeCodeHighlighter.attributed(content, language: language)).textSelection(.enabled)
+                                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            }.scrollBounceBehavior(.basedOnSize)
+                        }
+                    }
                 }
-            }.frame(maxWidth: .infinity, alignment: .topLeading)
-        }.scrollDismissesKeyboard(.interactively).background(NativeTheme.surface)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .scrollDismissesKeyboard(.interactively).background(NativeTheme.surface)
             .onAppear { if editable, let saved = draftStore?.wrappedValue { draft = saved; editing = true } }
             .onChange(of: draft) { _, next in if editing { draftStore?.wrappedValue = next == content ? nil : next } }
     }

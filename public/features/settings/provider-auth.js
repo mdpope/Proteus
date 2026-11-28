@@ -23,6 +23,7 @@ export function renderProviderAuth(container, providerId, { api, openExternal, o
   const provider = PROVIDERS[providerId];
   let state = 'checking', timer, generation = 0, pending = false, startedHere = false, notified = false, authURL = null, accountLabel = null;
   let expiresAt = Date.now() + 600_000;
+  let claudeSetup, setupError = '';
   const alive = () => container.isConnected && active.get(container)?.dispose === dispose;
   const stopPolling = () => { clearTimeout(timer); timer = undefined; };
   const dispose = () => { generation++; stopPolling(); if (active.get(container)?.dispose === dispose) active.delete(container); };
@@ -37,12 +38,33 @@ export function renderProviderAuth(container, providerId, { api, openExternal, o
     if (!alive()) return;
     container.replaceChildren();
     const heading = make('p', labels[state] || labels.idle, 'note'); heading.setAttribute('role', 'status'); container.append(heading);
-    if (state === 'connected') container.append(make('p', accountLabel ? `Account: ${accountLabel}` : 'Account name not reported by this provider.', 'note'));
+    if (state === 'connected' && claudeSetup?.mode !== 'setup-token') container.append(make('p', accountLabel ? `Account: ${accountLabel}` : 'Account name not reported by this provider.', 'note'));
     const row = make('div', '', 'actions'); container.append(row);
     const button = (label, action) => { const item = make('button', label); item.type = 'button'; item.disabled = pending; item.addEventListener('click', action); row.append(item); return item; };
-    if (['checking', 'idle', 'failed', 'cancelled', 'timed-out'].includes(state)) button(state === 'idle' ? 'Connect / sign in' : 'Retry sign-in', start);
+    if (claudeSetup?.mode !== 'setup-token' && ['checking', 'idle', 'failed', 'cancelled', 'timed-out'].includes(state)) button(state === 'idle' ? 'Connect / sign in' : 'Retry sign-in', start);
     if (authURL && typeof openExternal === 'function' && ['starting', 'waiting'].includes(state)) button('Open sign-in page', () => { const approved = allowedProviderAuthURL(providerId, authURL); if (approved) Promise.resolve(openExternal(approved)).catch(() => { state = 'failed'; authURL = null; draw(); }); });
     if (['starting', 'waiting'].includes(state)) button('Cancel sign-in', cancel);
+    if (claudeSetup?.supported) {
+      const details=make('details','','claude-setup-token');details.open=claudeSetup.mode==='setup-token'||!!setupError;
+      details.append(make('summary','Separate Claude setup token'),make('p',claudeSetup.mode==='setup-token'?'Proteus is using the Keychain item for Claude.':'Generate a token privately on this Mac and store it in the login Keychain.', 'note'));
+      details.append(make('pre','claude setup-token\nsecurity add-generic-password -U -s "Proteus Claude Setup Token" -a "claude-code-oauth" -w'));
+      details.append(make('p','Paste the generated token only into the password prompt. A Claude subscription is required.', 'note'));
+      const use=make('button',claudeSetup.mode==='setup-token'?'Recheck setup token':'Use setup token');use.type='button';use.disabled=pending;use.onclick=()=>void selectSetup('setup-token');details.append(use);
+      if(claudeSetup.mode==='setup-token'){const reset=make('button','Use Claude Code sign-in');reset.type='button';reset.disabled=pending;reset.onclick=()=>void selectSetup('claude-code');details.append(reset);}
+      if(setupError){const error=make('p',setupError,'banner');error.setAttribute('role','alert');details.append(error);}
+      container.append(details);
+    }
+  }
+  async function selectSetup(mode) {
+    if(!alive()||pending)return;
+    pending=true;setupError='';draw();
+    try {
+      claudeSetup=await api('/api/provider-auth',{action:'setup-select',providerId,mode});
+      apply(claudeSetup.connection);
+      setupError=claudeSetup.error||'';
+      if(alive())await onConnected?.(providerId);
+    } catch(error) { setupError=error.message; }
+    finally { pending=false;draw(); }
   }
   async function call(action) { return api('/api/provider-auth', { action, providerId }); }
   function apply(value) {
@@ -80,6 +102,7 @@ export function renderProviderAuth(container, providerId, { api, openExternal, o
   }
   active.set(container, { dispose });
   draw();
+  if(providerId==='claude')void call('setup-status').then(value=>{if(alive()){claudeSetup=value;draw();}}).catch(()=>{});
   void call('status').then(value => { if (!alive() || state !== 'checking') return; apply(value); draw(); schedule(); }).catch(() => { if (alive() && state === 'checking') { state = 'idle'; draw(); } });
   return { dispose };
 }

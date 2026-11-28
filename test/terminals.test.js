@@ -10,8 +10,15 @@ import {TerminalStore,importGhosttyProfile} from '../src/services/tools/terminal
 import {WorkspaceFiles} from '../src/services/workspaces/workspace-files.js';
 import {randomUUID} from 'node:crypto';
 import {terminalTools} from '../src/services/tools/terminal-agent.js';
+import {terminalAgentForTurn} from '../src/services/tools/terminal-agent-requests.js';
 import {browserTools} from '../src/services/browser/browser-tools.js';
 import {codexToolContent,mcpToolResult} from '../src/shared/tool-results.js';
+import {setImmediate as yieldTurn} from 'node:timers/promises';
+import {monitorEventLoopDelay,performance} from 'node:perf_hooks';
+import {TerminalInputReceipts} from '../src/services/tools/terminal-input-receipts.js';
+import {toolOutputText} from '../src/shared/tool-activity.js';
+import {chatDelta} from '../src/services/chats/chat-deltas.js';
+import {remoteRun} from '../src/services/remote/remote.js';
 function fixture(t,options={}){const home=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-terminal-test-')),workspace=path.join(home,'workspace');fs.mkdirSync(workspace);let config={workspaces:[{id:'test',name:'Test',cwd:workspace,additionalDirectories:[]}],libraryFolders:[]};const calls=[],children=[],signals=[];const spawnPty=(shell,args,settings)=>{calls.push({shell,args,settings});let data,exit;const child={pid:900000+children.length,writes:[],sizes:[],onData:handler=>{data=handler;return {dispose(){data=null;}};},onExit:handler=>{exit=handler;return {dispose(){exit=null;}};},write(value){this.writes.push(value);},resize(cols,rows){this.sizes.push([cols,rows]);},kill(signal){exit?.({exitCode:0,signal});},data:value=>data?.(value),exit:value=>exit?.(value)};children.push(child);return child;};const store=new TerminalStore(home,{workspaceFiles:new WorkspaceFiles(()=>config),spawnPty,killGroup:(...args)=>signals.push(args),...options});t.after(async()=>{await store.dispose();fs.rmSync(home,{recursive:true,force:true});});return {home,workspace,store,calls,children,signals,roots:()=>store.workspaceFiles.roots().roots,revoke:()=>{config.workspaces=[];}};}
 
 test('terminal profiles are private, revision guarded and validate command/color/size boundaries',async t=>{const f=fixture(t),value=f.store.profiles();assert.equal(fs.existsSync(f.store.file),false);const saved=f.store.saveProfiles([{...value.profiles[0],command:'printf synthetic',theme:{background:'#001122'}}],value.revision);assertPrivate(f.store.file,0o600);assert.equal(saved.profiles[0].command,'printf synthetic');assert.throws(()=>f.store.saveProfiles(saved.profiles,value.revision),/changed/);assert.throws(()=>f.store.saveProfiles([{...saved.profiles[0],fontSize:100}],saved.revision),/Font size/);assert.throws(()=>f.store.saveProfiles([{...saved.profiles[0],theme:{background:'url(secret)'}}],saved.revision),/hex colors/);assert.throws(()=>f.store.saveProfiles([saved.profiles[0],saved.profiles[0]],saved.revision),/unique/);});
@@ -53,6 +60,92 @@ test('terminal history restores as inactive and never restarts a shell',async t=
  try{const restored=reopened.snapshot(session.id);assert.equal(restored.live,false);assert.equal(restored.session.status,'closed');assert.equal(restored.data,'SYNTHETIC LOCAL HISTORY');assert.equal(reopened.list().length,1);}finally{await reopened.dispose();}
 });
 
+test('a saved project transcript includes scrolled-off and later output and outlives shell history',async t=>{
+ const f=fixture(t),session=await f.store.create({}),child=f.children[0];
+ child.data('\x1b[32mFIRST\x1b[0m\r\n'+'x'.repeat(600000)+'\r\n');
+ assert.equal(f.store.snapshot(session.id).data.includes('FIRST'),false);
+ const saved=f.store.saveTranscript(session.id,{projectId:'project-a',title:'Build transcript'});
+ assert.equal(saved.partial,false);assertPrivate(f.store.transcripts.file(session.id),0o600);
+ assert.equal(f.store.saveTranscript(session.id,{projectId:'project-a'}).savedAt,saved.savedAt);
+ assert.throws(()=>f.store.saveTranscript(session.id,{projectId:'project-b'}),/another project/);
+ child.data('LAST\r\n');await f.store.close(session.id);f.store.forget(session.id);await f.store.dispose();
+ const reopened=new TerminalStore(f.home,{workspaceFiles:f.store.workspaceFiles});
+ try{
+  const resolve=id=>id;
+  assert.equal(reopened.transcripts.list('project-a',resolve)[0].title,'Build transcript');
+  assert.throws(()=>reopened.transcripts.read('project-b',session.id,0,resolve),/unavailable/);
+  let offset=0,data='',result;
+  do{result=reopened.transcripts.read('project-a',session.id,offset,resolve);data+=result.data;offset=result.next;}while(result.more);
+  assert.equal(data,'FIRST\n'+'x'.repeat(600000)+'\nLAST\n');
+ }finally{await reopened.dispose();}
+});
+
+test('a desktop chat needs separate human approval for terminal history and exact live control',async t=>{
+ const f=fixture(t),old=await f.store.create({}),history='retained legacy output';
+ f.children[0].data(history);await f.store.close(old.id);fs.rmSync(f.store.transcripts.file(old.id));
+ const controller=new AbortController(),run={id:'chat',trigger:'chat',schedule:{context:{workspaceId:'test'}}};
+ const turn={controller},running=new Map([[run.id,turn]]),prompts=[];
+ const engine={running,getRun:()=>run,persist:()=>{},ask:(_run,request)=>new Promise(resolve=>prompts.push({request,resolve}))};
+ const terminal=terminalAgentForTurn(f.store,engine,run.id);
+ assert.equal((await terminal({action:'list'})).terminals[0].id,old.id);
+ await assert.rejects(terminal({action:'read-history',terminalId:old.id}),/Request approval/);
+ const historyRequest={action:'request-history',terminalId:old.id,operationId:randomUUID()};
+ const pendingHistory=terminal(historyRequest);
+ assert.match(prompts[0].request.question,/read terminal output/);
+ assert.equal(prompts[0].request.details.managedApprovalRequired,true);
+ prompts[0].resolve('approve');assert.equal((await pendingHistory).status,'approved');
+ assert.equal((await terminal({action:'read-history',terminalId:old.id})).data,history);
+ await assert.rejects(terminal({action:'snapshot',terminalId:old.id}),/not shared/);
+ const options=await terminal({action:'options'}),profileSettings=f.store.profiles();
+ f.store.saveProfiles([{...profileSettings.profiles[0],command:'echo startup-must-be-skipped'}],profileSettings.revision);
+ const launch={action:'create',profileId:options.profiles[0].id,rootId:options.roots[0].id,operationId:randomUUID()};
+ const denied=terminal(launch);prompts[1].resolve('deny');assert.equal((await denied).status,'denied');assert.equal(f.calls.length,1);
+ launch.operationId=randomUUID();
+ const pending=terminal(launch),retry=terminal(launch);
+ assert.match(prompts[2].request.question,/OS permissions/);
+ assert.equal((await terminal({action:'status',operationId:launch.operationId})).status,'pending');
+ assert.equal(f.calls.length,1);prompts[2].resolve('approve');
+ const created=await pending;assert.equal(created.terminalId,(await retry).terminalId);assert.equal(f.calls.length,2);
+ assert.ok(!JSON.stringify(f.calls[1].args).includes('startup-must-be-skipped'));
+ assert.throws(()=>f.store.agentAccess.handle({action:'snapshot',terminalId:created.terminalId},'another-chat',controller.signal),/not shared/);
+ const snapshot=await terminal({action:'snapshot',terminalId:created.terminalId});
+ const input={action:'write',terminalId:created.terminalId,operationId:randomUUID(),observationId:snapshot.observationId,data:'synthetic\r'};
+ await terminal(input);await terminal(input);assert.deepEqual(f.children[1].writes,['synthetic\r']);
+ const shared=f.store.info(f.store.find(created.terminalId));
+ f.store.agentAccess.set(created.terminalId,false,shared.agentAccessRevision);
+ await assert.rejects(terminal(input),/not shared/);
+ const control=terminal({action:'request-control',terminalId:created.terminalId,operationId:randomUUID()});
+ prompts[3].resolve('approve');await control;
+ controller.abort();assert.equal(f.store.agentAccess.shared(created.terminalId),false);
+ await assert.rejects(terminal({action:'read-history',terminalId:old.id}),/active/);
+ running.set(run.id,{controller:new AbortController()});
+ const nextTurn=terminalAgentForTurn(f.store,engine,run.id);
+ assert.equal((await nextTurn(launch)).active,false);assert.equal(f.calls.length,2);
+ await assert.rejects(nextTurn({action:'read-history',terminalId:old.id}),/Request approval/);
+ run.schedule.executionPermissions={sandboxedCommands:true};
+ await assert.rejects(nextTurn(launch),/Scoped schedules/);
+});
+
+test('saved output consent freezes the read boundary and changed profiles require review again',async t=>{
+ const f=fixture(t),session=await f.store.create({});
+ f.children[0].data('first');f.store.saveTranscript(session.id,{projectId:'p',title:'Saved build'});
+ const run={id:'chat',trigger:'chat',schedule:{context:{workspaceId:'test'}}},prompts=[];
+ const engine={running:new Map([[run.id,{controller:new AbortController()}]]),getRun:()=>run,persist:()=>{},ask:(_run,request)=>new Promise(resolve=>prompts.push({request,resolve}))};
+ const terminal=terminalAgentForTurn(f.store,engine,run.id,{projectFor:()=>({id:'p',name:'Project'})});
+ assert.equal((await terminal({action:'list'})).transcripts[0].title,'Saved build');
+ const consent=terminal({action:'request-history',terminalId:session.id,operationId:randomUUID()});
+ assert.match(prompts[0].request.question,/Saved build in project Project/);
+ prompts[0].resolve('approve');await consent;
+ f.children[0].data('last');
+ assert.equal((await terminal({action:'read-history',terminalId:session.id})).data,'first');
+ await assert.rejects(terminal({action:'snapshot',terminalId:session.id}),/not shared/);
+ const options=await terminal({action:'options'}),launch={action:'create',profileId:options.profiles[0].id,rootId:options.roots[0].id,operationId:randomUUID()};
+ const waiting=terminal(launch),profiles=f.store.profiles();
+ f.store.saveProfiles([{...profiles.profiles[0],name:'New profile name'}],profiles.revision);
+ prompts[1].resolve('approve');await assert.rejects(waiting,/changed during approval/);
+ assert.equal((await terminal({action:'status',operationId:launch.operationId})).status,'interrupted');assert.equal(f.calls.length,1);
+});
+
 test('terminal agent sharing gates output and input, deduplicates delivery, and revokes old observations',async t=>{
  const f=fixture(t),session=await f.store.create({}),access=f.store.agentAccess;
  let active=true,now=1000;access.active=()=>active;access.now=()=>now;
@@ -80,4 +173,91 @@ for(const provider of ['copilot','codex','claude'])test(provider+' receives the 
  assert.ok(tool);const result=await tool.handler({action:'snapshot',terminalId:session.id});
  const text=provider==='codex'?codexToolContent(result)[0].text:mcpToolResult(result).content[0].text;
  assert.equal(JSON.parse(text).output,'SYNTHETIC_COMMAND_OUTPUT');assert.equal(terminalTools(null,'run').length,0);
+});
+
+test('4,701 noisy snapshots keep output and receipts bounded across an unshare and uncertain input',async t=>{
+ const f=fixture(t),session=await f.store.create({}),child=f.children[0],access=f.store.agentAccess;
+ const id=session.id,owner='synthetic-chat',call=(action,fields={})=>access.handle({action,terminalId:id,...fields},owner);
+ let revision=access.set(id,true,0).agentAccessRevision;
+ const noise='[Server thread/INFO]: Loaded synthetic template 🧱\r\n'.repeat(800);
+ const count=4701,pollCount=6318;
+ const histogram=monitorEventLoopDelay({resolution:10});histogram.enable();
+ const started=performance.now(),initial=process.memoryUsage();
+ let cursor,oldest,last,lastView,outputBytes=0,replyBytes=0,largestReply=0,peakRss=initial.rss,uncertain;
+ const run={id:owner,status:'running',createdAt:new Date().toISOString(),schedule:{id:'synthetic',name:'Load fixture',provider:'codex',workspace:{cwd:f.workspace}},events:[]};
+ child.data('START OF SESSION\r\n');
+ for(let index=0;index<count;index++){
+  if(index===1300){
+   revision=access.set(id,false,revision).agentAccessRevision;
+   assert.equal(call('receipt',last).status,'accepted');
+   assert.throws(()=>call('write',last),/not shared/);
+   revision=access.set(id,true,revision).agentAccessRevision;
+   assert.equal(call('write',last).status,'accepted');
+  }
+  child.data(index+' '+noise);
+  const snap=call('snapshot',{cursor});
+  cursor=snap.cursor;
+  assert.ok(snap.output.length<=8192);
+  if(index>16)assert.ok(snap.more||snap.gap);
+  outputBytes+=Buffer.byteLength(snap.output);
+  const args={observationId:snap.observationId,operationId:snap.writeOperationId,data:'synthetic '+index+'\r'};
+  if(index===count-2){
+   const write=child.write;
+   child.write=function(data){write.call(this,data);throw Error('Simulated transport loss after accepting bytes.');};
+   assert.equal(call('write',args).status,'uncertain');
+   child.write=write;uncertain=args;
+  }else assert.equal(call('write',args).status,'accepted');
+  if(!oldest)oldest=args;
+  last=args;
+  const output=toolOutputText('mcp__proteus_app__proteus_terminal',JSON.stringify(snap));
+  assert.ok(output.length<=2119);
+  run.events.push({role:'tool',text:'Terminal snapshot',data:{tool:{name:'proteus_terminal',status:'completed',output}}});
+  const polls=1+Math.floor((index+1)*(pollCount-count)/count)-Math.floor(index*(pollCount-count)/count);
+  for(let poll=0;poll<polls;poll++){
+   const view=chatDelta(run,remoteRun(run),lastView,{omitUnchanged:true});
+   const bytes=Buffer.byteLength(JSON.stringify(view));replyBytes+=bytes;largestReply=Math.max(largestReply,bytes);lastView=view.historyCursor;
+  }
+  if(index%25===0){peakRss=Math.max(peakRss,process.memoryUsage.rss());await yieldTurn();}
+ }
+ assert.equal(child.writes.length,count);
+ assert.equal(new Set(child.writes).size,count);
+ assert.equal(f.calls.length,1);
+ assert.equal(f.store.find(id).child,child);
+ assert.equal(call('receipt',oldest).status,'expired');
+ assert.throws(()=>call('write',{...oldest,observationId:call('snapshot').observationId}),/receipt/);
+ assert.equal(call('write',uncertain).status,'uncertain');
+ assert.equal(call('write',last).status,'accepted');
+ assert.equal(child.writes.length,count);
+ const reopened=new TerminalInputReceipts(access.receipts.file);
+ try{
+  assert.equal(reopened.get(id,last.operationId).accepted,1);
+  assert.equal(reopened.get(id,uncertain.operationId).accepted,0);
+  assert.equal(reopened.get(id,oldest.operationId),undefined);
+  assert.ok(reopened.open().prepare('SELECT count(*) AS n FROM input_receipts').get().n<=2048);
+ }finally{reopened.close();}
+ const newest=f.store.outputHistory(id);
+ assert.ok(newest.start>0&&newest.end===newest.size&&newest.end-newest.start<=65536);
+ let page=newest;
+ while(page.start>0)page=f.store.outputHistory(id,page.start);
+ assert.match(page.data,/^START OF SESSION/);
+ assert.ok(f.store.find(id).output.bytes<=512*1024);
+ assert.ok(replyBytes<40*1024*1024,'cursors keep the replicated transcript bounded per refresh');
+ const metrics={snapshots:count,polls:pollCount,rawOutputBytes:newest.size,modelOutputBytes:outputBytes,replyBytes,largestReply,
+  elapsedMs:Math.round(performance.now()-started),ownerRssBefore:initial.rss,ownerRssPeakSample:peakRss,ownerRssAfter:process.memoryUsage.rss(),
+  eventLoopP95Ms:Number(histogram.percentile(95)/1e6).toFixed(1),eventLoopMaxMs:Number(histogram.max/1e6).toFixed(1)};
+ histogram.disable();t.diagnostic(JSON.stringify(metrics));
+});
+
+test('legacy UUID input continues beyond the old 1,024-operation limit without replacing the shell',async t=>{
+ const f=fixture(t),session=await f.store.create({}),access=f.store.agentAccess;
+ const terminalId=session.id,call=(args)=>access.handle({...args,terminalId},'synthetic-chat');
+ access.set(terminalId,true,0);let first;
+ for(let index=0;index<1100;index++){
+  const {observationId}=call({action:'snapshot'});
+  const operation={action:'write',operationId:randomUUID(),observationId,data:'synthetic '+index};
+  first??=operation;
+  assert.ok(call(operation).delivered);
+ }
+ access.set(terminalId,false,1);access.set(terminalId,true,2);
+ assert.ok(call(first).delivered);assert.equal(f.children[0].writes.length,1100);assert.equal(f.calls.length,1);
 });

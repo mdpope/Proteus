@@ -17,8 +17,8 @@ const waitFor=async condition=>{for(let attempt=0;attempt<100;attempt++){if(cond
 // Native isolation and layout are exercised separately by the Electron UI tests.
 function renderer({peer,artifact,digest,savedPosition}={}){
   const calls=[],requests=[],timers=[],errors=[];
-  const element=()=>({innerHTML:'',textContent:'',hidden:false,isConnected:true,append(){},getBoundingClientRect:()=>({x:1,y:2,width:400,height:300})});
-  const elements=new Map(['main','peer-document-status','peer-document-body','peer-artifact-area','peer-artifact-source','peer-artifact-scripts','peer-document-links','peer-document-request','peer-document-refresh','peer-document-again'].map(id=>['#'+id,element()]));
+  const element=()=>({innerHTML:'',textContent:'',hidden:false,isConnected:true,dataset:{},append(){},replaceChildren(...nodes){this.children=nodes;},querySelector:selector=>elements.get(selector),getBoundingClientRect:()=>({x:1,y:2,width:400,height:300})});
+  const elements=new Map(['main','peer-document-header','peer-document-status','peer-document-body','peer-artifact-area','peer-artifact-source','peer-artifact-scripts','peer-document-links','peer-document-request','peer-document-refresh','peer-document-again'].map(id=>['#'+id,element()]));
   const state={tab:tab.id,tabs:[tab]};
   const sandbox={
     window:{desktop:{
@@ -30,7 +30,7 @@ function renderer({peer,artifact,digest,savedPosition}={}){
     crypto:digest?{subtle:{digest},randomUUID:()=>webcrypto.randomUUID()}:webcrypto,TextEncoder,Uint8Array,
     console:{debug:(...value)=>errors.push(value.join(' '))},
     setTimeout:callback=>{timers.push(callback);return timers.length;},clearTimeout(){},setInterval(){},clearInterval(){},
-    fileDatesText:()=>'',
+    fileDocumentHeader:value=>({header:value}),
     viewResidency:new ViewResidency(),
     savedArtifactPosition:()=>savedPosition,rememberArtifactPosition(){},restoreDocumentView(){},
   };
@@ -100,7 +100,7 @@ test('a pending position waits for exact-version approval and uses the prepared 
   await ui.renderRemoteDocument(tab);
   await waitFor(()=>ui.requests.length===2);
   assert.deepEqual(ui.calls,[{action:'hide'}],'approval/content pending cannot scroll an old native view');
-  read.resolve({documentId:tab.documentId,version,mediaType:'text/html',content,assets:[],links:[]});
+  read.resolve({documentId:tab.documentId,version,mediaType:'text/html',displayPath:'/fixture/reports/report.html',content,assets:[],links:[]});
   await waitFor(()=>ui.calls.some(value=>value.action==='follow-scroll'));
   const renderedVersion=createHash('sha256').update('<!doctype html>'+content).digest('hex');
   assert.deepEqual(ui.requests.map(value=>value.method),['chat.documents.status','chat.documents.read']);
@@ -110,6 +110,7 @@ test('a pending position waits for exact-version approval and uses the prepared 
   assert.equal(show.version,renderedVersion);
   assert.deepEqual(ui.calls.at(-1),{action:'follow-scroll',tabId:tab.id,version:renderedVersion,positions});
   assert.equal(ui.remoteDocumentPositionVersion(tab.id,renderedVersion),version);
+  assert.equal(ui.elements.get('#peer-document-header').children[0].file,'/fixture/reports/report.html');
   assert.deepEqual(ui.errors,[]);
 });
 

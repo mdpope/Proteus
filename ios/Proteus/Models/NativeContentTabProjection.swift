@@ -19,6 +19,7 @@ struct NativeBrowserMembership: Equatable {
 }
 
 enum NativeContentTabProjection {
+    struct Insertion { let sourceID: String; let before: Bool }
     static func restored(_ tabs: [NativeContentTab], browserIDs: Set<String>, hosts: Set<String>, account: String) -> [NativeContentTab] {
         tabs.filter { tab in
             if tab.kind == "browser" { return browserIDs.contains(tab.id) }
@@ -30,12 +31,12 @@ enum NativeContentTabProjection {
     }
     /// Page titles, history and reading positions do not change shell membership.
     /// Build locally, preserving insertion origins, then publish one state change.
-    static func mainBrowsers(_ tabs: [BrowserDescriptor], opened: [NativeContentTab], insertionOrigin: (String) -> String?) -> [NativeContentTab] {
+    static func mainBrowsers(_ tabs: [BrowserDescriptor], opened: [NativeContentTab], insertionOrigin: (String) -> Insertion?) -> [NativeContentTab] {
         let main = tabs.filter { $0.scope == "main" }, mainIDs = Set(main.map(\.id))
         var result = opened, existing = Set(opened.map(\.id))
         for tab in main where existing.insert(tab.id).inserted {
             let item = NativeContentTab(id: tab.id, title: tab.title, kind: "browser", hostID: nil)
-            if let source = insertionOrigin(tab.id), let index = result.firstIndex(where: { $0.id == source && $0.kind == "browser" }) { result.insert(item, at: index + 1) }
+            if let origin = insertionOrigin(tab.id), let index = result.firstIndex(where: { $0.id == origin.sourceID && $0.kind == "browser" }) { result.insert(item, at: index + (origin.before ? 0 : 1)) }
             else { result.append(item) }
         }
         result.removeAll { $0.kind == "browser" && !mainIDs.contains($0.id) }

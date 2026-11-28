@@ -26,10 +26,10 @@ struct LifeHomeWorkspaceView: View {
         VStack(spacing: 0) {
             NativeFeatureStrip(sidebar: NativePhonePreview.enabled, add: addBrowser, addIdentifier: "life-home-add-tab", ids: ["smart", "assistant"] + children.map(\.id), selection: selected == dashboardID ? "assistant" : selected) {
                 HStack(spacing: 0) {
-                    NativeFeatureTab(title: NativePadPreview.enabled ? "Devices" : "Smart Home", symbol: "house", identifier: "life-home-tab-smart", selected: selected == "smart", action: { selected = "smart" }).id("smart")
-                    NativeFeatureTab(title: "Home Assistant", symbol: "globe", identifier: "life-home-tab-assistant", selected: selected == "assistant" || selected == dashboardID, action: { Task { await openAssistant() } }).id("assistant")
+                    NativeFeatureTab(tabID: "smart", title: NativePadPreview.enabled ? "Devices" : "Smart Home", symbol: "house", identifier: "life-home-tab-smart", selected: selected == "smart", action: { selected = "smart" }).id("smart")
+                    NativeFeatureTab(tabID: "assistant", title: "Home Assistant", symbol: "globe", identifier: "life-home-tab-assistant", selected: selected == "assistant" || selected == dashboardID, action: { Task { await openAssistant() } }).id("assistant")
                     ForEach(children) { item in
-                        NativeFeatureTab(title: item.title, symbol: NativeTabSymbol.name(kind: item.kind), icon: item.kind == "browser" ? shared.browserFavicon(item.id) : nil, identifier: "life-home-tab-" + item.id, selected: selected == item.id, action: { select(item.id) }, close: { close(item.id) }).id(item.id)
+                        NativeFeatureTab(tabID: item.id, title: item.title, symbol: NativeTabSymbol.name(kind: item.kind), icon: item.kind == "browser" ? shared.browserFavicon(item.id) : nil, identifier: "life-home-tab-" + item.id, selected: selected == item.id, action: { select(item.id) }, close: { close(item.id) }).id(item.id)
                     }
                 }
             }.accessibilityElement(children: .contain).accessibilityIdentifier("life-home-tabs")

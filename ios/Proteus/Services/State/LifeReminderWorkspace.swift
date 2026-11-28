@@ -53,6 +53,11 @@ import Combine
         var value = tabs[index].object; value["title"] = record["title"]; value["resourceID"] = record["id"]
         tabs[index] = .object(value)
     }
+    func updateListTitle(_ id: String, name: String) {
+        guard id.hasPrefix("all:"), let index = tabs.firstIndex(where: { $0["id"].string == id }), tabs[index]["title"].string != name else { return }
+        var value = tabs[index].object; value["title"] = .string(name); value["resourceID"] = nil
+        tabs[index] = .object(value)
+    }
     func open(_ row: JSON) {
         let id = row["id"].string.isEmpty ? "new" : row["id"].string
         if let existing = tabs.first(where: { $0["resourceID"].string == id }) { selected = existing["id"].string; return }

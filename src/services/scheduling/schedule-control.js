@@ -3,6 +3,7 @@ import {qualifyScopedCommandRuntime} from './host-scoped-executor.js';
 import {managedWorkspace} from '../integrations/managed-requirements.js';
 import {reconciliationPlan} from './source-reconciliation.js';
 import {inspectSchedule,scheduleSources,refreshScheduleCatalog} from './schedule-inspection.js';
+import {futureScheduleAccessReview,saveFutureScheduleAccess} from './future-schedule-access.js';
 import {refreshRunSources} from './schedule-context.js';
 import {scheduleAccessScope} from '../settings/schedule-access-rule.js';
 import path from 'node:path';
@@ -45,35 +46,98 @@ export class ScheduleControl {
      if(args.changes.executionPermissions?.mode==='autopilot')throw Error('This tool cannot introduce blanket automatic permissions. Use constrained tools/action rules.');
  }
  save(){atomicJSON(this.file,this.records);}
+ async resetAccess(actor,args,turn){
+  const engine=this.service.engine;
+  if(actor==='operator')throw Error('Reset saved access from the schedule editor or request it from an active chat on this owner.');
+  const run=engine.getRun(actor);
+  if(run.trigger!=='chat'||run.delegation||run.archivedAt)throw Error('A saved access reset requires an ordinary nondelegated chat on the owner.');
+  if(args.settingsScope!=='future-runs'||!uuid.test(args.operationId||'')||!args.reviewDigest)throw Error('Use future-runs, the unchanged reviewDigest and a stable UUID operationId.');
+  const key=actor+':'+args.operationId,signature=digest(args);
+  const pending=this.inflight.get(key);
+  if(pending){if(pending.signature!==signature)throw Error('operationId is in flight with different arguments.');return pending.promise;}
+  const prior=this.records.operations.find(row=>row.key===key);
+  if(prior){
+   if(prior.signature!==signature)throw Error('operationId belongs to different saved access reset arguments.');
+   if(prior.deniedAt)throw Error('The saved access reset was denied.');
+   if(!prior.approvedAt)throw Error('This saved access reset did not reach a verified approval. Review anew before making another request.');
+   if(!prior.acceptedAt&&revision(engine.schedules.get(args.scheduleId))!==prior.resultRevision)throw Error('The saved access reset outcome is uncertain. Review the current schedule before requesting another reset.');
+   return {applied:true,replayed:true,operationId:args.operationId,scheduleId:args.scheduleId,revision:prior.resultRevision};
+  }
+  if(this.locks.has(args.scheduleId))throw Error('An operation is already in progress for this schedule.');
+  const reviewCurrent=()=>{
+   this.check(actor,args,'schedule-configure-permissions');
+   const schedule=this.current(args);
+   if(schedule.provider==='local-process')throw Error('Native services keep their existing owner controls.');
+   if([...engine.runs.values()].some(run=>run.schedule.id===schedule.id&&active.has(run.status)))throw Error('This schedule already has an active run.');
+   const review=futureScheduleAccessReview(this.service,schedule);
+   if(review.digest!==args.reviewDigest)throw Error('The schedule or its resources changed. Open a fresh review.');
+   return {schedule,review};
+  };
+  const promise=(async()=>{this.locks.add(args.scheduleId);try{
+   const {schedule,review}=reviewCurrent();
+   if(!schedule.accessOverlay)return {applied:false,operationId:args.operationId,scheduleId:schedule.id,revision:review.revision};
+   const count=review.rows.length,pins=schedule.accessOverlay.managedBindings?.length||0;
+   const question=`Reset saved permissions for ${schedule.name} (${schedule.id}) on ${this.service.remote.info().label}? This clears ${count} saved approval${count===1?'':'s'} and ${pins} saved managed connection binding${pins===1?'':'s'} for future runs. Configured permissions, schedule settings and run history stay in place.`;
+   const details={kind:'schedule-access-reset',toolName:'proteus_schedules',managedApprovalRequired:true,intention:question,args:{action:'reset-access',scheduleId:schedule.id,expectedRevision:args.expectedRevision,reviewDigest:args.reviewDigest,operationId:args.operationId}};
+   const receipt={key,signature,action:'reset-access',actor,scheduleId:schedule.id,preparedAt:new Date().toISOString()};
+   this.records.operations.push(receipt);this.save();
+   const answer=await engine.ask(run,{type:'permission',question,details},turn.controller.signal);
+   if(answer!=='approve'){receipt.deniedAt=new Date().toISOString();this.save();throw Error('The saved access reset was denied.');}
+   const current=reviewCurrent();
+   const {accessOverlay,...next}=current.schedule;
+   // Write the approved intent before the CAS. On a crash, replay checks the
+   // expected result and never reapplies a reset to newly granted permissions.
+   receipt.approvedAt=new Date().toISOString();receipt.resultRevision=revision(next);this.save();
+   const saved=saveFutureScheduleAccess(engine,current.schedule,current.review,{action:'reset',reviewDigest:args.reviewDigest});
+   receipt.acceptedAt=new Date().toISOString();this.save();
+   return {applied:true,operationId:args.operationId,scheduleId:saved.id,revision:revision(saved)};
+  }finally{this.locks.delete(args.scheduleId);}})();
+  this.inflight.set(key,{signature,promise});try{return await promise;}finally{this.inflight.delete(key);}
+ }
  runView(run,{results=true}={}){let budget=24000;const events=results?run.events.slice(-20).reverse().map(event=>{const text=String(event.text||'').slice(0,Math.max(0,Math.min(6000,budget)));budget-=text.length;return {role:event.role,at:event.at,text};}).reverse():undefined;return {runId:run.id,scheduleId:run.schedule.id,scheduleRevision:run.scheduleTest?.scheduleRevision||run.scheduleRevision,futureScheduleRevision:run.scheduleTest?.futureScheduleRevision||null,runRevision:revision(run.schedule),operationId:run.scheduleTest?.operationId||null,status:run.status,pending:run.pending?{id:run.pending.id,type:run.pending.type,question:String(run.pending.question||'').slice(0,2000),humanApprovalRequired:run.pending.type==='permission'}:null,createdAt:run.createdAt,updatedAt:run.updatedAt,capturedConfiguration:run.scheduleTest?.configuration||null,captured:pick(run.schedule,['provider','model','reasoningMode','reasoningEffort','contextTier','serviceTier']),...(results?{sourceHashes:(run.schedule.context?.entries||[]).slice(0,200).map(entry=>pick(entry,['id','hash','kind'])),usage:pick(run.usage||{},['inputTokens','outputTokens','cachedInputTokens','totalTokens','observed']),events}:{}),outcome:run.status==='completed'?'model-turn-completed':'not-completed',externalOutcomeVerified:false};}
  targetRun(args){const run=this.service.engine.getRun(args.runId);if(run.schedule.id!==args.scheduleId||!['manual','scheduled'].includes(run.trigger))throw Error('Choose an exact run of this schedule.');if(run.schedule.provider==='local-process')throw Error('Native service runs keep their existing control boundary.');return run;}
  async preflight(schedule,{captured=false}={}){
-  if(schedule.provider==='local-process')throw Error('Native service replacements cannot be started by this tool. Observe/control their existing owner.');
-  validateSchedule(schedule);const engine=this.service.engine,prepared=structuredClone(captured?schedule:engine.prepareSchedule(schedule,'manual'));if(prepared.context)prepared.context.followsWorkspace=false;engine.beforeRun?.(prepared);
-  for(const folder of [prepared.workspace.cwd,...prepared.workspace.additionalDirectories])if(!fs.statSync(folder).isDirectory())throw Error('A configured working directory is unavailable.');
-  const selection=schedule.contextSelection?.selectedIds||[];
-  for(const id of selection)if(!prepared.context?.entries?.some(entry=>entry.id===id))throw Error('A selected source is unavailable. Refresh sources before testing.');
-  if(prepared.executionPermissions?.sandboxedCommands&&prepared.provider!=='codex')await qualifyScopedCommandRuntime();
-  if(prepared.context?.warnings?.some(warning=>/missing|unavailable|failed|not found/i.test(warning.message||'')))throw Error('Selected sources have loading errors. Review and refresh before testing.');
-  if(prepared.provider!=='rehearsal'){
-   const catalog=await this.service.catalogs[prepared.provider]?.get(true),model=catalog?.models?.find(item=>item.id===prepared.model);
-   if(!catalog?.available||catalog.stale||catalog.error||!model)throw Error('Refresh an available owner provider/model before testing.');validateModelOptions(prepared,model);
-  }
-  const managed=prepared.context?this.service.context.providerMcpContext(prepared.context):{mcpServers:{}};
-  if(Object.keys(prepared.mcpServers||{}).some(name=>managed.disabledLegacyMcp?.includes(name)))throw Error('A selected MCP source is disabled on this owner.');
-  const definitions={...prepared.mcpServers,...managed.mcpServers};
-  for(const definition of Object.values(definitions))if(!definition||typeof definition!=='object'||(!definition.command&&!definition.url))throw Error('A selected MCP tool definition is unavailable.');
-  const managedReadiness=[];
-  if(prepared.managedConnections?.length){
-   const workspaceId=managedWorkspace(prepared),owner=this.service.managedConnections,provider=engine.providers[prepared.provider];
-   if(!owner||!provider?.supportsManagedConnections&&!provider?.metadata?.supportsManagedConnections)throw Error('The selected owner/provider does not support managed connections.');
-   for(const requirement of prepared.managedConnections){
-    try{const [binding]=owner.registry.capture({ownerId:owner.registry.ownerId,workspaceId,names:[requirement.name]}),definition=owner.manager.definition(binding);if(!requirement.capabilities.every(capability=>definition.capabilities.includes(capability)))throw Error();managedReadiness.push(owner.manager.status(binding));}
-    catch{if(requirement.required)throw Error('A required managed connection has no matching configured workspace binding/capability.');managedReadiness.push({name:requirement.name,state:'configuration-mismatch',required:false});}
+  let stage='configuration';
+  try{
+   if(schedule.provider==='local-process')throw Error('Native service replacements cannot be started by this tool. Observe/control their existing owner.');
+   validateSchedule(schedule);
+   stage='source-selection';
+   const engine=this.service.engine,prepared=structuredClone(captured?schedule:engine.prepareSchedule(schedule,'manual'));if(prepared.context)prepared.context.followsWorkspace=false;
+   stage='command-runtime';
+   engine.beforeRun?.(prepared);
+   stage='working-folders';
+   for(const folder of [prepared.workspace.cwd,...prepared.workspace.additionalDirectories])if(!fs.statSync(folder).isDirectory())throw Error('A configured working directory is unavailable.');
+   stage='source-selection';
+   const selection=schedule.contextSelection?.selectedIds||[];
+   for(const id of selection)if(!prepared.context?.entries?.some(entry=>entry.id===id))throw Error('A selected source is unavailable. Refresh sources before testing.');
+   stage='command-runtime';
+   if(prepared.executionPermissions?.sandboxedCommands&&prepared.provider!=='codex')await qualifyScopedCommandRuntime();
+   stage='source-selection';
+   if(prepared.context?.warnings?.some(warning=>/missing|unavailable|failed|not found/i.test(warning.message||'')))throw Error('Selected sources have loading errors. Review and refresh before testing.');
+   stage='provider-model';
+   if(prepared.provider!=='rehearsal'){
+    const catalog=await this.service.catalogs[prepared.provider]?.get(true),model=catalog?.models?.find(item=>item.id===prepared.model);
+    if(!catalog?.available||catalog.stale||catalog.error||!model)throw Error('Refresh an available owner provider/model before testing.');validateModelOptions(prepared,model);
    }
-  }
-  const profile=engine.permissions.describe(prepared);
-  return {prepared,summary:{managedReadiness,configuration:inspectSchedule(this.service,prepared,{prepared:true}),captured:pick(prepared,['provider','model','reasoningMode','reasoningEffort','contextTier','serviceTier']),sourceHashes:(prepared.context?.entries||[]).map(entry=>pick(entry,['id','hash','kind'])),mcpServerNames:Object.keys(definitions),toolConfigurationChecked:true,approvalMode:profile.mode,permissionsRequireHumanWhenNotPreauthorized:true}};
+   stage='mcp-sources';
+   const managed=prepared.context?this.service.context.providerMcpContext(prepared.context):{mcpServers:{}};
+   if(Object.keys(prepared.mcpServers||{}).some(name=>managed.disabledLegacyMcp?.includes(name)))throw Error('A selected MCP source is disabled on this owner.');
+   const definitions={...prepared.mcpServers,...managed.mcpServers};
+   for(const definition of Object.values(definitions))if(!definition||typeof definition!=='object'||(!definition.command&&!definition.url))throw Error('A selected MCP tool definition is unavailable.');
+   stage='managed-connections';
+   const managedReadiness=[];
+   if(prepared.managedConnections?.length){
+    const workspaceId=managedWorkspace(prepared),owner=this.service.managedConnections,provider=engine.providers[prepared.provider];
+    if(!owner||!provider?.supportsManagedConnections&&!provider?.metadata?.supportsManagedConnections)throw Error('The selected owner/provider does not support managed connections.');
+    for(const requirement of prepared.managedConnections){
+     try{const [binding]=owner.registry.capture({ownerId:owner.registry.ownerId,workspaceId,names:[requirement.name]}),definition=owner.manager.definition(binding);if(!requirement.capabilities.every(capability=>definition.capabilities.includes(capability)))throw Error();managedReadiness.push(owner.manager.status(binding));}
+     catch{if(requirement.required)throw Error('A required managed connection has no matching configured workspace binding/capability.');managedReadiness.push({name:requirement.name,state:'configuration-mismatch',required:false});}
+    }
+   }
+   stage='effective-permissions';
+   const profile=engine.permissions.describe(prepared);
+   return {prepared,summary:{managedReadiness,configuration:inspectSchedule(this.service,prepared,{prepared:true}),captured:pick(prepared,['provider','model','reasoningMode','reasoningEffort','contextTier','serviceTier']),sourceHashes:(prepared.context?.entries||[]).map(entry=>pick(entry,['id','hash','kind'])),mcpServerNames:Object.keys(definitions),toolConfigurationChecked:true,approvalMode:profile.mode,permissionsRequireHumanWhenNotPreauthorized:true}};
+  }catch(error){throw Object.assign(new Error(error.message,{cause:error}),{code:error.code,scheduleStage:stage});}
  }
  async start(actor,args){
   this.check(actor,args,'schedule-test');if(!uuid.test(args.operationId||''))throw Error('Supply a stable UUID operationId.');
@@ -119,7 +183,13 @@ export class ScheduleControl {
     let offset=0;if(args.cursor){let cursor;try{cursor=JSON.parse(Buffer.from(args.cursor,'base64url').toString());}catch{throw Error('Invalid schedule cursor.');}if(cursor.snapshot!==snapshot||!Number.isSafeInteger(cursor.offset)||cursor.offset<0)throw Error('Schedule inventory changed. Restart paging.');offset=cursor.offset;}
     const limit=Math.max(1,Math.min(100,Math.floor(Number(args.limit)||50))),schedules=rows.slice(offset,offset+limit);return {schedules,total:rows.length,snapshot,nextCursor:offset+schedules.length<rows.length?Buffer.from(JSON.stringify({snapshot,offset:offset+schedules.length})).toString('base64url'):null};
    }
-   const permission={read:'schedule-read',sources:'schedule-read',preview:'schedule-test','preview-reconcile':'schedule-test',reconcile:'schedule-update','refresh-catalog':'schedule-refresh',status:'schedule-read',update:'schedule-update',enable:'schedule-update',disable:'schedule-update',preflight:'schedule-test','start-test':'schedule-test','retry-test':'schedule-test','stop-test':'schedule-stop','refresh-sources':'schedule-refresh'}[args.action];if(!permission)throw Error('Unknown schedule action.');this.check(actor,args,permission);
+   const permission={read:'schedule-read','review-access':'schedule-read','reset-access':'schedule-configure-permissions',sources:'schedule-read',preview:'schedule-test','preview-reconcile':'schedule-test',reconcile:'schedule-update','refresh-catalog':'schedule-refresh',status:'schedule-read',update:'schedule-update',enable:'schedule-update',disable:'schedule-update',preflight:'schedule-test','start-test':'schedule-test','retry-test':'schedule-test','stop-test':'schedule-stop','refresh-sources':'schedule-refresh'}[args.action];if(!permission)throw Error('Unknown schedule action.');this.check(actor,args,permission);
+   if(args.action==='review-access'){
+    const schedule=this.current(args);
+    if(schedule.provider==='local-process')throw Error('Native services keep their existing owner controls.');
+    return {scheduleId:schedule.id,name:schedule.name,...futureScheduleAccessReview(this.service,schedule)};
+   }
+   if(args.action==='reset-access')return this.resetAccess(actor,args,turn);
    if(args.action==='read'){
     const schedule=this.service.engine.schedules.get(args.scheduleId),view=this.view(schedule);
     try{return {...view,resolved:inspectSchedule(this.service,schedule)};}catch{return {...view,resolved:null,resolutionError:'Configuration could not be resolved. Use preflight for diagnostics.'};}

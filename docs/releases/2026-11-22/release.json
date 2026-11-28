@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "2026-11-22",
+  "name": "Nov 22",
+  "version": "0.2.47",
+  "status": "closed",
+  "openedOn": "2026-11-22",
+  "plan": "docs/2026-11-22-release-plan.md",
+  "implementation": "docs/releases/2026-11-22/implementation.md",
+  "rollout": "docs/releases/2026-11-22/rollout.md",
+  "closeout": "docs/releases/2026-11-22/closeout.md",
+  "sourceCommit": "a40308605944610844a255a7430e03cd6e9871d1",
+  "closedOn": "2026-11-27"
+}

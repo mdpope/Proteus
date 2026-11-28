@@ -26,7 +26,7 @@ function readTextPreview(file){
 export function readFilePreview(file,roots){
  if(typeof file!=='string'||!isWithin(file,roots))throw Error('Choose a file in a currently configured workspace.');
  if(/\.(md|markdown)$/i.test(file))return {...readMarkdownFile(file),mediaType:'text/markdown',language:'markdown',editable:true};
- if(/\.pdf$/i.test(file)){const stat=fs.statSync(file);if(!stat.isFile()||stat.size>32*1024*1024)throw Error('PDF limit is 32 MB.');return {file,mediaType:'application/pdf',title:path.basename(file),content:'',...fileDates(stat)};}
+ if(/\.pdf$/i.test(file)){const stat=fs.statSync(file);if(!stat.isFile()||stat.size>32*1024*1024)throw Error('PDF limit is 32 MB.');return {file,mediaType:'application/pdf',title:path.basename(file),size:stat.size,content:'',...fileDates(stat)};}
   if(!/\.(png|jpe?g|gif|webp)$/i.test(file))return readTextPreview(file);
  const real=fs.realpathSync(file),fd=fs.openSync(real,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));
  try{

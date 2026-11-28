@@ -7,10 +7,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { ChatAttachmentStore, chatAttachmentLimits } from '../src/services/chats/chat-attachments.js';
+import {appendDraftAttachments,clearAttachments,prepareAttachments,selectedAttachments} from '../public/features/chats/chat-attachments.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLytQAAAABJRU5ErkJggg==', 'base64');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const owner = { chatId: 'chat-1', deviceId: 'device-1', messageId: 'message-1', providerId: 'codex' };
+
+test('an unreadable draft file is identified without uploading or dropping the other attachments', async () => {
+  const key='unreadable-draft-test',valid=new File(['readable'],'image.png',{type:'text/plain'});
+  const missing={name:'image.png',size:81920,type:'text/plain',slice:()=>({arrayBuffer:async()=>{throw new DOMException('File moved','NotFoundError');}})};
+  appendDraftAttachments(key,[valid,missing]);
+  try{
+    await assert.rejects(prepareAttachments({key,send:()=>{throw new Error('Upload should not start');}}),/image\.png” \(80 KB, attachment 2\).*Remove it or attach a fresh copy/);
+    assert.deepEqual(selectedAttachments(key).map(item=>[item.file,item.unavailable]),[[valid,undefined],[missing,true]]);
+  }finally{clearAttachments(key);}
+});
 
 async function fixture(run) {
   const home = privateTemporaryDirectory(path.join(os.tmpdir(), 'proteus-attachments-test-'));
@@ -188,6 +199,18 @@ test('large files are verified and delivered from disk without a byte cap', asyn
   assert.equal(input.mediaType, 'text/plain', 'files above the inline budget become a paged reference');
   assert.match(input.bytes.toString(), new RegExp('size: ' + large.length + ' bytes; SHA-256: ' + largeHash));
 }));
+
+test('oversized and unsupported photos get inline previews while originals and ordinary inputs retain their bindings', async () => {
+  const {prepareProviderAttachmentInputs,readAttachmentPage}=await import('../src/services/chats/attachment-input.js');
+  const large={name:'Photo.png',mediaType:'image/png',bytes:Buffer.alloc(6*1024*1024,0x41)},heic={name:'Camera.heic',mediaType:'image/heic',bytes:Buffer.from([1,2,3])},small={name:'Screenshot.png',mediaType:'image/png',bytes:png};
+  const files=[large,small,heic],seen=[],preview=Buffer.from([0xff,0xd8,0xff,0xd9]);
+  const result=await prepareProviderAttachmentInputs(files,['image/jpeg','image/png','text/plain'],3,async file=>{seen.push(file);return preview;});
+  assert.deepEqual(seen,[large,heic]);
+  assert.match(result[0].bytes.toString(),/attachment 3/);assert.deepEqual(result[1].bytes,preview);assert.equal(result[2],small);
+  assert.match(result[3].bytes.toString(),/attachment 5/);assert.equal(result[4].mediaType,'image/jpeg');
+  assert.equal(readAttachmentPage(files,{index:0,offset:large.bytes.length-1,encoding:'base64'}).content,'QQ==');
+  assert.match((await prepareProviderAttachmentInputs([heic],['image/jpeg'],0,async()=>{throw Error('Unsupported decoder');}))[0].bytes.toString(),/exact original bytes/);
+});
 
 
 

@@ -38,7 +38,7 @@
 .adaptive-composer .queued-message{max-height:60px;overflow:auto}
 .chat-details .runtime-stat,.remote-chat-details .runtime-stat{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}
 .runtime-stat>span,.token-stats>div>span{font-size:11px;color:var(--soft,var(--muted))}
-.runtime-stat>strong,.token-stats>div>strong{display:block;width:100%;box-sizing:border-box;padding:12px;border:1px solid var(--line);border-radius:8px;background:#0f1713;text-align:center;color:var(--ink);overflow-wrap:anywhere}
+.runtime-stat>strong,.token-stats>div>strong{display:block;width:100%;box-sizing:border-box;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--bg,var(--proteus-bg));text-align:center;color:var(--ink);overflow-wrap:anywhere}
 .runtime-stat>strong{font-size:28px;line-height:1.15;font-weight:600}
 .token-stats{margin:12px 0 17px;display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--soft,var(--muted));font-size:11px;text-align:center}
 .token-stats>div{display:flex;flex-direction:column;align-items:center;gap:6px;width:100%}
@@ -49,6 +49,31 @@
 .remote-chat-details button,.chat-details button{font-size:12px}
 .remote-chat-details.card{border:0;background:transparent;padding:0}.remote-chat-details>.card{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:24px;margin-bottom:18px}
 .chat-details h2,.remote-chat-details h2{font-size:18px}
+.chat-detail-summary.card,.chat-detail-sections.card,.remote-chat-details>.chat-detail-sections.card,.remote-chat-details>.chat-detail-summary.card{padding:12px 14px}
+.chat-detail-summary h2,.chat-detail-sections h2{margin:0 0 12px}
+.chat-detail-metrics{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.chat-detail-metrics .token-stats{margin:0;gap:10px}
+.chat-detail-metrics .runtime-stat,.chat-detail-metrics .token-stats>div{gap:4px}
+.chat-detail-metrics .runtime-stat>strong,.chat-detail-metrics .token-stats strong{padding:8px;font-variant-numeric:tabular-nums}
+.chat-detail-metrics .runtime-stat>strong{font-size:23px}
+.chat-detail-metrics .token-stats strong{font-size:16px;font-weight:600}
+.chat-detail-section+.chat-detail-section{border-top:1px solid var(--line)}
+.chat-detail-section>summary,.chat-detail-list>summary{cursor:pointer;padding:9px 0;overflow-wrap:anywhere}
+.chat-detail-section>summary>span{font-weight:600}
+.chat-detail-section>summary small,.chat-detail-list>summary small{margin-inline-start:.5em;color:var(--muted)}
+.chat-detail-body{padding:0 2px 10px;min-width:0;overflow-wrap:anywhere}
+.chat-detail-body pre{overflow:auto;max-height:18rem}
+.chat-detail-sections .permission-control{margin-top:0}
+.chat-detail-sections .preview-permissions>.heading{margin-bottom:8px}
+.chat-detail-sections .preview-permissions>.heading h3{margin:0;font-size:18px}
+.chat-detail-quick-actions{flex-wrap:wrap;margin-block:10px 4px}
+.chat-context-meter:not([hidden]){display:grid;gap:4px;font-size:12px}
+.chat-context-meter meter{display:block;width:100%;accent-color:var(--accent)}
+.chat-context-meter meter[hidden]{display:none}
+.chat-context-meter small{color:var(--soft,var(--muted))}
+.tool-connection-row{border-top:1px solid var(--line);padding:10px 0}
+.tool-connection-row>div small{margin-inline-start:.5em;color:var(--muted)}
+.tool-connection-row details{margin-block:6px}
 .remote-message{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:16px 20px;margin:12px 0;line-height:1.65}
 .remote-message.user{background:#222e23;border-left:3px solid var(--accent);padding:16px 20px}.remote-message.assistant{border-left:3px solid #8cb6bc;margin-right:0}.remote-message.system{font-size:12px;background:#17201c;border-style:dashed}
 .remote-message>.eyebrow{font-size:10px;letter-spacing:1px;margin-bottom:10px}

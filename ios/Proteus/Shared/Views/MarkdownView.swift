@@ -183,6 +183,11 @@ struct MarkdownView: UIViewRepresentable {
             case "copy": if let text = body["text"] as? String { UIPasteboard.general.string = text }
             case "link":
                 if let value = body["url"] as? String, let url = URL(string: value) {
+                    if url.scheme?.lowercased() == "obsidian" {
+                        guard let note = NativeObsidianLink.url(value) else { return }
+                        Task { if !(await UIApplication.shared.open(note)) { parent.store.error = "Install Obsidian to open this note. You can copy the link." } }
+                        return
+                    }
                     if ["localhost", "127.0.0.1", "::1"].contains(url.host ?? ""), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                         if let onDocumentLink = parent.onDocumentLink { onDocumentLink(value) } else { parent.store.error = "This preview runs on \(parent.store.displayName). Open it from its chat's shared preview tab." }
                         return
@@ -222,6 +227,36 @@ struct MarkdownView: UIViewRepresentable {
                 }
             default: break
             }
+        }
+    }
+}
+
+enum NativeObsidianLink {
+    static func url(_ source: String) -> URL? {
+        guard source.utf8.count <= 4096, source.lowercased().hasPrefix("obsidian://"),
+              source.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              let value = URLComponents(string: source), value.host?.lowercased() == "open",
+              ["", "/"].contains(value.path), value.user == nil, value.password == nil, value.port == nil, value.fragment == nil,
+              let items = value.queryItems, items.count == 2, Set(items.map(\.name)) == ["file", "vault"],
+              items.allSatisfy({ item in
+                  guard let text = item.value else { return false }
+                  return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.rangeOfCharacter(from: .controlCharacters) == nil && !text.contains("\u{FFFD}")
+              }) else { return nil }
+        return URL(string: source)
+    }
+
+    static func notes(_ source: String) -> [(label: String, url: URL)] {
+        let pattern = #"\[([^\]\n]+)\]\((obsidian://[^\s<>()\[\]{}]+)\)|(obsidian://[^\s<>()\[\]{}]+)"#
+        guard let search = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return [] }
+        return search.matches(in: source, range: NSRange(source.startIndex..., in: source)).compactMap { match in
+            if let title = Range(match.range(at: 1), in: source), let link = Range(match.range(at: 2), in: source), let target = url(String(source[link])) {
+                return (String(source[title]), target)
+            }
+            if let link = Range(match.range(at: 3), in: source) {
+                let text = source[link].replacingOccurrences(of: #"[.,!;:]+$"#, with: "", options: .regularExpression)
+                if let target = url(text) { return (text, target) }
+            }
+            return nil
         }
     }
 }

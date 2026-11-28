@@ -78,6 +78,8 @@ else {
     const { startServer } = await import('../src/server.js');
     const { CredentialBroker } = await import('../src/services/integrations/credentials.js');
     const { TerminalStore } = await import('../src/services/tools/terminals.js');
+    const { terminalAgentForTurn } = await import('../src/services/tools/terminal-agent-requests.js');
+    const { remoteTerminals } = await import('../src/services/tools/remote-terminals.js');
     if(desktopPreview){
       const fs=require('node:fs');
       const {seedDesktopPreview,assertDesktopPreviewHome}=await import('../src/desktop-preview.js');
@@ -89,7 +91,8 @@ else {
       stageCodexAuthentication(desktopPreview);
     }
     // The provider only receives this bounded interface, never Electron or a CDP endpoint.
-    service = await startServer({updateRecovery:!!pendingRecovery, ...(desktopPreview?{home:desktopPreview.home,port:0,desktopPreview:{codexHome:desktopPreview.codexHome},withSeed:false}:{port:Number(process.env.PORT || 4317)}), openExternal:url=>openWebsiteLink(url,{auth:true}), browser: {terminal:(args,runId)=>{if(!terminals)throw Error('Terminal service is not ready.');return terminals.agentAccess.handle(args,runId);},updates:updateBridge, projects:true,preview:!!desktopPreview,manageTabs:(args,runId)=>service.tabManagement.handle(args,runId),agent:async(value,runId)=>{if(!windows?.contexts.size)await createAppWindow();return browser.agent(value,runId);}, openDocument:async(args,runId)=>(await import('../src/services/chats/document-tools.js')).openChatDocument(service,args,runId) }, background: true, lifeOptions: { managedSafeStorage:require('./services/managed-credential-storage.cjs').managedCredentialStorage(app,safeStorage), safeStorage, Notification, powerMonitor,client:'desktop',callbackURL:'proteus-desktop://life-oauth/callback',openExternal:url=>openWebsiteLink(url,{auth:true}) } });
+    const {prepareAttachmentPreview}=require('./features/attachment-preview.cjs');
+    service = await startServer({attachmentPreview:file=>prepareAttachmentPreview(nativeImage,file),updateRecovery:!!pendingRecovery, ...(desktopPreview?{home:desktopPreview.home,port:0,desktopPreview:{codexHome:desktopPreview.codexHome},withSeed:false}:{port:Number(process.env.PORT || 4317)}), openExternal:url=>openWebsiteLink(url,{auth:true}), browser: {terminalForTurn:runId=>service?.terminalForTurn?.(runId)??(()=>{throw Error('Terminal service is not ready.');}),updates:updateBridge, projects:true,preview:!!desktopPreview,manageTabs:(args,runId)=>service.tabManagement.handle(args,runId),agent:async(value,runId)=>{if(!windows?.contexts.size)await createAppWindow();return browser.agent(value,runId);}, openDocument:async(args,runId)=>(await import('../src/services/chats/document-tools.js')).openChatDocument(service,args,runId) }, background: true, lifeOptions: { managedSafeStorage:require('./services/managed-credential-storage.cjs').managedCredentialStorage(app,safeStorage), safeStorage, Notification, powerMonitor,client:'desktop',callbackURL:'proteus-desktop://life-oauth/callback',openExternal:url=>openWebsiteLink(url,{auth:true}) } });
     const { browserResolverOptions } = await import('../src/services/browser/browser-dns.js');
     let resolverOptions;
     try {
@@ -147,21 +150,90 @@ else {
     const configureWindowChrome=installWindowChrome({windows,trusted,Menu,isClosing:()=>closing});
     const notices=new Map();
     windows.handle('proteus:notice',(event,value)=>{trusted(event);if(event.senderFrame!==window.webContents.mainFrame||closing)throw new Error('Notification access unavailable.');return (()=>{const ctx=windows.current();if(!notices.has(ctx.id))notices.set(ctx.id,new (require('./features/notifications/notice-window.cjs').NoticeWindow)(ctx.window));return notices.get(ctx.id).show(value);})();});
-    const openBrowserNotification=(item,intent='review')=>{let issue=item?.browserIssue;if(!issue)throw Error('Browser notification not found.');if(item.type==='website.notification'&&issue.logicalTabId){const target=[...browser.tabs.values()].find(tab=>tab.thumbnailId===issue.logicalTabId&&tab.profileId===issue.profileId);if(target)issue={...issue,tabId:target.id,windowId:target.windowId||issue.windowId};}if(issue.kind==='site-notification'&&intent==='review'){intent='open-tab';try{browser.permissions.read(issue.siteNotificationId,true);}catch{}}const actions=issue.kind==='history-conflict'?['review','keep-history','open-copy']:['review','open-tab','reload','logs'];if(!actions.includes(intent))throw Error('Choose an available notification action.');const ctx=windows.contexts.get(issue.windowId);if(!ctx||ctx.window.isDestroyed())throw Error('Restore the original window in Engine Room → Windows before reviewing this browser issue.');windows.run(ctx.id,()=>{ctx.window.show();ctx.window.focus();ctx.window.webContents.send('proteus:notification-open',{browserIssueId:item.id,issueAction:intent,browserIssueTarget:issue});});if(item.type==='website.notification'){service.activity.read(item.id);service.notify();service.remote.changed();}return {dispatched:true};};
+    const openBrowserNotification=(item,intent='review')=>{
+      let issue=item?.browserIssue;
+      if(!issue)throw Error('Browser notification not found.');
+      if(issue.kind==='site-notification'&&['review','open-tab'].includes(intent)){
+        intent='open-tab';
+        let target;
+        try{target=browser.permissions.read(issue.siteNotificationId,true).target;}catch{}
+        if(target)issue={...issue,...target};
+        else if(issue.logicalTabId){
+          const restored=[...browser.tabs.values()].find(tab=>tab.thumbnailId===issue.logicalTabId&&tab.profileId===issue.profileId);
+          if(restored)issue={...issue,tabId:restored.id,windowId:restored.windowId||issue.windowId};
+        }
+      }
+      const actions=issue.kind==='history-conflict'?['review','keep-history','open-copy']:['review','open-tab','reload','logs'];
+      if(!actions.includes(intent))throw Error('Choose an available notification action.');
+      const ctx=windows.contexts.get(issue.windowId);
+      if(!ctx||ctx.window.isDestroyed())throw Error('Restore the original window in Engine Room → Windows before reviewing this browser issue.');
+      windows.run(ctx.id,()=>{
+        ctx.window.show();ctx.window.focus();
+        ctx.window.webContents.send('proteus:notification-open',{browserIssueId:item.id,issueAction:intent,browserIssueTarget:issue});
+      });
+      if(item.type==='website.notification'){service.activity.read(item.id);service.notify();service.remote.changed();}
+      return {dispatched:true};
+    };
     service.openWebsiteNotification=id=>{const item=service.activity.notifications().items.find(item=>item.id===id&&item.type==='website.notification');if(!item)throw Error('Website notification is no longer available.');return openBrowserNotification(item);};
     windows.handle('proteus:document-find',(event,value)=>{trusted(event);if(event.senderFrame!==event.sender.mainFrame)throw Error('Document search requires the application window.');const query=value?.query;if(typeof query!=='string'||query.length>200)throw Error('Enter a search up to 200 characters.');if(!query){event.sender.stopFindInPage('clearSelection');return {cleared:true};}return {requestId:event.sender.findInPage(query,{forward:value.forward!==false,findNext:true})};});
     windows.handle('proteus:browser-notification',(event,value)=>{trusted(event);if(event.senderFrame!==window.webContents.mainFrame||closing)throw Error('Browser notification access unavailable.');if(value?.action==='record'){const item=service.activity.browserIssue({...value,windowId:windows.current().id});service.notify();return item;}if(value?.action==='act'){const item=service.activity.notifications().items.find(item=>item.id===value.id&&['browser.issue','website.notification'].includes(item.type));return openBrowserNotification(item,value.intent);}throw Error('Choose a browser notification action.');});
     windows.handle('proteus:default-browser',event=>{trusted(event);return app.getApplicationNameForProtocol('https:')||null;});
-    windows.handle('proteus:open-link',(event,value)=>{trusted(event);if(event.senderFrame.parent!==null)throw new Error('Untrusted frame.');const url=new URL(value);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error('Use an HTTP or HTTPS link without credentials.');return shell.openExternal(url.href);});
+    windows.handle('proteus:open-link',async(event,value)=>{
+      trusted(event);
+      if(event.senderFrame.parent!==null)throw Error('Untrusted frame.');
+      const url=new URL(value);
+      if(url.protocol==='obsidian:'){
+        const {obsidianNoteLink}=await import('../public/shared/navigation/obsidian-links.js');
+        if(!obsidianNoteLink(value))throw Error('Invalid Obsidian note link.');
+        if(!app.getApplicationNameForProtocol('obsidian:'))throw Error('Install Obsidian to open this note. You can copy the link.');
+        return shell.openExternal(value).catch(()=>{throw Error('Obsidian could not open this note. You can copy the link.');});
+      }
+      if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('Use an HTTP or HTTPS link without credentials.');
+      return shell.openExternal(url.href);
+    });
     windows.handle('proteus:open-external',(event,value)=>{trusted(event);if(event.senderFrame.parent!==null)throw new Error('Untrusted frame.');const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password)throw new Error('Use an HTTPS website address.');return openWebsiteLink(url.href);});
     windows.handle('proteus:life-account', (event, value) => { trusted(event); if(event.senderFrame.parent!==null||event.senderFrame.routingId!==window.webContents.mainFrame.routingId||event.senderFrame.processId!==window.webContents.mainFrame.processId||closing)throw new Error('Life account access is unavailable.'); if(['begin','upgrade'].includes(value?.action))authWindowId=windows.current().id;return service.life.auth(value?.action, value); });
     // PTYs are desktop-only. Neither the HTTP API nor embedded web pages receive this bridge.
     terminals = new TerminalStore(service.home, { workspaceFiles: service.workspaceFiles });
+    if(process.platform==='win32')service.performanceDiagnostics.ownerPrivateBytes=()=>{
+      const bytesInKiB=app.getAppMetrics().find(item=>item.pid===process.pid)?.memory?.privateBytes;
+      return Number.isFinite(bytesInKiB)?bytesInKiB*1024:undefined;
+    };
+    app.on('child-process-gone',(_event,{type,reason,exitCode})=>{
+      if(reason==='clean-exit'||closing)return;
+      service.performanceDiagnostics.sampleMemory();
+      service.activity.log('warning','desktop.child-process-gone','A desktop child process exited.',{type,reason,exitCode});
+    });
     terminals.agentAccess.active=owner=>owner==='operator'||['running','awaiting_input'].includes(service.engine.getRun(owner)?.status);
     service.terminalAgent=(args,owner)=>terminals.agentAccess.handle(args,owner);
-    windows.handle('proteus:terminal', (event, value) => { trusted(event); if (event.senderFrame.parent !== null || event.senderFrame.routingId !== window.webContents.mainFrame.routingId || event.senderFrame.processId !== window.webContents.mainFrame.processId || closing) throw new Error('Terminal access is unavailable.'); return terminals.handle(value); });
+    service.terminalForTurn=runId=>terminalAgentForTurn(terminals,service.engine,runId,{
+      available:()=>!closing&&!service.engine.updateBarrier&&!service.engine.stopping,
+      projectFor:(id,run)=>{
+        const catalog=projects.read(),seen=new Set();
+        if(!id&&run)id=projects.membership(run,catalog).projectId;
+        while(catalog.projectRedirects?.[id]&&!seen.has(id)){seen.add(id);id=catalog.projectRedirects[id].projectId;}
+        return catalog.projects.find(project=>project.id===id);
+      },
+    });
+
     windows.handle('proteus:artifact-preview', (event, value) => { trusted(event); if(event.senderFrame.parent!==null||event.senderFrame.routingId!==window.webContents.mainFrame.routingId||event.senderFrame.processId!==window.webContents.mainFrame.processId||closing)throw new Error('Document preview is unavailable.');if(value?.action==='hide')return preview.hide();if(value?.action==='show')return preview.show(value);if(value?.action==='follow-scroll')return preview.followScroll(value);throw new Error('Unknown document preview action.'); });
-    terminals.on('event', value => windows.broadcast('proteus:terminal-event',value));
+    const terminalChanges=new Set();
+    let terminalNotice;
+    terminals.on('event', value => {
+      if(value.type!=='data'){
+        if(value.type==='history-error')service.activity.log('warning','terminal.history-save','Terminal scrollback checkpoint could not be saved.',{code:value.code});
+        else windows.broadcast('proteus:terminal-event',value);
+        return;
+      }
+      terminalChanges.add(value.id);
+      if(terminalNotice)return;
+      terminalNotice=setTimeout(()=>{
+        terminalNotice=null;
+        const ids=[...terminalChanges];terminalChanges.clear();
+        if(!closing)windows.broadcast('proteus:terminal-event',{type:'output',ids});
+      },32);
+      terminalNotice.unref?.();
+    });
     const { DesktopPeers } = await import('../src/services/remote/desktop-peers.js');
     peers = new DesktopPeers(service.home, { safeStorage, localHostId: service.remote.info().hostId,browserHistory:service.browserHistory, diagnostics: service.performanceDiagnostics,accessPolicy:service.computerAccess });
     peers.computerOrder=()=>service.settings.get().preferences?.computerOrder;
@@ -171,7 +243,10 @@ else {
     void service.browserHistory.importAccount(service.account).catch(()=>{});
     const {LiveBrowser}=await import('../src/services/browser/live-browser.js');
     service.liveBrowser=new LiveBrowser({
-      list:chatId=>browser.list().filter(info=>{const tab=browser.get(info.id);return !tab.incognito&&info.loaded&&browser.profileAvailable(tab)&&(tab.parentId===chatId||tab.owner===chatId||tab.resumeOwner===chatId||tab.automationRuns?.has(chatId));}).map(({id,title,agentControlling})=>({id,title,agentControlling})),
+      list:chatId=>browser.list().filter(info=>{const tab=browser.get(info.id);return !tab.incognito&&info.loaded&&browser.profileAvailable(tab)&&(tab.parentId===chatId||tab.owner===chatId||tab.resumeOwner===chatId||tab.automationRuns?.has(chatId));}).map(({id,title,agentControlling,agentPaused})=>{
+        const activity=agentPaused?null:browser.get(id).livePlaywrightActivity?.get(chatId);
+        return {id,title,agentControlling,...(activity&&Date.now()-activity.at<20000?{playwrightActivity:activity}:{})};
+      }),
       current:(id,revision)=>{const tab=browser.tabs.get(id);return !tab?.incognito&&!!tab?.view?.webContents&&browser.profileAvailable(tab)&&!tab.view.webContents.isDestroyed()&&revision===`${tab.view.webContents.id}:${tab.captureRevision||0}`;},
       capture:async(chatId,id)=>{
         const tab=browser.get(id),wc=tab.view?.webContents;if(tab.incognito)throw Error('Incognito tabs cannot be shared.');if(!browser.profileAvailable(tab))throw new Error('This browser profile is unavailable.');if(!wc||wc.isDestroyed())throw new Error('Browser tab is unloaded.');
@@ -251,6 +326,79 @@ else {
       const revision=require('node:crypto').createHash('sha256').update(JSON.stringify(records)).digest('hex');return records.map(record=>({...record,revision}));
     };
     service.tabInventory=()=>[...windows.contexts.values()].flatMap(ctx=>windows.run(ctx.id,()=>windowInventory().map(row=>({...row,logicalId:row.id,id:'view:'+ctx.id+':'+row.runtimeId,windowId:ctx.id}))));
+    const requestTabAction=(ctx,value)=>new Promise((resolve,reject)=>{
+      const requestId=require('node:crypto').randomUUID();
+      const timer=setTimeout(()=>{tabActions.delete(requestId);reject(new Error('The app view did not acknowledge this operation. Refresh the inventory before retrying.'));},10000);
+      tabActions.set(requestId,{resolve,reject,timer,windowId:ctx.id});
+      ctx.window.webContents.send('proteus:tab-management',{...value,requestId});
+    });
+    const terminalSearchViews=()=>{
+      const current=windows.current(),ordered=[...new Set([current,...windows.contexts.values()])];
+      const views=new Map();
+      for(const ctx of ordered){
+        if(!ctx||ctx.closing||ctx.window.isDestroyed())continue;
+        const saved=windows.run(ctx.id,()=>workspaceSession.get());
+        const tabs=new Map((saved?.tabs||[]).map(tab=>[tab.id,tab]));
+        for(const tab of [...(saved?.tabs||[]),...(saved?.team?.tabs||[])]){
+          const id=tab.terminal?.id;
+          if(tab.type!=='terminal'||!id||tab.hostId||tab.navigationClosed||views.has(id))continue;
+          const seen=new Set([tab.id]);
+          let parent=tabs.get(tab.parentId);
+          while(parent&&!parent.navigationClosed&&!seen.has(parent.id)){seen.add(parent.id);parent=tabs.get(parent.parentId);}
+          if(!parent)views.set(id,{ctx,tab});
+        }
+      }
+      return views;
+    };
+    const openingTerminalResults=new Map();
+    service.remoteTerminal=(action,args,authorize)=>{
+      const result=remoteTerminals(terminals,action,args,()=>{
+        if(closing||service.engine.updateBarrier)throw Error('Wait for the owning desktop to finish updating.');
+        authorize();
+      });
+      if(action==='options'){
+        const views=terminalSearchViews();
+        for(const session of result.sessions)session.title=views.get(session.id)?.tab.customTitle||session.name;
+      }
+      return result;
+    };
+    windows.handle('proteus:terminal',async(event,value)=>{
+      trusted(event);
+      if(event.senderFrame.parent!==null||event.senderFrame.routingId!==window.webContents.mainFrame.routingId||event.senderFrame.processId!==window.webContents.mainFrame.processId||closing)throw Error('Terminal access is unavailable.');
+      if(value?.action==='search'){
+        const views=terminalSearchViews();
+        return [...terminals.sessions.values()].filter(session=>session.status==='running').map(record=>{
+          const session=terminals.info(record), view=views.get(session.id);
+          return {id:session.id,name:session.name,title:view?.tab.customTitle||view?.tab.label||view?.tab.title||session.name,cwd:session.cwd,createdAt:session.createdAt};
+        });
+      }
+      if(value?.action==='open-search-result'){
+        if(openingTerminalResults.has(value.id))return openingTerminalResults.get(value.id);
+        const session=terminals.sessions.get(value.id);
+        if(session?.status!=='running')throw Error('This terminal is no longer running.');
+        const view=terminalSearchViews().get(value.id), target=view?.ctx||windows.current();
+        const result=requestTabAction(target,{action:'select-terminal',runtimeId:view?.tab.id,session:terminals.info(session)}).then(answer=>{
+          if(!target.window.isDestroyed())windows.run(target.id,showWindow);
+          return answer;
+        });
+        openingTerminalResults.set(value.id,result);
+        try{return await result;}finally{openingTerminalResults.delete(value.id);}
+      }
+      if(['transcript-save','transcript-list','transcript-read'].includes(value?.action)){
+        const catalog=projects.read();
+        const resolveProject=id=>{
+          const seen=new Set();
+          while(catalog.projectRedirects?.[id]&&!seen.has(id)){seen.add(id);id=catalog.projectRedirects[id].projectId;}
+          return id;
+        };
+        if(!value.projectId)throw Error('Choose a project for the transcript.');
+        const project=projects.projectFor({projectId:value.projectId});
+        if(value.action==='transcript-save')return terminals.saveTranscript(value.id,{projectId:project.id,title:value.title});
+        if(value.action==='transcript-list')return terminals.transcripts.list(project.id,resolveProject);
+        return terminals.transcripts.read(project.id,value.id,value.offset,resolveProject);
+      }
+      return terminals.handle(value);
+    });
     const windowRuntime=async value=>{
       // Validated owner navigation metadata lets the first placement succeed in
       // windows whose project catalog has not caught up yet. This supplies no
@@ -260,8 +408,7 @@ else {
         if(['load','unload'].includes(value.operation)){if(value.tab.type!=='browser')throw new Error('Load/unload applies to browser pages.');const tab=browser.get(value.tab.browserId||value.tab.runtimeId||value.tab.id);return value.operation==='unload'?browser.unload(tab.id):browser.reload(tab.id,true,{background:true});}
         if(value.operation==='move'&&value.tab.type==='browser'){const native=browser.windowTabs().find(tab=>tab.id===(value.tab.browserId||value.tab.runtimeId));if(native)await browser.command({action:'transfer',id:native.id,group:value.destination.scope==='team'?'team':'main',parentId:value.destination.scope==='project'?'project:local:'+value.destination.id:value.destination.scope==='workspace'?'workspace:local:'+value.destination.id:['chat','shell'].includes(value.destination.scope)?value.destination.id:null});}
         if(value.operation==='reorder'&&Array.isArray(value.ids)){const rows=service.tabInventory();value={...value,ids:value.ids.map(id=>rows.find(tab=>tab.id===id)?.runtimeId||id)};}
-        const requestId=require('node:crypto').randomUUID();
-        return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{tabActions.delete(requestId);reject(new Error('The app view did not acknowledge this operation. Refresh the inventory before retrying.'));},10000);tabActions.set(requestId,{resolve,reject,timer,windowId:windows.current().id});window.webContents.send('proteus:tab-management',{...value,requestId});});
+        return requestTabAction(windows.current(),value);
       }
       if(value.action==='chat-moved'){if(!window.isDestroyed())window.webContents.send('proteus:tab-management',value);return;}
       if(value.action==='workspace-deleted'){if(!window.isDestroyed())window.webContents.send('proteus:tab-management',value);return;}
@@ -298,11 +445,22 @@ else {
     try{service.contentTabs.seedWorkspace(workspaceSession.get());}catch(error){service.activity.log('warning','tabs.restore-failed',error.message);}
     service.workspaceExplorer.trash=file=>shell.trashItem(file);
     const {readFilePreview}=await import('../src/services/workspaces/workspace-preview.js');
-    service.contentTabDocument = value => {
+    const {mayContainBases}=await import('../src/services/workspaces/obsidian-base-preview.js');
+    service.contentTabDocument = async value => {
       if(!['chat','workspace','project','main','team'].includes(value.scope)||!/^[a-f0-9]{64}$/.test(value.documentId||''))throw new Error('Choose a host-bound chat document.');
       if(value.scope==='chat')service.engine.getRun(value.id);else if(value.scope==='workspace')service.context.scope(value.id);else if(value.scope==='project')projects.projectFor({projectId:value.id});
       const file=service.contentTabs.documentSource(value.id,value.documentId,value.scope),descriptor=service.contentTabs.get(value.scope,value.id).tabs.find(tab=>tab.documentId===value.documentId);
-      for(const root of service.workspaceFiles.roots().roots.filter(root=>root.available)){const relative=path.relative(root.path,file);if(relative&&!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative)){const document=value.metadataOnly===true?{file:service.workspaceFiles.resolve(root.id,relative).resolved}:readFilePreview(file,[root.path]);return {...document,workspaceId:root.workspaceId,rootId:root.id,relativePath:relative.split(path.sep).join('/'),title:descriptor.title,mediaType:document.mediaType||descriptor.mediaType};}}
+      for(const root of service.workspaceFiles.roots().roots.filter(root=>root.available)){
+        const relative=path.relative(root.path,file);
+        if(!relative||relative.startsWith('..'+path.sep)||relative==='..'||path.isAbsolute(relative))continue;
+        let document=value.metadataOnly===true?{file:service.workspaceFiles.resolve(root.id,relative).resolved}:readFilePreview(file,[root.path]);
+        let binding;
+        if(value.metadataOnly!==true&&mayContainBases(file,document.content)){
+          try{binding=service.workspaceExplorer.reference({workspaceId:root.workspaceId,file});}catch{/* Single-document permission remains available. */}
+          if(binding)document=await service.workspaceExplorer.documentPreview(binding);
+        }
+        return {...document,workspaceId:binding?.workspaceId||root.workspaceId,rootId:binding?.rootId||root.id,relativePath:binding?.file||relative.split(path.sep).join('/'),title:descriptor.title,mediaType:document.mediaType||descriptor.mediaType};
+      }
       throw new Error('Document is outside a currently authorized workspace.');
     };
     const {chatResourcePlacement}=await import('../public/features/chats/chat-resource-placement.js');
@@ -423,7 +581,10 @@ else {
       ctx.recovery=new RendererRecovery(target,{url:service.url,closing:()=>closing||ctx.closing===true,prepare:windows.bind(id,()=>{
         ctx.externalURLReady=false;browser.invalidateRendererSelection();void ctx.preview.hide().catch(()=>{});
         for(const [key,pending]of tabActions)if(pending.windowId===id){clearTimeout(pending.timer);tabActions.delete(key);pending.reject(Error('The window renderer restarted. Refresh the owner inventory before retrying; the action was not replayed.'));}
-      }),log:detail=>service.activity.log(detail.reason==='recovered'?'info':'warning','desktop.renderer-recovery','Window renderer recovery',{windowId:id,...detail})});
+      }),log:detail=>{
+        service.performanceDiagnostics.sampleMemory();
+        service.activity.log(detail.reason==='recovered'?'info':'warning','desktop.renderer-recovery','Window renderer recovery',{windowId:id,...detail});
+      }});
       if(desktopPreview)target.on('page-title-updated',event=>{event.preventDefault();target.setTitle(desktopPreview.name);});
       target.webContents.setWindowOpenHandler(()=>({action:'deny'}));
       target.webContents.on('context-menu',(event,params)=>{if(!params.isEditable)return;event.preventDefault();Menu.buildFromTemplate(editContextItems(target.webContents,params)).popup({window:target});});

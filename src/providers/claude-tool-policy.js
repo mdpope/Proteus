@@ -10,7 +10,7 @@ export function claudeToolAllowed(name,{managed,servers={}}={}){
   const tool=name.slice(('mcp__'+server+'__').length),filter=servers[server].tools;
   if(filter&&!filter.includes('*')&&!filter.includes(tool))return false;
   if(tools===null)return true;
-  if(server==='proteus_app')return tools.includes(tool)||tool==='proteus_exec'&&tools.some(value=>['bash','powershell'].includes(value))||['proteus_question_attachments','proteus_attachments','proteus_folder_access'].includes(tool);
+  if(server==='proteus_app')return tools.includes(tool)||tool==='proteus_exec'&&tools.some(value=>['bash','powershell'].includes(value))||['proteus_question_attachments','proteus_attachments','proteus_folder_access','proteus_file_references'].includes(tool);
   return tools.includes(server+'/'+tool)||tools.includes(server+'/*');
  }
  if(tools===null)return true;

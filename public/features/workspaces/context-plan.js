@@ -8,7 +8,7 @@ export function contextPlan(catalog, { workspace, workspaceId, selectedIds, agen
   if(agentId===undefined)agentId=profile?.defaults?.agentId||null;
   includeDefaults ??= profile?.defaults?.includeDefaults!==false;
   const base = workspace || profile || { cwd: '', additionalDirectories: [] };
-  const roots = [...new Set([base.cwd, ...(base.additionalDirectories || []), ...(catalog.universalFolders || [])])];
+ const roots = [...new Set([base.cwd, ...(base.additionalDirectories || []).filter(folder=>!profile?.accessOnlyWorkingFolders?.includes(folder)), ...(catalog.universalFolders || [])])];
   const entries = catalog.entries.flatMap(entry => {
     if (entry.mode === 'disabled') return [];
     const reason = entry.id === agentId ? 'Main agent' : selectedIds.includes(entry.id) ? 'Selected' : includeDefaults && entry.mode === 'universal' ? 'Every chat' : includeDefaults && entry.mode === 'workspace' && entry.roots.some(root => roots.includes(root)) ? 'Workspace' : null;

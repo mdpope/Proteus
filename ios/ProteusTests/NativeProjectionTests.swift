@@ -5,6 +5,20 @@ import UIKit
 @testable import Proteus
 
 final class NativeProjectionTests: XCTestCase {
+    @MainActor func testOverviewZoomStartsAtTheVisibleViewportAndEndsAtTheCard() {
+        let image = UIImage()
+        let viewport = CGRect(x: 251, y: 121, width: 781, height: 1064)
+        let overlay = CGRect(x: 0, y: 32, width: 1032, height: 1153)
+        let card = CGRect(x: 339, y: 211, width: 302, height: 225)
+        let snapshot = NativeOverviewSnapshot(id: "browser:test", image: image, frame: viewport)
+        let start = snapshot.frame(at: 0, in: overlay, toward: card)
+        XCTAssertEqual(start, CGRect(x: 251, y: 89, width: 781, height: 1064))
+        XCTAssertEqual(snapshot.frame(at: 0.5, in: overlay, toward: card), CGRect(x: 295, y: 150, width: 541.5, height: 644.5))
+        XCTAssertEqual(snapshot.frame(at: 1, in: overlay, toward: card), card)
+        XCTAssertEqual(snapshot.frame(at: -0.05, in: overlay, toward: card), start)
+        XCTAssertEqual(snapshot.frame(at: 1.05, in: overlay, toward: card), card)
+    }
+
     func testRootResourceRestorationRetainsPlacementAndSeparatesOwnersAndAccounts() throws {
         let reminder = NativeContentTab(id: "reminder", title: "Reminder", kind: "reminder", hostID: nil, resource: .object(["accountID": .string("account-a")]))
         let scratch = NativeContentTab(id: "scratch", title: "Scratch", kind: "scratch", hostID: "owner", resource: .object(["hostID": .string("owner"), "scratchID": .string("note")]))
@@ -48,13 +62,30 @@ final class NativeProjectionTests: XCTestCase {
         let chat = NativeContentTab(id: "chat", title: "Draft", kind: "chat", hostID: "owner")
         let document = NativeContentTab(id: "document", title: "Notes", kind: "document", hostID: "owner", sourceChatID: "original", documentID: "file")
         let opened = [chat, NativeContentTab(id: "a", title: "A", kind: "browser", hostID: nil), document, NativeContentTab(id: "moved", title: "Moved", kind: "browser", hostID: nil)]
-        let tabs = ["a", "b", "c", "child", "orphan"].map { BrowserDescriptor(id: $0, title: $0, url: nil, scope: "main") } + [BrowserDescriptor(id: "moved", title: "Moved", url: nil, scope: "project")]
-        var origins = ["b": "a", "c": "a", "child": "b", "orphan": "moved"]
+        let tabs = ["left", "a", "b", "c", "child", "orphan"].map { BrowserDescriptor(id: $0, title: $0, url: nil, scope: "main") } + [BrowserDescriptor(id: "moved", title: "Moved", url: nil, scope: "project")]
+        var origins: [String: NativeContentTabProjection.Insertion] = [
+            "left": .init(sourceID: "a", before: true), "b": .init(sourceID: "a", before: false),
+            "c": .init(sourceID: "a", before: false), "child": .init(sourceID: "b", before: false), "orphan": .init(sourceID: "moved", before: false)
+        ]
         let result = NativeContentTabProjection.mainBrowsers(tabs, opened: opened) { origins.removeValue(forKey: $0) }
-        XCTAssertEqual(result.map(\.id), ["chat", "a", "c", "b", "child", "document", "orphan"])
-        XCTAssertEqual(result.first, chat); XCTAssertEqual(result[5], document)
+        XCTAssertEqual(result.map(\.id), ["chat", "left", "a", "c", "b", "child", "document", "orphan"])
+        XCTAssertEqual(result.first, chat); XCTAssertEqual(result[6], document)
         XCTAssertTrue(origins.isEmpty)
         XCTAssertEqual(NativeContentTabProjection.mainBrowsers(tabs, opened: result) { _ in XCTFail("Existing tabs must not consume new insertion intent"); return nil }, result)
+    }
+    @MainActor func testAdjacentBrowserOpenRebasesAgainstCurrentOwnerOrder() {
+        let source: JSON = .object(["id": .string("source"), "type": .string("browser")])
+        let inserted: JSON = .object(["id": .string("new"), "type": .string("browser")])
+        let concurrent: JSON = .object(["id": .string("concurrent"), "type": .string("terminal")])
+        let pending: JSON = .object(["action": .string("open"), "tab": inserted, "adjacentTo": source["id"], "insertBefore": .bool(true)])
+        let ownerOrder = [concurrent, source]
+        XCTAssertEqual(SharedAppStore.projectContentOperations([pending], onto: ownerOrder), [concurrent, inserted, source])
+        let prepared = SharedAppStore.rebaseContentOperations([pending], snapshot: .object(["tabs": .array(ownerOrder)]))
+        XCTAssertEqual(prepared.map { $0["action"].string }, ["open", "reorder"])
+        XCTAssertEqual(prepared.first?["adjacentTo"], .null)
+        XCTAssertEqual(SharedAppStore.projectContentOperations(prepared, onto: ownerOrder), [concurrent, inserted, source])
+        let missingAnchor = SharedAppStore.rebaseContentOperations([pending], snapshot: .object(["tabs": .array([concurrent])]))
+        XCTAssertEqual(missingAnchor.map { $0["action"].string }, ["open"])
     }
     @MainActor func testBulkBrowserRemovalPublishesOnlyChangedOverviewLists() {
         let chrome = NativePhoneChrome(), publications = NSMutableArray()

@@ -21,7 +21,9 @@ export function previewRelativeAge(value,now=Date.now()){
 }
 export function previewItemIcon(type,favicon=''){
  if(type==='browser')return browserTabIcon({favicon});
- const paths=['chat','run','remote-run'].includes(type)?chatIconPaths:['terminal','agent-terminal'].includes(type)?addTabIcons.terminal:type==='browser'?addTabIcons.browser:addTabIcons.markdown;
+ const paths=['chat','run','remote-run'].includes(type)?chatIconPaths:
+  ['terminal','agent-terminal'].includes(type)?addTabIcons.terminal:
+  ['files','files-location'].includes(type)?addTabIcons.folder:addTabIcons.markdown;
  return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">${paths}</svg>`;
 }
 const isChat=tab=>['chat','run','remote-run'].includes(tab?.type);

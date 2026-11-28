@@ -79,6 +79,15 @@ actor LifeReminderReplica {
             return .object(result)
         }
     }
-    func recents(_ account: String) throws -> [JSON] { try database { db in try rows(db, "SELECT records.json FROM recents JOIN records ON records.account=recents.account AND records.id=recents.id AND records.kind='reminder' WHERE recents.account=? ORDER BY touched DESC LIMIT 100", [account]).map { try json($0[0]) }.filter { $0["deletedAt"] == .null }.map { .object(["id": $0["id"], "title": $0["title"]]) } } }
+    func recents(_ account: String) throws -> [JSON] {
+        try database { db in
+            try rows(db, "SELECT records.json, recents.touched FROM recents JOIN records ON records.account=recents.account AND records.id=recents.id AND records.kind='reminder' WHERE recents.account=? ORDER BY touched DESC LIMIT 100", [account]).compactMap { row in
+                let record = try json(row[0])
+                guard record["deletedAt"] == .null else { return nil }
+                let visited = Double(row[1]).map { Date(timeIntervalSince1970: $0).ISO8601Format() }
+                return .object(["id": record["id"], "title": record["title"], "visitedAt": visited.map(JSON.string) ?? .null])
+            }
+        }
+    }
     func clear(_ account: String) throws { try database { db in for table in ["records", "cursors", "recents"] { try statement(db, "DELETE FROM \(table) WHERE account=?", [account]) { guard sqlite3_step($0) == SQLITE_DONE else { throw RemoteError(message: "Reminder cache clear failed.") } } } } }
 }

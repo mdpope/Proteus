@@ -10,6 +10,20 @@ import {normalizeContentTabDescriptor,normalizeContentTabHistory,sameContentTab,
 import {createTabSynchronizer,rebaseTabChanges,tabChanges,syncableTabURL,shouldRemoveCapturedTab} from '../public/models/content-tab-sync.js';
 const pendingCount=values=>[...values.keys()].filter(key=>key.startsWith('proteus.navigation.pending:')).length;
 const tab=id=>({id,type:'browser',title:id,url:'https://example.test/'+id});
+test('paired desktop local order leaves owner order alone while syncing metadata',async()=>{
+ const scope={scope:'project',hostId:'paired-owner',id:'project'},sent=[];
+ let local=['a','b'].map(tab),remote={revision:1,tabs:structuredClone(local)};
+ const sync=createTabSynchronizer({scopes:()=>[scope],syncOrder:scope=>!scope.hostId,
+  readLocal:async()=>structuredClone(local),apply:async()=>{},
+  request:async(_scope,action,args)=>{
+   if(action==='mutate'){sent.push(...args.operations);remote={revision:2,tabs:[tab('a'),{...tab('b'),title:'Renamed'}]};}
+   return structuredClone(remote);
+  }});
+ await sync.sync(scope);
+ local=[{...tab('b'),title:'Renamed'},tab('a')];await sync.sync(scope);
+ assert.equal(sent.length,1);assert.equal(sent[0].action,'open');
+ assert.deepEqual(remote.tabs.map(row=>row.id),['a','b']);
+});
 test('preservation settle waits for hydration and discovers scopes opened by it',async()=>{
  const first={scope:'project',id:'first'},second={scope:'project',id:'second'},peer={hostId:'remote-owner',scope:'project',id:'offline'};
  const visible=[first,peer],local=new Map([['first',[]],['second',[]]]);let release;
@@ -250,7 +264,9 @@ test('navigation conflicts retain durable operations, stop automatic retries and
  const values=new Map(),storage={getItem:key=>values.get(key),setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)};
  const sync=createTabSynchronizer({navigation:true,pendingStorage:storage,scopes:()=>[scope],readLocal:async()=>structuredClone(local),apply:async(_scope,tabs,_captured,options)=>{applications++;if(options?.discardPendingNavigation)assert.equal(options.discardPendingNavigation,true);local=structuredClone(tabs);},request:async(_scope,action)=>{if(action==='get')return structuredClone(remote);submits++;const error=Error('Navigation changed on the owning computer. Preserve this pending action and refresh.');error.code='NAVIGATION_CONFLICT';throw error;}});
  await sync.all();local=[{...original,url:b.url,title:'b',navigationPending:true,history:{entries:[a,b],index:1,currentEntryId:'b',revision:1}}];await sync.all();assert.equal(submits,1);assert.equal(pendingCount(values),1);assert.equal(local[0].url,b.url);for(let i=0;i<3;i++)await sync.all();assert.equal(submits,1);
- remote={revision:3,tabs:[{...original,title:'Owner won'}]};await sync.resolve(scope,{preserve:async tabs=>preserved=tabs});assert.equal(preserved[0].url,b.url);assert.equal(local[0].title,'Owner won');assert.equal(pendingCount(values),0);assert.equal(values.size,1);assert.equal(JSON.parse([...values.values()][0]).pending[0].url,b.url);assert.equal(applications,2);await sync.all();assert.equal(submits,1);
+ await assert.rejects(sync.settle(),/Local tab synchronization has not completed/);
+ remote={revision:3,tabs:[{...original,title:'Owner won'}]};await sync.resolve(scope,{preserve:async tabs=>preserved=tabs});assert.equal(preserved[0].url,b.url);assert.equal(local[0].title,'Owner won');assert.equal(pendingCount(values),0);assert.equal(values.size,1);assert.equal(JSON.parse([...values.values()][0]).pending[0].url,b.url);assert.equal(applications,2);
+ assert.deepEqual(await sync.settle(),{settled:true,scopes:1});assert.equal(submits,1);
 });
 
 test('a navigation receipt retry keeps the original operation ID and timestamp across a restarted synchronizer',async()=>{

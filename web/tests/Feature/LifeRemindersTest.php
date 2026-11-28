@@ -89,6 +89,52 @@ class LifeRemindersTest extends TestCase
         $this->assertCount(2, collect(app(AppRecords::class)->all($user, 'notifications'))->where('type', 'life.reminder.due'));
     }
 
+    public function test_routed_import_merges_existing_list_and_bulk_retry_preserves_each_result(): void
+    {
+        $profile = $this->login($this->owner());
+        $listId = $this->change($profile, 'list.create', ['name' => 'Routed work'])->assertOk()->json('record.id');
+        $this->assertNotEmpty($listId);
+        $items = collect(range(1, 1000))->map(fn ($index) => [
+            'id' => 'item-'.$index,
+            'title' => 'Item '.$index,
+            'completed' => false,
+            'dueKind' => 'none',
+            'workspaceId' => 'fixture-workspace',
+            'projectId' => $index % 2 ? 'odd-project' : 'even-project',
+        ])->all();
+        $items[] = ['id' => 'unknown', 'title' => 'Unknown workspace', 'completed' => false, 'dueKind' => 'none', 'workspaceId' => 'unlisted'];
+        $items[] = ['id' => 'other', 'title' => 'Mismatched project', 'completed' => false, 'dueKind' => 'none', 'workspaceId' => 'fixture-workspace', 'projectId' => 'other-project'];
+        $source = ['format' => 'proteus-reminders-1', 'sourceId' => 'routing-fixture', 'sourceName' => 'Routing fixture', 'lists' => [
+            ['id' => 'import', 'name' => 'Source work', 'destinationListId' => $listId, 'items' => $items],
+        ]];
+        $input = ['source' => json_encode($source, JSON_THROW_ON_ERROR), 'routing' => [
+            'workspaces' => ['fixture-workspace', 'other-workspace'],
+            'projects' => [
+                ['id' => 'odd-project', 'workspaceId' => 'fixture-workspace'],
+                ['id' => 'even-project', 'workspaceId' => 'fixture-workspace'],
+                ['id' => 'other-project', 'workspaceId' => 'other-workspace'],
+            ],
+        ]];
+        $preview = $this->change($profile, 'import.preview', $input)->assertOk()
+            ->assertJsonPath('createdItems', 1000)->assertJsonPath('blockedItems', 2)
+            ->assertJsonPath('lists.0.merges', true)->assertJsonPath('routes.0.count', 500)
+            ->assertJsonPath('routes.1.count', 500)->json();
+        $this->change($profile, 'import.apply', $input + ['digest' => $preview['digest']])->assertOk()->assertJsonPath('createdItems', 1000);
+        $this->change($profile, 'import.preview', $input)->assertOk()->assertJsonPath('createdItems', 0);
+        $this->data(['projectId' => 'odd-project'])->assertOk()->assertJsonPath('total', 500);
+        $page = $this->data(['listId' => $listId])->assertOk()->assertJsonPath('total', 1000)->json('items');
+        $changes = collect($page)->map(fn ($item) => ['id' => $item['id'], 'expectedRevision' => $item['revision'], 'notes' => 'Bulk edited'])->all();
+        $this->assertCount(100, $changes);
+        $changes[1]['expectedRevision'] += 1;
+        $changes[2]['id'] = (string) Str::uuid();
+        $key = (string) Str::uuid();
+        $result = $this->change($profile, 'bulk.update', ['items' => $changes], $key)->assertOk()
+            ->assertJsonCount(100, 'results')->assertJsonPath('results.0.record.notes', 'Bulk edited')
+            ->assertJsonPath('results.1.status', 409)->assertJsonPath('results.2.status', 404)->json();
+        $this->assertSame($result, $this->change($profile, 'bulk.update', ['items' => $changes], $key)->assertOk()->json());
+        $this->data(['id' => $changes[0]['id']])->assertOk()->assertJsonPath('record.revision', $changes[0]['expectedRevision'] + 1);
+    }
+
     public function test_confirmation_and_due_alert_have_distinct_durable_identities_and_cancel_on_completion(): void
     {
         $this->travelTo(CarbonImmutable::parse('2026-11-14T15:59:00Z'));
