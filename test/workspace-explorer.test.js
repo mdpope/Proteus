@@ -2,6 +2,24 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {WorkspaceExplorer} from '../src/services/workspaces/workspace-explorer.js';
 import {privateTemporaryDirectory} from '../src/shared/private-paths.cjs';
 function fixture(t){const home=privateTemporaryDirectory(path.join(os.tmpdir(),'explorer-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));const a=path.join(home,'a'),b=path.join(home,'b');fs.mkdirSync(a);fs.mkdirSync(b);let config={workspaces:[{id:'a',cwd:a},{id:'b',cwd:b}]};const explorer=new WorkspaceExplorer(()=>config);return {a,b,explorer,rootId:explorer.roots({workspaceId:'a'}).roots[0].id,remove:()=>config={workspaces:[]}};}
+test('a document opened through an aliased root keeps its configured grant and relative path', t=>{
+ const home=privateTemporaryDirectory(path.join(os.tmpdir(),'explorer-alias-'));
+ t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const directory=path.join(home,'files'),alias=path.join(home,'configured');
+ fs.mkdirSync(directory);
+ fs.symlinkSync(directory,alias,process.platform==='win32'?'junction':'dir');
+ const file=path.join(directory,'note.md');
+ fs.writeFileSync(file,'Synthetic note');
+ const explorer=new WorkspaceExplorer(()=>({workspaces:[{id:'w',cwd:alias}]}));
+ const [root]=explorer.roots({workspaceId:'w'}).roots;
+ assert.equal(root.path,alias);
+ assert.equal(Object.hasOwn(root,'canonicalRoot'),false);
+ const reference={workspaceId:'w',rootId:root.id,file:'note.md'};
+ assert.deepEqual(explorer.reference({workspaceId:'w',file:fs.realpathSync(file)}),reference);
+ assert.deepEqual(explorer.reference({workspaceId:'w',file:path.join(alias,'note.md')}),reference);
+ assert.equal(explorer.preview(reference).content,'Synthetic note');
+ assert.throws(()=>explorer.reference({workspaceId:'w',file:path.join(home,'other.md')}),/outside/);
+});
 test('explorer does not inherit another workspace’s projected library or every-chat folders',async t=>{
  const home=privateTemporaryDirectory(path.join(os.tmpdir(),'explorer-scopes-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
  const folders=Object.fromEntries(['a','b','a-library','a-universal','b-library'].map(name=>{const folder=path.join(home,name);fs.mkdirSync(folder);fs.writeFileSync(path.join(folder,'note.md'),name);return [name,folder];}));

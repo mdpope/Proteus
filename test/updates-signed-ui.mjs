@@ -74,7 +74,26 @@ const cleanup=()=>cleanupPending??=(async()=>{
  if(lockCleanupError)throw lockCleanupError;
 })();
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{atomic(path.join(receipt,'interrupted.json'),{signal,at:new Date().toISOString()});void cleanup().finally(()=>process.exit(130));});
-const request=async(route,body)=>{const c=JSON.parse(fs.readFileSync(path.join(home,'connection.json'))),response=await fetch(c.origin+route,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+c.token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(['prepare','import-release'].includes(body?.action)?240000:10000)});const result=await response.json();if(!response.ok)throw Error(result.error||'Owner request failed');return result;};
+const request=async(route,body)=>{
+ const readOnly=!body||body.action==='get';
+ for(let attempt=1;;attempt++){
+  // The independent helper replaces the owner during this fixture. A socket from
+  // the previous owner must never carry a request to the restarted one.
+  const owner=JSON.parse(fs.readFileSync(path.join(home,'connection.json')));
+  try{
+   const response=await fetch(owner.origin+route,{method:body?'POST':'GET',
+    headers:{Authorization:'Bearer '+owner.token,'Content-Type':'application/json',Connection:'close'},
+    ...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(['prepare','import-release'].includes(body?.action)?240000:10000)});
+   const result=await response.json();
+   if(!response.ok)throw Error(result.error||'Owner request failed');
+   return result;
+  }catch(error){
+   const reset=['ECONNRESET','EPIPE','UND_ERR_SOCKET'].includes(error.cause?.code);
+   if(!readOnly||!reset||attempt>=3)throw new Error('Updater fixture request failed for '+route+' ('+(body?.action||'read')+'): '+error.message,{cause:error});
+   await new Promise(resolve=>setTimeout(resolve,attempt*200));
+  }
+ }
+};
 const rehearsalReplies=new Set();
 const settleRehearsal=async run=>{if(!live&&run.schedule.provider==='rehearsal'&&run.status==='awaiting_input'&&run.pending?.type==='question'&&run.pending.question==='This sample run needs feedback. What should the next checkpoint focus on?'&&!rehearsalReplies.has(run.pending.id)){await request('/api/runs/'+run.id+'/reply',{requestId:run.pending.id,answer:'Explicit synthetic updater feedback. No model or external workflow was called.'});rehearsalReplies.add(run.pending.id);}};
 try{

@@ -9,7 +9,7 @@ import {LifeAskHost} from '../src/services/life/life-ask-host.js';
 import {lifeDestinationURL} from '../public/features/tools/life-destinations.js';
 
 test('memory target contains only opaque IDs and rechecks account, grant and file identity at open',t=>{
- const home=fs.mkdtempSync(path.join(os.tmpdir(),'proteus-memory-target-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const home=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'proteus-memory-target-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
  const id=randomUUID(),account='a'.repeat(64),host=randomUUID(),inbox=path.join(home,'inbox');fs.mkdirSync(inbox);
  const file=path.join(inbox,id+'.md');fs.writeFileSync(file,'Synthetic memory');const config=path.join(home,'config.json');fs.writeFileSync(config,JSON.stringify({agent_requests:{inbox}}));
  const receipt={requestId:id,accountID:account,hostID:host};

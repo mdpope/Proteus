@@ -202,9 +202,10 @@ import CryptoKit
             saved.removeValue(forKey: id); drafts[id] = ScratchpadDraft(row); try await persist(); error = ""
         } catch { self.error = error.localizedDescription }
     }
-    func close(_ id: String) async {
+    func close(_ id: String, selecting successor: String? = nil) async {
         if let draft = drafts[id] { await save(draft); guard !draft.dirty else { error = draft.error.isEmpty ? "Wait for this scratch to finish saving." : draft.error; return }; draft.timer?.cancel(); draft.deadline?.cancel() }
-        tabs.removeAll { $0 == id }; drafts.removeValue(forKey: id); if selected == id { selected = "master" }
+        let next = successor ?? NativeContentTabProjection.successor(afterClosing: id, in: tabs) ?? "master"
+        tabs.removeAll { $0 == id }; drafts.removeValue(forKey: id); if selected == id { selected = next }
     }
     func leave() async { let work = NativeBackgroundWork.begin("Save Scratchpad drafts"); defer { NativeBackgroundWork.end(work) }; for draft in drafts.values { await save(draft) }; do { try await persist() } catch { self.error = error.localizedDescription } }
 }

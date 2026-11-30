@@ -15,7 +15,7 @@ import {TerminalStore} from '../src/services/tools/terminals.js';
 const {tree,atomic,digest,readJob,writeJob,spaceBudget,packagePaths}=createRequire(import.meta.url)('../desktop/updates/update-package.cjs');
 const {supervise}=createRequire(import.meta.url)('../desktop/updates/update-helper.cjs');
 test('helper readiness releases IPC before handoff while the independent helper stays alive',async t=>{
- const root=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-helper-ipc-')),home=path.join(root,'data'),bundle=path.join(root,'candidate'),helper=path.join(bundle,'resources/app/desktop/updates/update-helper.cjs'),job=path.join(root,'job.json');
+ const root=privateTemporaryDirectory(path.join(fs.realpathSync(os.tmpdir()),'proteus-helper-ipc-')),home=path.join(root,'data'),bundle=path.join(root,'candidate'),helper=path.join(bundle,'resources/app/desktop/updates/update-helper.cjs'),job=path.join(root,'job.json');
  fs.mkdirSync(home);fs.mkdirSync(path.dirname(helper),{recursive:true});
  fs.writeFileSync(helper,`const fs=require('node:fs');const file=process.argv[3];fs.writeFileSync(file+'.pid',String(process.pid));fs.writeFileSync(file+'.environment',JSON.stringify({cwd:process.cwd(),pipes:Object.keys(process.env).filter(key=>/crashpad/i.test(key)),provider:process.env.CODEX_HOME,node:process.env.ELECTRON_RUN_AS_NODE}));process.on('disconnect',()=>fs.writeFileSync(file+'.detached','yes'));if(process.env.PROTEUS_UPDATE_READINESS_PROGRESS==='1')process.send({readiness:{jobId:'synthetic-helper',phase:'candidate-verification'}});process.send({ready:'synthetic-helper'});setInterval(()=>{},1000);`);
  let helperPid,parent,parentClosed=Promise.resolve();
@@ -40,7 +40,7 @@ test('helper readiness releases IPC before handoff while the independent helper 
  helperPid=Number(fs.readFileSync(job+'.pid','utf8'));assert.equal(code,0,errors);const readiness=JSON.parse(diagnostics);assert.equal(readiness.state,'ready');assert.equal(readiness.budgetMs,15000);assert.ok(readiness.stages.some(row=>row.phase==='candidate-verification'));assert.doesNotMatch(diagnostics,/synthetic-pipe|preserved-codex/);assert.equal(fs.readFileSync(job+'.detached','utf8'),'yes');assert.deepEqual(JSON.parse(fs.readFileSync(job+'.environment','utf8')),{cwd:root,pipes:[],provider:'/synthetic/preserved-codex',node:'1'});assert.doesNotThrow(()=>process.kill(helperPid,0),'helper remains independent after the host closes');
 });
 function fixture(t){
- const root=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-updates-')),home=path.join(root,'data'),installation=path.join(root,'installed'),candidate=path.join(root,'candidate');
+ const root=privateTemporaryDirectory(path.join(fs.realpathSync(os.tmpdir()),'proteus-updates-')),home=path.join(root,'data'),installation=path.join(root,'installed'),candidate=path.join(root,'candidate');
  for(const dir of [home,installation,candidate])fs.mkdirSync(dir);fs.writeFileSync(path.join(installation,'identity'),'old');fs.writeFileSync(path.join(candidate,'identity'),'new');
  const inspect=bundle=>{const old=fs.readFileSync(path.join(bundle,'identity'),'utf8')==='old';return {bundle,executable:path.join(bundle,'Proteus'),sourceFingerprint:(old?'a':'b').repeat(64),buildRevision:old?'baseline':'candidate',version:'synthetic',signing:{kind:'synthetic'},...tree(bundle)};};
  const engine=new Engine(home),service={home,engine,catalogs:{},notify(){},windowCount:()=>1},calls=[];
@@ -300,7 +300,7 @@ test('attention recovery can release ordinary work only from a verified desktop 
  f.service.updateUIHealth=async()=>true;await f.controller.handle({action:'resume-work',id:job.id,expectedRevision:job.revision});assert.equal(f.engine.updateBarrier,false);job=readJob(f.controller.file);assert.equal(job.phase,'attention');assert.ok(job.ordinaryWorkResumedAt);assert.equal(f.run.events.length,1);
 });
 test('Linux supervised packaging uses the actual lowercase executable',t=>{
- const root=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-update-paths-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));fs.mkdirSync(path.join(root,'resources/app'),{recursive:true});fs.writeFileSync(path.join(root,'resources/app/package.json'),'{}');assert.equal(packagePaths(root,'linux').executable,path.join(root,'proteus'));
+ const root=privateTemporaryDirectory(path.join(fs.realpathSync(os.tmpdir()),'proteus-update-paths-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));fs.mkdirSync(path.join(root,'resources/app'),{recursive:true});fs.writeFileSync(path.join(root,'resources/app/package.json'),'{}');assert.equal(packagePaths(root,'linux').executable,path.join(root,'proteus'));
 });
 test('cancelled update staging retires before another preparation while receipts remain available',async t=>{
  const f=fixture(t),job=await prepare(f),file=f.controller.file,bundle=readJob(file).candidate.bundle;

@@ -171,14 +171,16 @@ async function defaultIntegration() {
     await store.dispose();
   }
 }
+// Electron initializes different native process-monitor resources for natural
+// exit and explicit termination. Exercise both before measuring repeated use.
 let warmedHandles, warmedResources;
-for (const [name, fn] of legacyRoot ? [["natural", () => terminalCase("natural")], ["explicit", () => terminalCase("explicit")]] : [["warmup", () => terminalCase("explicit")], ["natural", () => terminalCase("natural")], ["explicit", () => terminalCase("explicit")], ["guardian-crash", () => terminalCase("explicit", { crashGuardian: true })], ["owner-disconnect", ownerDisconnect], ["default-integration", defaultIntegration], ["default-repeat", defaultIntegration], ["io/history", ioAndHistory], ["job-failure", jobFailure]]) {
+for (const [name, fn] of legacyRoot ? [["natural", () => terminalCase("natural")], ["explicit", () => terminalCase("explicit")]] : [["warmup", () => terminalCase("explicit")], ["warmup-natural", () => terminalCase("natural")], ["natural", () => terminalCase("natural")], ["explicit", () => terminalCase("explicit")], ["guardian-crash", () => terminalCase("explicit", { crashGuardian: true })], ["owner-disconnect", ownerDisconnect], ["default-integration", defaultIntegration], ["default-repeat", defaultIntegration], ["io/history", ioAndHistory], ["job-failure", jobFailure]]) {
   try {
     emit("count-before", { name, handles: handleCount() });
     await fn();
     await sleep(25);
     emit("count-after", { name, handles: handleCount(), resources: process.getActiveResourcesInfo() });
-    if (name === "warmup") {
+    if (name === "warmup-natural") {
       await sleep(250);
       warmedHandles = handleCount();
       warmedResources = process.getActiveResourcesInfo();

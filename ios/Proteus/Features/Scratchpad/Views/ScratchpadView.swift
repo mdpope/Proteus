@@ -157,7 +157,7 @@ private struct ScratchpadContent: View {
     private var featureBody: some View {
         NativeFeatureWorkspace(title: "Scratchpad", symbol: "note.text", namespace: "scratchpad:" + (remote.connection?.hostId ?? "") + ":" + workspace.rootID + ":" + (projectID ?? workspaceID ?? "all"), registersFeatureOverview: projectID == nil && workspaceID == nil, scratchOwnerID: remote.connection?.hostId,
             records: workspace.tabs.map { NativeContentTab(id: $0, title: workspace.drafts[$0]?.title ?? "Scratch", kind: "scratch", hostID: nil) },
-            selected: $workspace.selected, selectRecord: { id in if id == "master" { Task { await workspace.refresh(projectID: projectID) } } else { Task { await workspace.open(id) } } }, closeRecord: { id in Task { await workspace.close(id) } }) {
+            selected: $workspace.selected, selectRecord: { id in if id == "master" { Task { await workspace.refresh(projectID: projectID) } } else { Task { await workspace.open(id) } } }, closeRecord: { id, next in Task { await workspace.close(id, selecting: next) } }) {
             VStack(spacing: 0) {
             if !workspace.error.isEmpty { Text(workspace.error).font(.callout).foregroundStyle(.secondary).padding(12) }
             if workspace.ready, workspace.pendingAction != nil { Button("Retry unconfirmed action") { Task { await workspace.retryAction(); await workspace.refresh(projectID: projectID) } }.padding(8) }

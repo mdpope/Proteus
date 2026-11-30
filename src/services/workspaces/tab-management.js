@@ -49,7 +49,10 @@ export class TabManagement {
     const projects=this.service.workspaceProjects;if(!projects)throw new Error('Projects are unavailable.');
     projects.projects({...value,action:'move-chat',expectedRevision:value.expectedProjectRevision||value.expectedRevision},engine);
     await projects.reconcileContentTabs(contentTabs,engine);this.service.notify?.();this.service.remote?.changed();
-    const run=engine.getRun(value.chatId);return {id:run.id,...projects.membership(run),updatedAt:run.updatedAt,moved:true};
+    const run=engine.getRun(value.chatId),membership=projects.membership(run);
+    const project=projects.projectFor({projectId:value.projectId}),workspace=context.scope(project.workspaceId);
+    await this.service.tabRuntime?.({action:'chat-project-moved',chatId:run.id,project:{id:project.id,name:project.name,workspaceId:workspace.id},workspace:{id:workspace.id,name:workspace.name}});
+    return {id:run.id,...membership,updatedAt:run.updatedAt,moved:true};
    }
    const profile=value.workspaceId===null?null:context.scope(value.workspaceId);
    if(profile&&contentTabs.get('workspace',profile.id).tabs.filter(tab=>tab.chatId!==value.chatId).length>=1000)throw new Error('Destination workspace is full.');

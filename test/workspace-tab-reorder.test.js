@@ -2,6 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {reorderWorkspaceTabSiblings} from '../public/features/workspaces/workspace-tabs.js';
 
+import {successorAfterClose, neighborAfterRemoval} from '../public/shared/navigation/tab-interactions.js';
+
+test('closing selects the next visible sibling, then the nearest left sibling at the edge', () => {
+ const order = ['a', 'b', 'c', 'd'];
+ assert.equal(successorAfterClose(order, 'a'), 'b');
+ assert.equal(successorAfterClose(order, 'b'), 'c');
+ assert.equal(successorAfterClose(order, 'd'), 'c');
+ assert.equal(successorAfterClose(order, 'b', id => id === 'a' || id === 'd'), 'd');
+ assert.equal(successorAfterClose(order, 'c', id => id === 'a'), 'a');
+ assert.equal(successorAfterClose(order, 'a', () => false), undefined);
+ assert.equal(successorAfterClose(order, 'missing'), undefined);
+ const tabs = rows();
+ assert.equal(neighborAfterRemoval(tabs, tabs[1]), 'b');
+ assert.equal(neighborAfterRemoval(tabs, tabs[2]), 'workspace');
+});
+
 const rows=()=>[
  {id:'project',type:'workspace'},
  {id:'a',parentId:'project',type:'run',runId:'chat-a'},

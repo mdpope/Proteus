@@ -4,8 +4,10 @@ import { createRequire } from 'node:module';
 import { timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { randomUUID } from 'node:crypto';
-import {remoteTransportLimits as limits,transportBudget,connectionVerdict} from './transport.mjs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import {remoteTransportLimits as limits,transportBudget,connectionVerdict,releaseStream} from './transport.mjs';
+
+import {releaseRelay} from './release-bulk.mjs';
 
 const equal = (a, b) => typeof a === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 export function sendRelayPacket(ws,value){
@@ -48,6 +50,7 @@ export async function startRelay({ port = 4318, bind = '127.0.0.1', token = proc
   const hostTokens = relayHostTokens(hostTokensFile);
   if (!hostTokens && !/^[a-f0-9]{64}$/.test(token || '')) throw new Error('Set a random 32-byte PROTEUS_RELAY_TOKEN or an owner-only host token map.');
   const hosts = new Map(); const clients = new Map(); const closedConnections=[];
+  const bulk = releaseRelay({hosts, clients});
   const server = http.createServer((req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.writeHead(req.url === '/health' ? 200 : 404, { 'Content-Type': 'application/json' });
@@ -58,6 +61,7 @@ export async function startRelay({ port = 4318, bind = '127.0.0.1', token = proc
     let url; try { url = new URL(req.url, 'http://relay'); } catch { socket.destroy(); return; }
     const hostId = url.searchParams.get('host'); const role = url.searchParams.get('role');
     const reject = () => { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); };
+    if (url.pathname === '/socket' && ['release-owner','release-peer'].includes(role)) return bulk.upgrade(req,socket,head,url);
     if (url.pathname !== '/socket' || !uuid.test(hostId || '') || !['host', 'client'].includes(role) || (req.headers.origin && (role !== 'client' || !origins.has(req.headers.origin)))) return reject();
     const registrationToken = hostTokens ? hostTokens.get(hostId) : token;
     if (role === 'host' && (!registrationToken || !equal(req.headers.authorization, `Bearer ${registrationToken}`) || hosts.has(hostId))) return reject();
@@ -69,7 +73,8 @@ export async function startRelay({ port = 4318, bind = '127.0.0.1', token = proc
       ws.alive = true; ws.on('pong', () => { ws.alive = true; }); ws.on('message', () => { ws.alive = true; }); ws.on('error', () => {});
       if (role === 'host') {
         hosts.set(hostId, ws);
-        send(ws,{type:'relay.ready',capabilities:['client.disconnect.v1']});
+        ws.releaseAdmission = randomBytes(32).toString('hex');
+        send(ws,{type:'relay.ready',capabilities:['client.disconnect.v1',releaseStream.capability],releaseAdmission:ws.releaseAdmission});
         const budget=transportBudget({packets:limits.hostWindowPackets,bytes:limits.hostWindowBytes});
         ws.on('message', bytes => {
           if(!budget(bytes.length)){ws.close(1013,'Host traffic budget exceeded');return;}
@@ -78,14 +83,14 @@ export async function startRelay({ port = 4318, bind = '127.0.0.1', token = proc
             if(message.type==='client.disconnect'&&client?.hostId===hostId){client.ws.close(1013,'Temporary congestion; reconnect');return;}
             if (client?.hostId === hostId) {
               if(!client.outboundBudget(bytes.length)){client.ws.close(1013,'Client traffic budget exceeded');return;}
-              if (message.packet?.type === 'ready') clearTimeout(client.authenticationTimer);
+              if (message.packet?.type === 'ready') { client.authenticated=true; clearTimeout(client.authenticationTimer); }
               send(client.ws, message.packet);
               if (['rejected', 'revoked'].includes(message.packet?.type)) client.ws.close(1008, 'Device access ended');
             }
           }
           catch { ws.close(1008, 'Invalid message'); }
         });
-        ws.on('close', () => { if (hosts.get(hostId) === ws) hosts.delete(hostId); for (const client of clients.values()) if (client.hostId === hostId) client.ws.close(1012, 'Host disconnected'); });
+        ws.on('close', () => { bulk.disconnected(hostId); if (hosts.get(hostId) === ws) hosts.delete(hostId); for (const client of clients.values()) if (client.hostId === hostId) client.ws.close(1012, 'Host disconnected'); });
       } else {
         const host = hosts.get(hostId); if (!host) { ws.close(1013, 'Host offline'); return; }
         const clientId = randomUUID(); const authenticationTimer = setTimeout(() => ws.close(1008, 'Pairing timed out'), 60_000);
@@ -97,14 +102,14 @@ export async function startRelay({ port = 4318, bind = '127.0.0.1', token = proc
           try { send(host, { type: 'message', clientId, packet: JSON.parse(bytes) }); }
           catch { ws.close(1008, 'Invalid message'); }
         });
-        ws.on('close', () => { clearTimeout(authenticationTimer); clients.delete(clientId); send(hosts.get(hostId), { type: 'disconnect', clientId }); });
+        ws.on('close', () => { bulk.disconnected(hostId,clientId); clearTimeout(authenticationTimer); clients.delete(clientId); send(hosts.get(hostId), { type: 'disconnect', clientId }); });
       }
     });
   });
   const heartbeat = setInterval(() => { for (const ws of wss.clients) { const verdict=connectionVerdict(ws); if (verdict==='terminate') ws.terminate(); else if (verdict==='ping') ws.ping(); } }, heartbeatMs);
   try { await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, bind, resolve); }); }
   catch (error) { clearInterval(heartbeat); throw error; }
-  return { port: server.address().port, diagnostics:()=>({closedConnections:structuredClone(closedConnections)}), async close() { clearInterval(heartbeat); for (const ws of wss.clients) ws.terminate(); await new Promise(resolve => wss.close(resolve)); await new Promise(resolve => server.close(resolve)); } };
+  return { port: server.address().port, diagnostics:()=>({closedConnections:structuredClone(closedConnections)}), async close() { bulk.close(); clearInterval(heartbeat); for (const ws of wss.clients) ws.terminate(); await new Promise(resolve => wss.close(resolve)); await new Promise(resolve => server.close(resolve)); } };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const relay = await startRelay({ port: Number(process.env.PORT || 4318), bind: process.env.BIND || '0.0.0.0' });

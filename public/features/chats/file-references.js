@@ -17,7 +17,11 @@ export function mountFileReferenceDraft({key,ownerId,host,textarea,onChange=()=>
  const strip=document.createElement('div');
  strip.dataset.referenceDraft=key;
  strip.className='workspace-reference-draft';
- host.after(strip);
+ if(host.closest('.chat-attachment-picker')&&host.closest('.composer')?.contains(textarea)){
+  (textarea.closest('label')||textarea).before(strip);
+ }else{
+  host.after(strip);
+ }
  const copy=()=>getFileClipboard();
  const refresh=()=>{
   const current=copy(),available=current?.action==='copy'&&current.ownerId===ownerId;

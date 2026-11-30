@@ -1,3 +1,11 @@
+## Nov 27 — browser-history decisions from the controlling chat
+
+From the original update chat, review a prepared job using its job ID and revision. The owner checks each renderer's pending navigation against the current saved history. A review returns the window, scope, tab, pending operation, scope revision and opaque digest. Page addresses remain on the owner. A previous checkpoint message can outlive its conflict. A clear review includes a fresh preservation checkpoint across the open windows.
+
+Preserve both creates one unloaded tab per distinct destination in the original scope and profile. Each copy keeps its full Back and Forward history and selects the reviewed entry by identity. If the destinations share a URL, the original tab keeps its saved branch and the new tab holds the pending branch. The owner verifies the copies before retiring the reviewed browser actions for that tab. Other tabs retain their pending actions. If a visit has disappeared from the branch, the decision stays open. Keep saved history retires the selected pending operation. Defer leaves both histories and the staged package available. Use a stable operation ID and repeat the same request after uncertain delivery. Refresh the review if the owner or revision changes. Recheck all scopes before handing off the same signed job.
+
+For a paired update the originating controller supplies the target host ID. The target checks the grant and the update session's original pairing, and a human can authorize the exact choice on the controller. Older clients that cannot identify the local pending request require their qualified downlevel repair or owner review. See [coordinated native releases](release-process.md#transfer-frozen-source-and-return-native-artifacts).
+
 ## Nov 15 — exact job identity on handoff and cancellation
 
 Handoff and cancellation require both `id` and `expectedRevision` from fresh owner status.

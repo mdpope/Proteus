@@ -1,3 +1,4 @@
+import {showContextMenu} from '../workspaces/context-menu.js';
 import {createOperationControls,createOperationList,operationCategory,operationToolbar,clearOperationFilters} from './operations-list.js';
 import {orderedComputers} from '../../services/remote/computer-order.js';
 import {needsAttention} from './attention-state.js';
@@ -25,20 +26,43 @@ export function initChatsIndex(options) { context = options; }
 export async function changeIndexedChat(row, action) {
   const result=await context.api('/api/chat-lifecycle',{action,id:row.chatId||row.id,hostId:row.hostId,expectedUpdatedAt:row.updatedAt,expectedArchivedAt:row.archivedAt||null});
   if(action==='delete')context.onDeleted?.(row);
+  else if(row.local||row.hostId==='local'||row.hostId===context.state.data.hostId){
+    const run=context.state.data.runs.find(item=>item.id===(row.chatId||row.id));
+    if(run)run.archivedAt=result.archivedAt;
+  }
   snapshot.items=action==='delete'?snapshot.items.filter(item=>item.hostId!==row.hostId||item.chatId!==(row.chatId||row.id)):snapshot.items.map(item=>item.hostId===row.hostId&&item.chatId===(row.chatId||row.id)?{...item,...result}:item);
   await loadChatsIndex();
   return result;
 }
-function lifecycleMenu(row,anchor){
-  document.querySelector('#chat-context-menu')?.remove();
-  const menu=document.createElement('div');menu.id='chat-context-menu';menu.className='chat-context-menu';menu.setAttribute('role','menu');
-  menu.innerHTML=`<button role="menuitem" data-chat-action="open">${previewEnabled(context.state)?(row.workspaceId?'Open in project':'Open'):'Open'}</button><button role="menuitem" data-chat-action="copy-link">Copy chat link</button>${row.workspaceId&&context.sendToWorkspace?`<button role="menuitem" data-chat-action="workspace">${previewEnabled(context.state)?'Open in project':'Send to workspace'}</button>`:''}<button role="menuitem" data-chat-action="move">Move to workspace…</button><button role="menuitem" data-chat-action="rename">Rename…</button><button role="menuitem" data-chat-action="${row.archivedAt?'unarchive':'archive'}">${row.archivedAt?'Unarchive':'Archive'}</button><button role="menuitem" data-chat-action="delete" class="danger">Delete chat…</button>`;
-  document.body.append(menu);
-  const bounds=anchor.getBoundingClientRect();menu.style.left=Math.max(4,Math.min(window.innerWidth-menu.offsetWidth-4,bounds.left))+'px';menu.style.top=Math.max(4,Math.min(window.innerHeight-menu.offsetHeight-4,bounds.bottom))+'px';
-  const dismiss=event=>{if(event.type==='keydown'&&event.key!=='Escape')return;if(event.type==='pointerdown'&&menu.contains(event.target))return;menu.remove();document.removeEventListener('keydown',dismiss,true);document.removeEventListener('pointerdown',dismiss,true);};
-  document.addEventListener('keydown',dismiss,true);document.addEventListener('pointerdown',dismiss,true);
-  menu.querySelectorAll('[data-chat-action]').forEach(button=>button.onclick=event=>{event.stopPropagation();const action=button.dataset.chatAction;dismiss({type:'keydown',key:'Escape'});if(action==='open')(activeView.onOpen||openIndexedChat)(row);else if(action==='copy-link')void context.copyLink?.(row).catch(error=>context.toast(error.message));else if(action==='move')void context.moveChat?.(row).catch(error=>context.toast(error.message));else if(action==='workspace')context.sendToWorkspace(row);else if(action==='rename')context.rename?.(row);else if(action==='delete')context.showDialog(`<h2>Delete ${context.escape(row.title||'chat')}?</h2><p>This deletes only the Proteus chat record on ${context.escape(row.destinationName||'this computer')}. Generated files and the provider’s original session remain untouched. Running or queued work must finish or be stopped first.</p><button id="close-dialog">Cancel</button><button id="dialog-submit" class="danger">Delete chat</button>`,async()=>{await changeIndexedChat(row,'delete');renderChatsIndex(false,false,activeView);});else void changeIndexedChat(row,action).then(()=>renderChatsIndex(false,false,activeView)).catch(error=>context.toast(error.message));});
-  menu.querySelector('button')?.focus();
+async function lifecycleMenu(row,anchor,event){
+  const projectOpen=Boolean(row.workspaceId&&previewEnabled(context.state));
+  const items=[
+    {id:'open',label:projectOpen?'Open in project':'Open'},
+    {id:'copy-link',label:'Copy chat link'},
+    ...(!projectOpen&&row.workspaceId&&context.sendToWorkspace?[{id:'workspace',label:'Send to workspace'}]:[]),
+    {id:'move',label:'Move to workspace…'},
+    {id:'rename',label:'Rename…'},
+    {id:row.archivedAt?'unarchive':'archive',label:row.archivedAt?'Unarchive':'Archive'},
+    {id:'delete',label:'Delete chat…',danger:true}
+  ];
+  const action=await showContextMenu(event,items,context.toast,{renderer:true,anchor});
+  if(!action)return;
+  try{
+    switch(action){
+      case 'open': await (activeView.onOpen||(projectOpen&&context.sendToWorkspace)||openIndexedChat)(row); break;
+      case 'copy-link': await context.copyLink?.(row); break;
+      case 'move': await context.moveChat?.(row); break;
+      case 'workspace': await context.sendToWorkspace(row); break;
+      case 'rename': await context.rename?.(row); break;
+      case 'delete':
+        context.showDialog(`<h2>Delete ${context.escape(row.title||'chat')}?</h2><p>This deletes only the Proteus chat record on ${context.escape(row.destinationName||'this computer')}. Generated files and the provider’s original session remain untouched. Running or queued work must finish or be stopped first.</p><button id="close-dialog">Cancel</button><button id="dialog-submit" class="danger">Delete chat</button>`,async()=>{
+          await changeIndexedChat(row,'delete');
+          renderChatsIndex(false,false,activeView);
+        });
+        break;
+      default: await changeIndexedChat(row,action);renderChatsIndex(false,false,activeView);
+    }
+  }catch(error){context.toast(error.message);}
 }
 export function recentChats(localRuns = [],includeArchived = false) {
   const rows = indexLoaded ? snapshot.items : localRuns.filter(run=>includeArchived||!run.archivedAt).map(run => ({

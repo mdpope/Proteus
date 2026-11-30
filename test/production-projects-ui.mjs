@@ -41,7 +41,13 @@ async function launch(){
  // A restart already has contentTabId values on disk before restoration begins.
  // Wait for saved IDs to match this process's native tabs, rather than reloading
  // the renderer halfway through remapping the prior process's browser IDs.
- await until(async()=>page.evaluate(async expected=>{const saved=await window.desktop.workspaceSession({action:'get'}),live=await window.desktop.browser({action:'list'}),tabs=saved.tabs.filter(tab=>tab.type==='browser'),ids=new Set(live.map(tab=>tab.id));return tabs.length>=expected&&tabs.length===live.length&&tabs.every(tab=>tab.contentTabId&&ids.has(tab.id));},source.tabs.filter(tab=>tab.type==='browser').length),'first restoration settles before test reload');
+ const expectedBrowsers=source.tabs.filter(tab=>tab.type==='browser').map(tab=>tab.contentTabId||tab.id);
+ await until(()=>page.evaluate(async expected=>{
+  const saved=await window.desktop.workspaceSession({action:'get'}),live=await window.desktop.browser({action:'list'});
+  const browsers=saved.tabs.filter(tab=>tab.type==='browser'),nativeIds=new Set(live.map(tab=>tab.id));
+  const restoredContent=new Set(browsers.filter(tab=>nativeIds.has(tab.id)).map(tab=>tab.contentTabId));
+  return !document.querySelector('#window-restore-notice')&&expected.every(id=>restoredContent.has(id));
+ },expectedBrowsers),'first restoration settles before test reload');
  await page.reload();await page.evaluate(()=>window.migrationReady);await page.evaluate(async()=>{await window.migrationFixture.contentTabSync.all();await window.migrationFixture.saveWorkspace();});
  assert.equal(await app.evaluate(({app})=>process.mainModule.require(app.getAppPath()+'/desktop/main.cjs').getDesktopPeers().syntheticMutations),0,'Legacy aliases do not reopen owner views');
 }
@@ -63,15 +69,29 @@ try{
  const chat=saved.tabs.find(tab=>tab.runId===fixture.user[0].id);assert.equal(chat.parentId,'project:local:'+defaultId);
  assert.equal(findLegacy(saved,'legacy-resource-104').parentId,fixture.workspaceId,'Direct workspace resource remains direct');
  await page.locator(`[data-preview-workspace="${fixture.studio.id}"]`).click();await page.locator('[data-preview-project-row]').first().waitFor();
- await page.locator('[data-preview-new-project]').click();await page.locator('#preview-project-name').fill('Production migration review');await page.locator('#dialog-submit').click();
+ await page.locator('[data-preview-new-project]').click();
+ const existingName=(await api('/api/state')).workspaceProjects.projects.find(p=>p.id===defaultId).name;
+ const duplicate=' '+existingName.toUpperCase()+' ';
+ await page.locator('#preview-project-name').fill(duplicate);await page.locator('#dialog-submit').click();
+ await page.locator('#dialog [role=alert]').filter({hasText:'already exists'}).waitFor();
+ assert.equal(await page.locator('#preview-project-name').inputValue(),duplicate);
+ await page.locator('#preview-project-name').fill('Production migration review');await page.locator('#dialog-submit').click();
  const changed=await api('/api/state'),created=changed.workspaceProjects.projects.find(project=>project.name==='Production migration review');assert.ok(created);
  await page.locator(`[data-preview-workspace="${fixture.studio.id}"]`).click();await page.locator(`[data-preview-default="${created.id}"]`).click();
  await until(async()=>(await api('/api/state')).workspaceProjects.defaultProjectIds[fixture.studio.id]===created.id,'changed project default');
  await page.locator(`[data-preview-delete-project="${defaultId}"]`).click();await page.locator('#dialog-submit').click();
  await until(async()=>!(await api('/api/state')).workspaceProjects.projects.some(project=>project.id===defaultId),'delete old default');
+ // This legacy resource belongs directly to the workspace, even when the
+ // preceding project deletion selected its replacement project.
+ await page.locator(`[data-preview-workspace="${fixture.studio.id}"]`).click();
  await page.locator('[data-preview-page=tabs]').click();assert.equal(await page.locator('.workspace-tab-reorder').count(),0);
- const resourceRow=page.locator('[data-managed-tab]').filter({has:page.getByRole('button',{name:'Synthetic legacy resource 104',exact:true})});
- await resourceRow.locator('[data-action=move]').click();await page.locator('#tab-destination').selectOption('project:local:'+created.id);await page.locator('#dialog-submit').click();
+ const resourceRow=page.locator('[data-managed-tab]').filter({has:page.getByText(fixture.origin+'/legacy-104',{exact:true})});
+ const pick=async(menu,label)=>{
+  try{await menu.getByRole('menuitem',{name:label,exact:true}).click();}catch(error){if(!menu.isClosed())throw error;}
+ };
+ const [workspaces]=await Promise.all([app.waitForEvent('window'),resourceRow.locator('[data-action=move]').click()]);
+ const [projects]=await Promise.all([app.waitForEvent('window'),pick(workspaces,fixture.studio.name+' ›')]);
+ await pick(projects,created.name);
  await until(async()=>findLegacy(await page.evaluate(()=>window.desktop.workspaceSession({action:'get'})),'legacy-resource-104')?.parentId==='project:local:'+created.id,'resource after former 100-item limit moves to project');
  source.tabs.find(tab=>tab.id==='legacy-resource-104').parentId='project:local:'+created.id;
 

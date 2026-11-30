@@ -2,7 +2,8 @@
 // external pages. Drives wheel input through Electron's input path and records renderer frame
 // intervals, long tasks, style/layout work and main-process event-loop delay for (1) a long
 // rich chat, (2) the same chat while a reply streams and (3) a heavy local page in a project
-// browser tab. Run: node test/scroll-smoothness-profile.mjs [--assert]
+// browser tab. Add --sustained for a two-minute, fixed-content browser run with
+// per-process working-set samples and a check that dormant tabs stay unloaded.
 import {_electron as electron} from 'playwright';import assert from 'node:assert/strict';import http from 'node:http';
 import fs from 'node:fs';import path from 'node:path';import {createRequire} from 'node:module';
 import {sidebarFixture} from './preview-sidebar-fixture.mjs';import {atomicJSON} from '../src/shared/files.js';
@@ -37,6 +38,8 @@ const server=http.createServer((request,r)=>{r.writeHead(200,{'Content-Type':'te
 // (credentials, pairing, cookies, extensions and terminals excluded; schedules disabled). The
 // largest copied chat is opened inside its project. Without it, synthetic fixtures are used.
 const liveIndex=process.argv.indexOf('--live-copy'),liveRoot=liveIndex>0?path.resolve(process.argv[liveIndex+1]):null;
+const sustainedRequested=process.argv.includes('--sustained');
+if(sustainedRequested&&liveRoot)throw Error('The sustained memory fixture requires synthetic tabs.');
 async function prepareTarget(){
  if(liveRoot){
   const home=path.join(liveRoot,'app-data'),runs=path.join(home,'runs');
@@ -108,23 +111,46 @@ try{
  },{url,appPath,parentId:target.parentId});
  // --cpu-profile prints the host renderer's hottest functions for each browser scenario.
  const hostProfile=process.argv.includes('--cpu-profile');
- const scrollBrowser=async(label,browserTab)=>{
+ const scrollBrowser=async(label,browserTab,dormantIds=[])=>{
   if(hostProfile){await cdp.send('Profiler.enable');await cdp.send('Profiler.setSamplingInterval',{interval:200});await cdp.send('Profiler.start');}
   await startMain();const before=await metrics(cdp);await host.evaluate(recorder);
-  const measured=await app.evaluate(async({},{id,recorder,collect,appPath})=>{
+  const measured=await app.evaluate(async({app},{id,recorder,collect,appPath,dormantIds})=>{
    const b=process.mainModule.require(appPath+'/desktop/main.cjs').getBrowser(),harness=globalThis.__scrollHarness,wc=b.get(id).view.webContents;
-   await wc.executeJavaScript('('+recorder+')()');harness.histogram.reset();harness.histogram.enable();let maxGap=0,last=performance.now();const gap=setInterval(()=>{const now=performance.now();maxGap=Math.max(maxGap,now-last);last=now;},4);
+   await wc.executeJavaScript('('+recorder+')()');
+   harness.histogram.reset();harness.histogram.enable();
+   let maxGap=0,last=performance.now(),maxGapStart=last;
+   const gap=setInterval(()=>{
+    const now=performance.now(),delay=now-last;
+    if(delay>maxGap){maxGap=delay;maxGapStart=last;}
+    last=now;
+   },4);
    const ipc=process.mainModule.require('electron').ipcMain;let scrollMessages=0,interactionMessages=0;const countScroll=()=>scrollMessages++,countInteraction=()=>interactionMessages++;ipc.on('proteus:browser-scroll',countScroll);ipc.on('proteus:browser-interaction',countInteraction);
    const service=process.mainModule.require(appPath+'/desktop/main.cjs').getService(),follow=service.projectFollow,originalHandle=follow.handle;let followCalls=0,followMs=0,followMax=0;follow.handle=function(...args){const t=performance.now();try{return originalHandle.apply(this,args);}finally{const d=performance.now()-t;followCalls++;followMs+=d;followMax=Math.max(followMax,d);}};
    const thumbnails=b.thumbnails,originalSet=thumbnails?.set;let thumbnailWrites=0;if(thumbnails)thumbnails.set=function(...args){thumbnailWrites++;return originalSet.apply(this,args);};
    const nativeImage=process.mainModule.require('electron').nativeImage,proto=Object.getPrototypeOf(nativeImage.createEmpty()),originalResize=proto.resize,originalJPEG=proto.toJPEG;let encodeMs=0,encodeMax=0;const timed=fn=>function(...args){const t=performance.now();try{return fn.apply(this,args);}finally{const d=performance.now()-t;encodeMs+=d;encodeMax=Math.max(encodeMax,d);}};proto.resize=timed(originalResize);proto.toJPEG=timed(originalJPEG);
    const originalFlush=b.flushStateChanged;let stateFlushes=0,stateMs=0,stateMax=0;b.flushStateChanged=function(...args){const t=performance.now();try{return originalFlush.apply(this,args);}finally{const d=performance.now()-t;stateFlushes++;stateMs+=d;stateMax=Math.max(stateMax,d);}};
    const hostSends={},target=harness.window.webContents,original=target.send;target.send=function(channel,...args){hostSends[channel]=(hostSends[channel]||0)+1;return original.call(this,channel,...args);};
-   const started=performance.now();for(let i=0;i<240;i++){wc.sendInputEvent({type:'mouseWheel',x:300,y:300,deltaX:0,deltaY:i<120?-40:40,hasPreciseScrollingDeltas:true,canScroll:true});await new Promise(r=>setTimeout(r,16));}
+   const started=performance.now(),sustained=dormantIds.length>0,memorySamples=[];
+   const sampleMemory=()=>{
+    const sampleStarted=performance.now(),metrics=app.getAppMetrics();
+    memorySamples.push({
+     elapsedMs:Math.round(sampleStarted-started),
+     samplingMs:+(performance.now()-sampleStarted).toFixed(1),
+     processes:metrics.map(({pid,type,memory})=>({pid,type,workingSetKiB:memory.workingSetSize})),
+     unloadedTabs:dormantIds.filter(id=>b.tabs.has(id)&&!b.tabs.get(id).view).length
+    });
+   };
+   let nextSample=started;
+   for(let i=0;sustained?performance.now()-started<120000:i<240;i++){
+    if(sustained&&performance.now()>=nextSample){sampleMemory();nextSample+=5000;}
+    wc.sendInputEvent({type:'mouseWheel',x:300,y:300,deltaX:0,deltaY:i%240<120?-40:40,hasPreciseScrollingDeltas:true,canScroll:true});
+    await new Promise(r=>setTimeout(r,16));
+   }
+   if(sustained)sampleMemory();
    const scrollMs=performance.now()-started;await new Promise(r=>setTimeout(r,6500));clearInterval(gap);harness.histogram.disable();ipc.removeListener('proteus:browser-scroll',countScroll);ipc.removeListener('proteus:browser-interaction',countInteraction);target.send=original;follow.handle=originalHandle;b.flushStateChanged=originalFlush;proto.resize=originalResize;proto.toJPEG=originalJPEG;if(thumbnails)thumbnails.set=originalSet;
    const page=await wc.executeJavaScript('('+collect+')()');
-   return {page,scrollMs:Math.round(scrollMs),stateFlushes,stateMs:+stateMs.toFixed(1),stateMaxMs:+stateMax.toFixed(1),thumbnailWrites,thumbnailEncodeMs:+encodeMs.toFixed(1),thumbnailEncodeMaxMs:+encodeMax.toFixed(1),followUpdates:followCalls,followMs:+followMs.toFixed(1),followMaxMs:+followMax.toFixed(1),scrollMessages,interactionMessages,hostSends,mainMaxGapMs:+maxGap.toFixed(1),mainLoopDelayP99Ms:+(harness.histogram.percentile(99)/1e6).toFixed(1),mainLoopDelayMaxMs:+(harness.histogram.max/1e6).toFixed(1)};
-  },{id:browserTab,recorder:recorder.toString(),collect:collect.toString(),appPath});
+   return {page,...(sustained?{memorySamples,worstMainGapAtMs:Math.round(maxGapStart-started)}:{}),scrollMs:Math.round(scrollMs),stateFlushes,stateMs:+stateMs.toFixed(1),stateMaxMs:+stateMax.toFixed(1),thumbnailWrites,thumbnailEncodeMs:+encodeMs.toFixed(1),thumbnailEncodeMaxMs:+encodeMax.toFixed(1),followUpdates:followCalls,followMs:+followMs.toFixed(1),followMaxMs:+followMax.toFixed(1),scrollMessages,interactionMessages,hostSends,mainMaxGapMs:+maxGap.toFixed(1),mainLoopDelayP99Ms:+(harness.histogram.percentile(99)/1e6).toFixed(1),mainLoopDelayMaxMs:+(harness.histogram.max/1e6).toFixed(1)};
+  },{id:browserTab,recorder:recorder.toString(),collect:collect.toString(),appPath,dormantIds});
   const hostFrames=await host.evaluate(collect),after=await metrics(cdp),hot=hostProfile?summarize((await cdp.send('Profiler.stop')).profile):undefined,mainHot=await stopMain();
   const {page,...rest}=measured,scrolling=page.frames.filter((_,i)=>page.stamps[i]<=rest.scrollMs);
   return {label,travelPx:page.travel,worstFrames:page.worst,...stats(scrolling),pageLongTasks:page.longTasks.length,pageLongTaskMs:+page.longTasks.reduce((a,b)=>a+b,0).toFixed(1),hostLongTasks:hostFrames.longTasks.length,host:delta(before,after),...(hot?{hostHot:hot}:{}),...(mainHot?{mainHot}:{}),...rest};
@@ -134,15 +160,36 @@ try{
  tab=await openBrowser(origin+'/feed');await host.waitForTimeout(800);results.push(await scrollBrowser('browser-feed',tab));
  // Many dormant tabs plus a feed whose embeds, in-page URL and title change while scrolling:
  // each of those page events requests a full browser-state projection to every window.
- if(!liveRoot)await app.evaluate(async({},{appPath,parentId})=>{const b=process.mainModule.require(appPath+'/desktop/main.cjs').getBrowser();for(let i=0;i<220;i++)await b.create('https://example.invalid/dormant/'+i,null,{entries:[{url:'https://example.invalid/dormant/'+i,title:'Synthetic dormant page '+i}],index:0},{unloaded:true,title:'Synthetic dormant page '+i,parentId});},{appPath,parentId:target.parentId});
+ const dormantIds=liveRoot?[]:await app.evaluate(async({},{appPath,parentId})=>{
+  const b=process.mainModule.require(appPath+'/desktop/main.cjs').getBrowser(),ids=[];
+  for(let i=0;i<220;i++){
+   const url='https://example.invalid/dormant/'+i,title='Synthetic dormant page '+i;
+   const tab=await b.create(url,null,{entries:[{url,title}],index:0},{unloaded:true,title,parentId});
+   ids.push(tab.id);
+  }
+  return ids;
+ },{appPath,parentId:target.parentId});
  tab=await openBrowser(origin+'/feed?frames');await host.waitForTimeout(1500);results.push(await scrollBrowser(liveRoot?'browser-feed-frames-live-tabs':'browser-feed-frames-220-tabs',tab));
  // A reply streaming in a background chat while the operator reads a website.
  const streamer=await app.evaluate(({},{id,appPath})=>{const engine=process.mainModule.require(appPath+'/desktop/main.cjs').getService().engine,run=engine.runs.get(id);globalThis.__scrollStatus=run.status;run.status='running';run.progress??={startedAt:engine.now(),lastProgressAt:engine.now(),lastProviderEventAt:engine.now(),stage:'provider',stalled:false};void run.events;globalThis.__scrollStream=setInterval(()=>engine.stream(run,'scroll-profile-background','Background streaming words. '),40);return true;},{id:target.chatId,appPath});
  results.push(await scrollBrowser('browser-feed-background-stream',tab));
  await app.evaluate(({},{id,appPath})=>{clearInterval(globalThis.__scrollStream);const engine=process.mainModule.require(appPath+'/desktop/main.cjs').getService().engine,run=engine.runs.get(id);run.status=globalThis.__scrollStatus;if(run?.liveMessages)delete run.liveMessages['scroll-profile-background'];},{id:target.chatId,appPath});
- console.log(JSON.stringify({synthetic:!liveRoot,...(target.live?{live:target.live}:{}),results,errors},null,1));
+ let sustainedBrowser;
+ if(sustainedRequested){
+  const steady=await openBrowser(origin+'/article');
+  sustainedBrowser=await scrollBrowser('browser-fixed-content-two-minutes',steady,dormantIds);
+  assert.ok(sustainedBrowser.travelPx>0,'Wheel input must scroll the measured page.');
+  assert.ok(sustainedBrowser.memorySamples.length>=24,'Record working sets throughout the run.');
+  assert.ok(sustainedBrowser.memorySamples.every(sample=>sample.processes.length&&sample.processes.every(p=>Number.isFinite(p.workingSetKiB))),'Electron must expose memory for each sampled process.');
+  assert.ok(sustainedBrowser.memorySamples.every(sample=>sample.unloadedTabs===220),'All 220 dormant tabs must remain unloaded.');
+ }
+ console.log(JSON.stringify({synthetic:!liveRoot,...(target.live?{live:target.live}:{}),results,...(sustainedBrowser?{sustainedBrowser}:{}),errors},null,1));
  if(strict){
-  for(const result of results){assert.ok(result.over50ms<=2,`${result.label}: frames over 50 ms`);assert.ok((result.mainLoopDelayMaxMs??0)<100,`${result.label}: main loop blocked`);}
+  const measuredScenarios=sustainedBrowser?[...results,sustainedBrowser]:results;
+  for(const result of measuredScenarios){
+   assert.ok(result.over50ms<=2,`${result.label}: frames over 50 ms`);
+   assert.ok((result.mainLoopDelayMaxMs??0)<100,`${result.label}: main loop blocked`);
+  }
   assert.deepEqual(errors,[]);
  }
 }finally{await app?.close().catch(()=>{});await new Promise(r=>server.close(r));await target.cleanup();}

@@ -26,7 +26,7 @@ function contentText(content) {
 // Root membership is resolved again for every operation, so removed workspaces lose access.
 export class WorkspaceFiles {
   constructor(getWorkspaces) { if (typeof getWorkspaces !== 'function') throw new Error('Configured workspaces are required.'); this.getWorkspaces = getWorkspaces; }
-  roots() {
+  roots({ includeCanonicalPaths = false } = {}) {
     const roots = [];
     const configuration = this.getWorkspaces();
     const workspaces = Array.isArray(configuration) ? configuration : (configuration?.workspaces || []);
@@ -43,7 +43,7 @@ export class WorkspaceFiles {
         if (typeof configured !== 'string' || !path.isAbsolute(configured)) continue;
         const root = path.resolve(configured); if (seen.has(root)) continue; seen.add(root);
         let available = false, canonicalRoot = null; try { available = fs.statSync(root).isDirectory(); if (available) canonicalRoot = fs.realpathSync(root); } catch { /* An unavailable root remains visible for explanation. */ }
-        roots.push({ id: rootId(workspace.id, root, canonicalRoot), workspaceId: workspace.id, workspaceName: workspace.name || workspace.id, name: path.basename(root) || root, path: root, primary: index === 0 && !workspace.scope, scope: workspace.scope || 'workspace', available });
+        roots.push({ id: rootId(workspace.id, root, canonicalRoot), workspaceId: workspace.id, workspaceName: workspace.name || workspace.id, name: path.basename(root) || root, path: root, primary: index === 0 && !workspace.scope, scope: workspace.scope || 'workspace', available, ...(includeCanonicalPaths ? {canonicalRoot} : {}) });
       }
     }
     return { roots };

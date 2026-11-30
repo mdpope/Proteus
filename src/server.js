@@ -408,6 +408,8 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
         if (value.action === 'revoke') return json(200, remote.revoke(value.id));
         if (value.action === 'resource-access') return json(200, remote.setResourceAccess(value.id, value.enabled));
         if (value.action === 'browser-access') return json(200, remote.setBrowserAccess(value.id, value.enabled));
+        if (value.action === 'update-review-access') return json(200,remote.setReleaseAccess(value.id,value.enabled,'updateReviewAccess'));
+        if (value.action === 'release-access') return json(200, remote.setReleaseAccess(value.id,value.enabled));
         if (value.action === 'terminal-access') return json(200, remote.setTerminalAccess(value.id,value.enabled));
         if (value.action === 'workspace-file-access') return json(200, remote.setWorkspaceFileAccess(value.id,value.workspaceIds,value.writeWorkspaceIds));
         if (value.action === 'document-access') return json(200, remote.setDocumentAccess(value.id, value.enabled));

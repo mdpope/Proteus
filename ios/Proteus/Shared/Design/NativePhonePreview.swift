@@ -334,6 +334,16 @@ struct NativeOverviewSnapshot {
         guard let tabReveal, tabReveal.scope == scope, tabReveal.id == selection else { return nil }
         return tabReveal.revision
     }
+    // WebKit hit tests can finish after a notification has opened a different tab.
+    private(set) var navigationRevision: UInt64 = 0
+    func revealNavigation() {
+        navigationRevision &+= 1
+        controlsHidden = false
+    }
+    func toggleControls(for revision: UInt64) {
+        guard revision == navigationRevision else { return }
+        toggleControls()
+    }
     @Published private var storedControlsHidden = false
     var controlsHidden: Bool {
         get { storedControlsHidden }
@@ -419,7 +429,7 @@ struct NativeOverviewSnapshot {
         if retainedRecent.count != recent.count { recent = retainedRecent }
         for key in keys { interactedAt.removeValue(forKey: key); lastCapture.removeValue(forKey: key) }
     }
-    func reset() { captureTask?.cancel(); captureTask = nil; delayedCapture?.cancel(); delayedCapture = nil; delayedCaptureID = ""; lastCapture = [:]; featureTabs = [:]; visited = []; recent = []; interactedAt = [:]; currentID = ""; snapshot = nil; overviewSnapshot = nil; overview = false; overviewProgress = 0; controlsHidden = false; browserSurfaceScope = nil; drawer = false; browserOwnsBack = false; contentOwnsBack = false }
+    func reset() { captureTask?.cancel(); captureTask = nil; delayedCapture?.cancel(); delayedCapture = nil; delayedCaptureID = ""; lastCapture = [:]; featureTabs = [:]; visited = []; recent = []; interactedAt = [:]; currentID = ""; snapshot = nil; overviewSnapshot = nil; overview = false; overviewProgress = 0; revealNavigation(); browserSurfaceScope = nil; drawer = false; browserOwnsBack = false; contentOwnsBack = false }
     func register(_ item: NativePhoneTab) {
         if captureTask == nil {
             captureTask = Task { @MainActor [weak self] in
@@ -545,9 +555,10 @@ struct NativePhoneSurface: UIViewRepresentable {
             while let value = current {
                 if let webView = value as? WKWebView {
                     let local = window.convert(point, to: webView)
+                    let revision = chrome.navigationRevision
                     Task { @MainActor [weak chrome, weak webView] in
                         guard let webView, await NativeChromeHitTest.isBackground(local, in: webView) else { return }
-                        chrome?.toggleControls()
+                        chrome?.toggleControls(for: revision)
                     }
                     return
                 }
@@ -940,10 +951,10 @@ struct NativeBrowserTabActions: View {
     var body: some View {
         if let tab = shared.browserTabs.first(where: { $0.id == id }) {
             Button("New tab to left", systemImage: "plus") {
-                shared.open(nil, scope: tab.scope, profileId: tab.profileId, beforeSourceID: id, incognito: tab.incognito)
+                shared.open(nil, scope: tab.scope, profileId: tab.profileId, beforeSourceID: id, incognito: tab.incognito, privateSourceID: tab.incognito ? id : nil)
             }
             Button("New tab to right", systemImage: "plus") {
-                shared.open(nil, scope: tab.scope, profileId: tab.profileId, afterSourceID: id, incognito: tab.incognito)
+                shared.open(nil, scope: tab.scope, profileId: tab.profileId, afterSourceID: id, incognito: tab.incognito, privateSourceID: tab.incognito ? id : nil)
             }
             Button("Duplicate tab", systemImage: "plus.square.on.square") { shared.duplicateBrowser(id) }
             Button("Duplicate as Incognito tab", systemImage: "eye.slash") { shared.duplicateBrowser(id, incognito: true) }

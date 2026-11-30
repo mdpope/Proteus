@@ -33,11 +33,20 @@ export class WorkspaceExplorer {
  roots({workspaceId}={}){return this.files(workspaceId).roots();}
  reference({workspaceId,file}={}){
   if(typeof file!=='string'||!path.isAbsolute(file))throw Error('Choose an owner file.');
-  const root=this.roots({workspaceId}).roots.filter(root=>root.available&&within(file,root.path)&&file!==root.path).sort((a,b)=>b.path.length-a.path.length)[0];
-  if(!root)throw Error('This document is outside the shared workspace folders.');
+  const {roots}=this.files(workspaceId).roots({includeCanonicalPaths:true});
+  let match;
+  for(const root of roots){
+   if(!root.available)continue;
+   // A saved viewer can use the real path even when the configured folder
+   // contains an alias such as macOS /var. Keep the configured root identity.
+   for(const base of new Set([root.path,root.canonicalRoot])){
+    if(base&&file!==base&&within(file,base)&&(!match||base.length>match.base.length))match={id:root.id,base};
+   }
+  }
+  if(!match)throw Error('This document is outside the shared workspace folders.');
   // This is navigation metadata only. Preview re-resolves the real file and
   // checks root/link identity under the current device grant before reading.
-  return {workspaceId,rootId:root.id,file:path.relative(root.path,file).split(path.sep).join('/')};
+  return {workspaceId,rootId:match.id,file:path.relative(match.base,file).split(path.sep).join('/')};
  }
  async browse({workspaceId,rootId,directory='',offset=0,query='',sort='name',direction='asc',foldersOnly=false,pathSearch=false}={}, {signal}={}){
   if(!Number.isSafeInteger(offset)||offset<0||offset>5000||typeof query!=='string'||query.length>160)throw Error('Invalid file search or page.');

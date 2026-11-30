@@ -8,7 +8,7 @@ import {Scratchpad} from '../src/services/scratchpad/scratchpad.js';
 import {captureScratchProject} from '../src/services/scratchpad/scratch-access.js';
 
 async function fixture(t) {
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'scratch-service-')),home=path.join(root,'home'),folder=path.join(root,'vault');fs.mkdirSync(home);fs.mkdirSync(folder);
+ const root=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'scratch-service-')),home=path.join(root,'home'),folder=path.join(root,'vault');fs.mkdirSync(home);fs.mkdirSync(folder);
  const run={id:'chat',trigger:'chat',projectId:'alpha'},turn={controller:new AbortController()},prompts=[];
  const engine={running:new Map([['chat',turn]]),getRun:()=>run,persist:()=>{},ask:async(_run,question)=>{prompts.push(question);return 'approve';}};
  const projects={membership:run=>({projectId:run.projectId}),snapshot:()=>({catalog:{projects:[{id:'alpha',workspaceId:'personal',name:'Alpha'},{id:'beta',workspaceId:'personal',name:'Beta'}]},config:{workspaces:[{id:'personal',name:'Personal'}]}})};

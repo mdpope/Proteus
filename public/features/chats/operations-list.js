@@ -208,7 +208,12 @@ export function createOperationList(area,{key,time,onOpen,onMenu,decorate,scroll
   <span class="ops-metrics"><span><small>Active runtime</small><span data-field="runtime"></span></span><span><small>Input tokens</small><span data-field="input"></span></span><span><small>Output tokens</small><span data-field="output"></span></span></span>
   <time data-field="activity"></time>`;
   const fields=Object.fromEntries([...node.querySelectorAll('[data-field]')].map(field=>[field.dataset.field,field]));
-  const entry={node,fields,visible:!observer,row:null};
+  const wrapper=document.createElement('div');wrapper.className='ops-entry';
+  const actions=document.createElement('button');actions.type='button';actions.className='ops-menu-trigger';
+  actions.setAttribute('aria-haspopup','menu');actions.title='Chat actions';actions.textContent='⋯';
+  wrapper.append(node,actions);
+  const entry={node,wrapper,actions,fields,visible:!observer,row:null};
+  actions.onclick=event=>onMenu(entry.row,actions,event);
   node.onclick=()=>onOpen(entry.row);
   node.oncontextmenu=event=>{event.preventDefault();onMenu?.(entry.row,node,event);};
   node.onkeydown=event=>{if(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey){event.preventDefault();onMenu?.(entry.row,node,event);}};
@@ -224,6 +229,7 @@ export function createOperationList(area,{key,time,onOpen,onMenu,decorate,scroll
   const {node,fields}=entry;
   const title=row.title||'Chat';
   if(node.title!==title)node.title=title;
+  entry.actions.setAttribute('aria-label','Actions for '+title);
   if(node.dataset.status!==state)node.dataset.status=state;
   update(fields.title,title);
   update(fields.placement,[row.workspaceName,row.projectName,row.archivedAt?'Archived':''].filter(Boolean).join(' / '));
@@ -267,7 +273,7 @@ export function createOperationList(area,{key,time,onOpen,onMenu,decorate,scroll
    const visible=sortedKeys.slice(0,limit).map(id=>byKey.get(id));
    const keep=new Set(visible.map(key));
    for(const [id,entry] of entries)if(!keep.has(id)){
-    observer?.unobserve(entry.node);disposeRuntimeTimers(entry.node);entry.node.remove();entries.delete(id);
+    observer?.unobserve(entry.node);disposeRuntimeTimers(entry.node);entry.wrapper.remove();entries.delete(id);
    }
    if(focused?.isConnected&&document.activeElement!==focused)focused.focus({preventScroll:true});
    if(area.dataset.layout!==layout)area.dataset.layout=layout;
@@ -282,8 +288,8 @@ export function createOperationList(area,{key,time,onOpen,onMenu,decorate,scroll
      const identity=key(row);
      const entry=entries.get(identity)||makeEntry();
      entries.set(identity,entry);patch(entry,row,states.get(identity));
-     if(entry.node!==cursor)list.insertBefore(entry.node,cursor);
-     cursor=entry.node.nextElementSibling;
+     if(entry.wrapper!==cursor)list.insertBefore(entry.wrapper,cursor);
+     cursor=entry.wrapper.nextElementSibling;
     }
    }
    if(anchor?.node.isConnected)scroller.scrollTop+=anchor.node.getBoundingClientRect().top-anchor.top;

@@ -11,6 +11,26 @@ Do not bypass the owner permission check or skip the integration assertions to m
 External diagnostic harnesses and receipts belong in private operator records, outside both
 the installed app and the frozen candidate/source checkout.
 
+Use one dedicated build workspace on the designated Windows machine. Save the editable
+checkout as a working folder for that workspace. Build chats using the saved configuration
+inherit it. A chat-scoped folder approval applies only to that chat. Keep the owner-managed
+build directory outside all provider working-folder grants. The worker uses a directory per
+operation containing `source`, `artifacts`, `toolchain` and `private-temp`. Its temporary
+environment applies only to the worker's children. The source tests create a disposable
+private child under that temporary directory.
+
+Before bootstrapping an older builder, check the installed worker's capabilities, its
+installation-bound policy and private permissions, the temporary directory's canonical
+ancestors and availability of the exact source commit or supported incoming ticket. A usable
+repository connection proves access to the repository; verify the commit separately.
+If a provider places an empty `.git` entry at a granted folder, the real custody check rejects
+every descendant. Another folder grant of the same kind repeats the problem. Keep the
+marker in place and correct the owner build configuration once. A manual bootstrap can use
+`--test-temp` with an already authorized, owner-private location outside all Git trees.
+Report the specific failed preflight before downloading dependencies or requesting another
+folder. Routine builds use the owner worker without chat access to Downloads or the user-wide
+Temp directory.
+
 An approved Windows update authorizes the bound owner operations needed to
 maintain Proteus, preserve recovery, install the accepted package and restart.
 It does not require a general elevated shell or an interactive Windows test
@@ -209,3 +229,11 @@ Creating a fresh update coordinator grants its bound updater operations. Native
 desktop control retains its separate human approval boundary; a pending approval
 must not be answered by another agent or bypassed through an older chat. The new
 coordinator's captured options are distinct from saving future Windows defaults.
+
+## Nov 27 builder modes
+
+Designate the per-user builder with `scripts/windows-builder-setup.mjs` and the actual installation, private home, Node, npm CLI and Git executables. Select `--source` for the repository route, or `--relay-only` for pinned incoming snapshots. A relay-only builder still uses Git to verify and activate the local pack. It can build without an origin or GitHub login.
+
+Use `proteus_update build-connection` for a bounded, noninteractive check of the repository's configured origin and HEAD. Keep credential helpers scoped to the release repository and expected account. A failed check leaves the checkout and credentials intact. If the received snapshot passes the release checks, select it explicitly for the build. Record source verification, native packaging and published installation as separate stages. See [the transfer workflow](release-process.md#transfer-frozen-source-and-return-native-artifacts).
+
+For a missing temporary GitHub helper, use the installed Git for Windows and Git Credential Manager. If the assigned account needs to sign in, the user runs `git credential-manager github login --username proteus` on the builder and completes the normal GitHub flow. Run `node scripts/windows-builder-github.mjs --source ABS_CHECKOUT --git ABS_GIT` to verify noninteractive repository access and save a stable checkout-local credential include for that URL. The helper validates HEAD before and after registration and can be rerun. It does not switch the global GitHub CLI account. Repeat `build-connection` from the builder after restarting Proteus. DNS, timeouts, missing helpers and account-access problems have distinct status codes.

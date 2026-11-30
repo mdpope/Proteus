@@ -1,6 +1,14 @@
 import {appendMenuLabel} from '../../shared/ui/menu-icons.js';
 let openMenu;
-export async function showContextMenu(event,items,toast,{renderer=false}={}){
+export function positionContextMenu(menu,event,anchor,margin=4){
+  const keyboard=event.type==='keydown'||(event.type==='click'&&event.detail===0);
+  const bounds=keyboard&&anchor?anchor.getBoundingClientRect():null;
+  const x=bounds?bounds.left:event.clientX;
+  const y=bounds?bounds.bottom:event.clientY;
+  menu.style.left=Math.max(margin,Math.min(innerWidth-menu.offsetWidth-margin,x))+'px';
+  menu.style.top=Math.max(margin,Math.min(innerHeight-menu.offsetHeight-margin,y))+'px';
+}
+export async function showContextMenu(event,items,toast,{renderer=false,anchor}={}){
   if(!items.length)return null;
   const priorFocus=document.activeElement,priorStart=priorFocus?.selectionStart,priorEnd=priorFocus?.selectionEnd,priorRange=window.getSelection()?.rangeCount?window.getSelection().getRangeAt(0).cloneRange():null;
   event.preventDefault();event.stopPropagation();openMenu?.();openMenu=null;
@@ -8,8 +16,11 @@ export async function showContextMenu(event,items,toast,{renderer=false}={}){
   return new Promise(resolve=>{
     const menu=document.createElement('div');menu.className='proteus-context-menu';menu.setAttribute('role','menu');
     menu.innerHTML=items.map(item=>`<button role="menuitem" data-menu-choice="${item.id}" ${item.enabled===false?'disabled':''}></button>`).join('');
-    [...menu.children].forEach((button,index)=>appendMenuLabel(button,items[index]));
-    document.body.append(menu);menu.style.left=Math.max(4,Math.min(innerWidth-menu.offsetWidth-4,event.clientX))+'px';menu.style.top=Math.max(4,Math.min(innerHeight-menu.offsetHeight-4,event.clientY))+'px';
+    [...menu.children].forEach((button,index)=>{
+      if(items[index].danger)button.classList.add('danger');
+      appendMenuLabel(button,items[index]);
+    });
+    document.body.append(menu);positionContextMenu(menu,event,anchor);
     const done=(id,restore=true)=>{menu.remove();document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',keys,true);openMenu=null;if(restore&&priorFocus?.isConnected){priorFocus.focus?.({preventScroll:true});if(Number.isInteger(priorStart))priorFocus.setSelectionRange?.(priorStart,priorEnd);else if(priorRange){const selection=window.getSelection();selection.removeAllRanges();selection.addRange(priorRange);}}resolve(id);};openMenu=()=>done(null);
     const outside=e=>{if(!menu.contains(e.target))done(null,false);};
     const keys=e=>{if(e.key==='Escape'){e.preventDefault();done(null);}else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const available=[...menu.querySelectorAll('button:not(:disabled)')];if(!available.length)return;const index=available.indexOf(document.activeElement);available[(index+(e.key==='ArrowDown'?1:available.length-1))%available.length]?.focus();}};

@@ -1,5 +1,6 @@
 // Revision-aware descriptor reconciliation. Cookies, selection and page contents stay local.
 import {safeContentTabURL,sameContentTab,mergeContentTabMetadata} from './content-tab-descriptor.js';
+import {conflictDecisions,inspectNavigationConflict} from './navigation-conflict-review.js';
 import {applyNavigationDelta} from '../shared/navigation/navigation-history.js';
 export function syncableTabURL(value){return value?safeContentTabURL(value):'';}
 // A membership-only pass may remove only identities confirmed absent by the owner.
@@ -369,7 +370,7 @@ export function createTabSynchronizer({scopes,readLocal,apply,acknowledge=async(
         await sync(scope);
         const id=key(scope),record=records.get(id);
         if(!record||record.baseline===null||record.conflict||record.pending||record.request||record.retry||(backoff.get(hostKey(scope))?.until||0)>now()){
-          const reason=record?.conflict?'Open Needs Attention → Notifications → Browser. Search for “Browser history needs attention” and review the notification for this tab group. Then retry the update.':record?.retry&&record.lastFailure||'Pending changes have yet to reach the owner. Keep this window open and retry.';
+          const reason=record?.conflict?'Review this window’s browser history in Engine Room → Updates. The original Browser notification is also available in Notifications.':record?.retry&&record.lastFailure||'Pending changes have yet to reach the owner. Keep this window open and retry.';
           throw Error(`Local tab synchronization has not completed for ${scopeLabel(scope)}. ${reason}`);
         }
         const baseline=record.baseline;
@@ -429,5 +430,22 @@ export function createTabSynchronizer({scopes,readLocal,apply,acknowledge=async(
     await sync(scope);return true;
   }
   function forgetKey(id){records.delete(id);for(const cacheKey of navigationCache.keys())if(cacheKey.startsWith(id+':'))navigationCache.delete(cacheKey);}
-  return {sync,checkpoint,settle,resolve,close,reopen,hasConflict:scope=>records.get(key(scope))?.conflict===true,forget(scope){forgetKey(key(scope));},forgetHost(hostId){backoff.delete(hostId);for(const id of records.keys())if(JSON.parse(id)[0]===hostId)forgetKey(id);},async all(){const groups=new Map();for(const scope of scopes()){const owner=hostKey(scope);if(!groups.has(owner))groups.set(owner,[]);groups.get(owner).push(scope);}await Promise.all([...groups.values()].map(async group=>{for(const scope of group)await sync(scope);}));}};
+  const readOwner=async scope=>hydrate(scope,await request(scope,'get',{historyLimit:200}));
+  const decideConflict=conflictDecisions({key,records,storage:pendingStorage,snapshot,readOwner,request,apply});
+  async function reviewConflicts(){
+    const conflicts=[],unavailable=[];
+    for(const scope of scopes().filter(value=>!value.hostId)){
+      try{
+        await sync(scope);
+        const record=records.get(key(scope));
+        if(record?.conflict){
+          const item=await inspectNavigationConflict(scope,record,await snapshot(scope),await readOwner(scope));
+          conflicts.push(item.review);
+        }else if(!record||record.pending||record.retry||record.request)unavailable.push({scope:scope.scope,scopeId:scope.id});
+      }catch{unavailable.push({scope:scope.scope,scopeId:scope.id});}
+    }
+    if(!conflicts.length&&!unavailable.length)try{await settle();}catch{unavailable.push({reason:'checkpoint-incomplete'});}
+    return {conflicts,unavailable};
+  }
+  return {sync,checkpoint,settle,resolve,close,reopen,reviewConflicts,decideConflict,hasConflict:scope=>records.get(key(scope))?.conflict===true,forget(scope){forgetKey(key(scope));},forgetHost(hostId){backoff.delete(hostId);for(const id of records.keys())if(JSON.parse(id)[0]===hostId)forgetKey(id);},async all(){const groups=new Map();for(const scope of scopes()){const owner=hostKey(scope);if(!groups.has(owner))groups.set(owner,[]);groups.get(owner).push(scope);}await Promise.all([...groups.values()].map(async group=>{for(const scope of group)await sync(scope);}));}};
 }

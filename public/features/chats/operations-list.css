@@ -122,6 +122,14 @@
 .ops-bucket { margin-block:13px 24px; }
 .ops-bucket h3 { margin:0 0 12px; font-size:15px; }
 .ops-bucket-count { font-size:11px; color:var(--proteus-muted); }
+.ops-entry { position:relative; min-width:0; display:grid; }
+.chat-index-page .ops-menu-trigger {
+  position:absolute; inset-block-start:4px; inset-inline-end:4px; width:26px; height:26px;
+  margin:0; padding:0; border:0; border-radius:5px; background:transparent;
+  color:var(--proteus-muted); font-size:17px; line-height:1;
+}
+.chat-index-page .ops-menu-trigger:is(:hover,:focus-visible) { background:var(--proteus-control-hover); color:var(--proteus-ink); }
+.chat-index-page [data-layout=cards] .ops-entry [data-field=computer] { margin-inline-end:19px; }
 .ops-items { display:grid; gap:14px; min-width:0; }
 .ops-table-header { display:none; }
 [data-layout=cards] .ops-items {
@@ -188,7 +196,8 @@
   background:var(--proteus-panel); font-size:10px; font-weight:650;
 }
 .chat-index-page [data-layout=table] .ops-row { border:0; border-bottom:1px solid var(--proteus-line); border-radius:0; background:transparent; }
-.chat-index-page [data-layout=table] .ops-row:last-child { border-bottom:0; }
+.chat-index-page [data-layout=table] :is(.ops-row,.ops-table-header) { padding-inline-end:32px; }
+.chat-index-page [data-layout=table] .ops-entry:last-child .ops-row { border-bottom:0; }
 .chat-index-page [data-layout=table] .ops-row:hover { background:var(--proteus-control-hover); }
 .chat-index-page [data-layout=table] .ops-row time { grid-column:auto; }
 [data-layout=table] .ops-metrics, [data-layout=table] .ops-metrics > span { display:contents; }

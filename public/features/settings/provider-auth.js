@@ -3,7 +3,7 @@ const PROVIDERS = Object.freeze({
   codex: { name: 'Codex', hosts: ['auth.openai.com', 'chatgpt.com', 'login.openai.com'] },
   claude: { name: 'Claude', hosts: ['claude.ai', 'console.anthropic.com'] },
 });
-const STATES = new Set(['idle', 'starting', 'waiting', 'connected', 'failed', 'cancelled', 'timed-out']);
+const STATES = new Set(['idle', 'installing', 'starting', 'waiting', 'connected', 'failed', 'cancelled', 'timed-out']);
 const active = new WeakMap();
 
 export function allowedProviderAuthURL(providerId, value) {
@@ -23,7 +23,13 @@ export function renderProviderAuth(container, providerId, { api, openExternal, o
   const provider = PROVIDERS[providerId];
   let state = 'checking', timer, generation = 0, pending = false, startedHere = false, notified = false, authURL = null, accountLabel = null;
   let expiresAt = Date.now() + 600_000;
-  let claudeSetup, setupError = '';
+  let claudeSetup, setupError = '', runtimeIssue, installable, progress = 0, openedURL, openOnReady = false;
+  const runtimeMessages = {
+    missing: provider.name+' CLI was not found on this computer.',
+    incompatible: provider.name+' CLI cannot run on this processor or macOS version.',
+    startup: provider.name+' CLI could not start the expected protocol. Check the configured executable or install a compatible version.',
+    installation: 'The download or runtime verification failed. Check the connection and macOS compatibility, then retry.'
+  };
   const alive = () => container.isConnected && active.get(container)?.dispose === dispose;
   const stopPolling = () => { clearTimeout(timer); timer = undefined; };
   const dispose = () => { generation++; stopPolling(); if (active.get(container)?.dispose === dispose) active.delete(container); };
@@ -37,13 +43,15 @@ export function renderProviderAuth(container, providerId, { api, openExternal, o
   function draw() {
     if (!alive()) return;
     container.replaceChildren();
-    const heading = make('p', labels[state] || labels.idle, 'note'); heading.setAttribute('role', 'status'); container.append(heading);
+    const message = state === 'installing' ? 'Installing '+provider.name+' CLI · '+progress+'%' : state === 'failed' && runtimeMessages[runtimeIssue] || labels[state] || labels.idle;
+    const heading = make('p', message, 'note'); heading.setAttribute('role', 'status'); container.append(heading);
     if (state === 'connected' && claudeSetup?.mode !== 'setup-token') container.append(make('p', accountLabel ? `Account: ${accountLabel}` : 'Account name not reported by this provider.', 'note'));
     const row = make('div', '', 'actions'); container.append(row);
     const button = (label, action) => { const item = make('button', label); item.type = 'button'; item.disabled = pending; item.addEventListener('click', action); row.append(item); return item; };
     if (claudeSetup?.mode !== 'setup-token' && ['checking', 'idle', 'failed', 'cancelled', 'timed-out'].includes(state)) button(state === 'idle' ? 'Connect / sign in' : 'Retry sign-in', start);
-    if (authURL && typeof openExternal === 'function' && ['starting', 'waiting'].includes(state)) button('Open sign-in page', () => { const approved = allowedProviderAuthURL(providerId, authURL); if (approved) Promise.resolve(openExternal(approved)).catch(() => { state = 'failed'; authURL = null; draw(); }); });
-    if (['starting', 'waiting'].includes(state)) button('Cancel sign-in', cancel);
+    if (state === 'failed' && installable) button('Download and install '+provider.name+' CLI', () => start(true));
+    if (authURL && typeof openExternal === 'function' && ['starting', 'waiting'].includes(state)) button('Open sign-in page', () => { const approved = allowedProviderAuthURL(providerId, authURL); if (approved) Promise.resolve(openExternal(approved)).catch(() => { if(alive()) heading.textContent='Could not open the browser. Select Open sign-in page to retry.'; }); });
+    if (['starting', 'waiting','installing'].includes(state)) button(state==='installing'?'Cancel installation':'Cancel sign-in', cancel);
     if (claudeSetup?.supported) {
       const details=make('details','','claude-setup-token');details.open=claudeSetup.mode==='setup-token'||!!setupError;
       details.append(make('summary','Separate Claude setup token'),make('p',claudeSetup.mode==='setup-token'?'Proteus is using the Keychain item for Claude.':'Generate a token privately on this Mac and store it in the login Keychain.', 'note'));
@@ -70,26 +78,33 @@ export function renderProviderAuth(container, providerId, { api, openExternal, o
   function apply(value) {
     if (!value || value.providerId !== providerId || !STATES.has(value.state)) { state = 'failed'; authURL = null; return; }
     state = value.state;
+    runtimeIssue = value.runtimeIssue;
+    installable = value.installable === true;
+    progress = value.size > 0 ? Math.min(100,Math.floor(100 * value.received / value.size)) : 0;
     accountLabel = state === 'connected' && typeof value.accountLabel === 'string' && value.accountLabel.length <= 120 && !/[\u0000-\u001f\u007f]/.test(value.accountLabel) ? value.accountLabel : null;
     if (['starting', 'waiting'].includes(state)) startedHere = true;
     if (value.url !== undefined) authURL = allowedProviderAuthURL(providerId, value.url);
     else if (!['starting', 'waiting'].includes(state)) authURL = null;
+    if(providerId==='codex' && openOnReady && authURL && openedURL!==authURL && typeof openExternal==='function') {
+      openedURL=authURL;
+      Promise.resolve(openExternal(authURL)).catch(()=>{ /* The manual action remains available. */ });
+    }
     if (typeof value.expiresAt === 'string' && Number.isFinite(Date.parse(value.expiresAt))) expiresAt = Math.min(Date.parse(value.expiresAt), Date.now() + 600_000);
     if (state === 'connected' && startedHere && !notified) { notified = true; Promise.resolve(onConnected?.(providerId)).catch(() => {}); }
   }
-  const schedule = () => { stopPolling(); if (['starting', 'waiting'].includes(state) && Date.now() < expiresAt) timer = setTimeout(poll, 3000); };
+  const schedule = () => { stopPolling(); if (['installing','starting', 'waiting'].includes(state) && Date.now() < expiresAt) timer = setTimeout(poll, 3000); };
   async function poll() {
-    if (!alive() || pending || !['starting', 'waiting'].includes(state)) return;
+    if (!alive() || pending || !['installing','starting', 'waiting'].includes(state)) return;
     if (Date.now() >= expiresAt) { state = 'timed-out'; authURL = null; draw(); return; }
     const current = ++generation;
     try { const value = await call('status'); if (!alive() || current !== generation) return; apply(value); }
     catch { if (!alive() || current !== generation) return; state = 'failed'; authURL = null; }
     draw(); schedule();
   }
-  async function start() {
+  async function start(install=false) {
     if (!alive() || pending) return;
-    const current = ++generation; pending = true; startedHere = true; notified = false; authURL = null; state = 'starting'; expiresAt = Date.now() + 600_000; stopPolling(); draw();
-    try { const value = await call('start'); if (!alive() || current !== generation) return; apply(value); }
+    const current = ++generation; pending = true; startedHere = true; openOnReady = true; openedURL = null; notified = false; authURL = null; state = 'starting'; expiresAt = Date.now() + 600_000; stopPolling(); draw();
+    try { const value = await call(install===true?'install-runtime':'start'); if (!alive() || current !== generation) return; apply(value); }
     catch { if (!alive() || current !== generation) return; state = 'failed'; }
     finally { if (alive() && current === generation) { pending = false; draw(); schedule(); } }
   }

@@ -89,12 +89,21 @@ struct NativeProjectsView: View {
     @State private var deletionTarget = ""
     @State private var busy = false
     @State private var failure = ""
+    @State private var editorFailure = ""
     private var rows: [JSON] { store.projectCatalog.projects(in: workspaceID) }
     private var defaultID: String { store.projectCatalog.defaultProject(in: workspaceID)?["id"].string ?? "" }
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var duplicateName: Bool {
+        let key = projectNameKey(trimmedName)
+        return !key.isEmpty && rows.contains { $0["id"] != editing["id"] && projectNameKey($0["name"].string) == key }
+    }
+    private var nameIssue: String {
+        duplicateName ? "A project with that name already exists in this workspace." : editorFailure
+    }
     var body: some View {
         NativeList {
             Section {
-                HStack { Text("Projects").font(.title2.bold()); Spacer(); Button("New project", systemImage: "plus") { editing = .null; name = ""; showEditor = true }.labelStyle(.iconOnly).accessibilityIdentifier("new-project") }
+                HStack { Text("Projects").font(.title2.bold()); Spacer(); Button("New project", systemImage: "plus") { edit(.null) }.labelStyle(.iconOnly).accessibilityIdentifier("new-project") }
                 Text("Projects organize chats and tabs in this workspace.").font(.caption).foregroundStyle(.secondary)
                 if !store.connected { Text("Offline · cached projects").font(.caption).foregroundStyle(.orange) }
                 if !failure.isEmpty { Text(failure).foregroundStyle(.orange) }
@@ -104,7 +113,7 @@ struct NativeProjectsView: View {
                     Button { onOpen(project["id"].string) } label: { Label { VStack(alignment: .leading, spacing: 5) { Text(project["name"].string).font(.headline); if project["id"].string == defaultID { Text("Default project").font(.caption).foregroundStyle(.secondary) } } } icon: { Image(systemName: "folder").foregroundStyle(NativeTheme.accent) } }.buttonStyle(.plain).accessibilityIdentifier("project-open-" + project["id"].string)
                     Spacer()
                     Menu {
-                        Button("Rename", systemImage: "pencil") { editing = project; name = project["name"].string; showEditor = true }
+                        Button("Rename", systemImage: "pencil") { edit(project) }
                         if project["id"].string != defaultID { Button("Set default", systemImage: "checkmark.circle") { mutate(["action": .string("default"), "projectId": project["id"]]) }; Button("Delete…", systemImage: "trash", role: .destructive) { deleting = project; deletionRevision = store.projectCatalog.revision; deletionTarget = store.projectCatalog.defaultProject(in: workspaceID)?["name"].string ?? "the default project" } }
                         if let index = rows.firstIndex(of: project) {
                             Button("Move up", systemImage: "arrow.up") { reorder(index, -1) }.disabled(index == 0)
@@ -114,15 +123,63 @@ struct NativeProjectsView: View {
                 }.padding(.vertical, 8)
             }
         }.disabled(busy)
-            .sheet(isPresented: $showEditor) { NavigationStack { Form { TextField("Project name", text: $name).accessibilityIdentifier("project-name"); if !failure.isEmpty { Text(failure).foregroundStyle(.orange) } }.navigationTitle(editing == .null ? "New project" : "Rename project").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showEditor = false } }; ToolbarItem(placement: .confirmationAction) { Button("Save") { mutate(["action": .string(editing == .null ? "create" : "rename"), "projectId": editing["id"], "name": .string(name.trimmingCharacters(in: .whitespacesAndNewlines))], dismissEditor: true) }.disabled(busy || !store.connected || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) } } } }
+            .sheet(isPresented: $showEditor) {
+                NavigationStack {
+                    NativeForm {
+                        TextField("Project name", text: $name)
+                            .disabled(busy)
+                            .accessibilityIdentifier("project-name")
+                            .onChange(of: name) { _, _ in editorFailure = "" }
+                        if !nameIssue.isEmpty { Text(nameIssue).foregroundStyle(.orange).accessibilityIdentifier("project-name-error") }
+                    }
+                    .nativeEditorSurface()
+                    .navigationTitle(editing == .null ? "New project" : "Rename project")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { showEditor = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Save") {
+                                mutate(["action": .string(editing == .null ? "create" : "rename"),
+                                        "projectId": editing["id"],
+                                        "name": .string(trimmedName)],
+                                       dismissEditor: true)
+                            }.disabled(busy || !store.connected || trimmedName.isEmpty || duplicateName)
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
+            }
             .confirmationDialog("Delete \(deleting["name"].string)?", isPresented: Binding(get: { deleting != .null }, set: { if !$0 { deleting = .null } })) {
                 Button("Move contents and delete project", role: .destructive) { mutate(["action": .string("delete"), "projectId": deleting["id"], "expectedRevision": deletionRevision]); deleting = .null }
             } message: { Text("All chats and tabs move to \(deletionTarget). History, files, current work and permissions are preserved.") }
     }
+    private func edit(_ project: JSON) {
+        editing = project
+        name = project["name"].string
+        editorFailure = ""
+        showEditor = true
+    }
+    private func projectNameKey(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
+    }
     private func reorder(_ index: Int, _ delta: Int) { guard rows.indices.contains(index + delta) else { return }; mutate(["action": .string("reorder"), "projectId": rows[index]["id"], "targetId": rows[index + delta]["id"], "after": .bool(delta > 0)]) }
     private func mutate(_ values: [String: JSON], dismissEditor: Bool = false) {
-        busy = true; failure = ""
-        Task { defer { busy = false }; do { var args = values; args["workspaceId"] = .string(workspaceID); if args["expectedRevision"] == nil { args["expectedRevision"] = store.stateValue("workspaceProjects")["revision"] }; _ = try await store.updateProjects(args); if dismissEditor { showEditor = false } } catch { failure = error.localizedDescription } }
+        busy = true
+        if dismissEditor { editorFailure = "" } else { failure = "" }
+        Task {
+            defer { busy = false }
+            do {
+                var args = values; args["workspaceId"] = .string(workspaceID)
+                if args["expectedRevision"] == nil { args["expectedRevision"] = store.stateValue("workspaceProjects")["revision"] }
+                _ = try await store.updateProjects(args)
+                if dismissEditor { showEditor = false }
+            } catch {
+                if dismissEditor { editorFailure = error.localizedDescription }
+                else { failure = error.localizedDescription }
+            }
+        }
     }
 }
 
@@ -162,6 +219,7 @@ struct NativeWorkspaceTree: View {
     @EnvironmentObject var destinations: DestinationStore
     @EnvironmentObject var shared: SharedAppStore
     var activeWorkspace: String?
+    var onOpenLanding: (NativeWorkspaceIdentity) -> Void
     var onOpen: (NativeWorkspaceIdentity) -> Void
     var onBrowse: (() -> Void)? = nil
     @State private var limits: [String: Int] = [:]
@@ -193,7 +251,7 @@ struct NativeWorkspaceTree: View {
         if let remote = destinations.remote(for: workspace.hostID) {
             VStack(spacing: 2) {
                 HStack(spacing: 6) {
-                    Button { shared.sidebarWorkspaces.insert(workspace.id); onOpen(workspace) } label: {
+                    Button { shared.sidebarWorkspaces.insert(workspace.id); onOpenLanding(workspace) } label: {
                         HStack(spacing: 7) {
                             NativeSidebarIcon(kind: "workspace")
                             Text(workspace.profile["name"].string).font(.system(size: 14, weight: .medium)).lineLimit(2)

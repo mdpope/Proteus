@@ -276,6 +276,14 @@ const fixture = http.createServer(async (req, res) => {
   const projectIDs = req.url.includes('projects=1') ? await seedProjectFixture() : {};
   // Every native test starts with an idle synthetic runner, including after a failed test.
   for (const run of target.engine.listRuns()) if (['running', 'queued', 'awaiting_input'].includes(run.status)) target.engine.cancel(run.id);
+  if (req.url.includes('folderApproval=1') && projectIDs.chatIds?.length) {
+    const run = target.engine.getRun(projectIDs.chatIds[0]);
+    run.status = 'awaiting_input';
+    run.pending = {id: 'native-folder-review', type: 'permission',
+      question: 'Allow access to the fixture folder?', choices: ['Allow once', 'Deny'],
+      details: {kind: 'folder-access', scope: 'chat', access: 'read', folder: '/synthetic/folder'}};
+    target.engine.persist(run);
+  }
   target.context.mutate(config => { config.favorites = []; }, target.context.config().revision);
   const defaults = target.settings.get();
   target.settings.save({...defaults,provider:req.url.includes("models=1")?"copilot":"rehearsal",model:req.url.includes("models=1")?"synthetic-mobile":"",reasoningEffort:"",contextTier:"default"},defaults.revision);

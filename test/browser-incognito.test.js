@@ -11,8 +11,20 @@ import workspace from '../desktop/windows/workspace-session.cjs';
 test('Incognito sessions are independent nonpersistent partitions, cleared before release',async()=>{
  const registry=new sessions.IncognitoSessions(),one=registry.create(),two=registry.create(),calls=[];
  assert.notEqual(one,two);assert.ok(!registry.partition(one).startsWith('persist:'));
- await registry.close(one,{clearStorageData:async()=>calls.push('storage'),clearCache:async()=>calls.push('cache'),closeAllConnections:async()=>calls.push('connections')});
+ assert.match(registry.profiles.get(one).label,/^[A-Z]{3}[0-9]{3}$/);
+ assert.notEqual(registry.profiles.get(one).label,registry.profiles.get(two).label);
+ registry.retain(one,'source');registry.retain(one,'linked');registry.retain(one,'linked');
+ assert.equal(await registry.close(one,{},'source'),false);
+ assert.equal(registry.has(one),true);
+ await registry.close(one,{clearStorageData:async()=>calls.push('storage'),clearCache:async()=>calls.push('cache'),closeAllConnections:async()=>calls.push('connections')},'linked');
  assert.deepEqual(calls,['storage','cache','connections']);assert.equal(registry.has(one),false);assert.equal(registry.has(two),true);
+});
+
+test('a failed private cleanup can retry without reattaching a late tab',async()=>{
+ const registry=new sessions.IncognitoSessions(),id=registry.create();registry.retain(id,'last');
+ await assert.rejects(registry.close(id,{clearStorageData:async()=>{throw Error('busy');}},'last'),/busy/);
+ assert.throws(()=>registry.retain(id,'late'),/closed/);
+ assert.equal(await registry.close(id,undefined,'last'),true);
 });
 
 test('Incognito site settings and network permissions remain memory only beside ordinary settings',()=>{

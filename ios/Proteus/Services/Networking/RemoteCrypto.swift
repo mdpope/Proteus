@@ -16,7 +16,10 @@ enum RemoteCrypto {
     }
     static func random() -> String { SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).map { String(format: "%02x", $0) }.joined() } }
     static func seal(_ value: JSON, key: String, aad: String) throws -> String {
-        let box = try AES.GCM.seal(JSONEncoder().encode(value), using: self.key(key), authenticating: Data(aad.utf8))
+        try sealEncoded(JSONEncoder().encode(value), key: key, aad: aad)
+    }
+    static func sealEncoded(_ data: Data, key: String, aad: String) throws -> String {
+        let box = try AES.GCM.seal(data, using: self.key(key), authenticating: Data(aad.utf8))
         return box.combined!.base64EncodedString()
     }
     static func open(_ value: String, key: String, aad: String) throws -> JSON {

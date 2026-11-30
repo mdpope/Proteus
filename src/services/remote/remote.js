@@ -1,3 +1,5 @@
+import {releaseStream} from '../../../relay/transport.mjs';
+import {ReleaseTransfers,transferRoot} from '../updates/release-transfer.js';
 import {journalMethod} from './command-journal-policy.js';
 import {desktopSetupStatus,startDesktopSetup} from "./desktop-setup.js";
 import {recaptureCreate} from '../chats/recapture-create.js';
@@ -175,7 +177,7 @@ export class RemoteHost {
   }
   info() { return { enabled: this.config.enabled, mode: this.config.mode, status: this.status, error: this.error || null, hostId: this.config.hostId, label: this.config.label || os.hostname(), ...hostPlatformMetadata(),...(this.service.computerAccess?{computerAccess:this.service.computerAccess.get()}:{}),
     relayURL: this.config.relayURL || '', publicURL: this.config.publicURL || '', addresses: this.addresses(), port: this.config.port,
-    workspaces:this.service.context.config().workspaces.map(w=>({id:w.id,name:w.name})),devices: this.config.devices.map(d => ({ id: d.id, name: d.name, pairedAt: d.pairedAt, scope: d.scope||null, resourceAccess: d.resourceAccess === true, documentAccess:d.documentAccess===true,scratchpadAccess:d.scratchpadAccess===true,workspaceFileAccess:d.workspaceFileAccess||[],workspaceFileWriteAccess:d.workspaceFileWriteAccess||[],browserAccess:d.browserAccess===true,terminalAccess:d.terminalAccess===true, online: [...this.peers.values()].some(p => p.device?.id === d.id) })),documentRequests:this.documents.list() }; }
+    workspaces:this.service.context.config().workspaces.map(w=>({id:w.id,name:w.name})),devices: this.config.devices.map(d => ({ id: d.id, name: d.name, pairedAt: d.pairedAt, scope: d.scope||null, resourceAccess: d.resourceAccess === true, documentAccess:d.documentAccess===true,scratchpadAccess:d.scratchpadAccess===true,workspaceFileAccess:d.workspaceFileAccess||[],workspaceFileWriteAccess:d.workspaceFileWriteAccess||[],browserAccess:d.browserAccess===true,terminalAccess:d.terminalAccess===true,releaseAccess:d.releaseAccess===true,updateReviewAccess:d.updateReviewAccess===true, online: [...this.peers.values()].some(p => p.device?.id === d.id) })),documentRequests:this.documents.list() }; }
   deviceStatus(id){const checkedAt=new Date().toISOString(),device=this.info().devices.find(device=>device.id===id);if(!device)throw new Error('Unknown paired device.');return {device:{...device,checkedAt},checkedAt};}
   async configure(value) {
     if (typeof value.enabled !== 'boolean') throw new Error('Choose whether remote access is enabled.');
@@ -200,7 +202,7 @@ export class RemoteHost {
   connect() {
     if (!this.config.enabled || this.closed) return;
     this.status = 'connecting';
-    this.outbound?.stop();this.relayClientDisconnect=false;
+    this.outbound?.stop();this.relayClientDisconnect=false;this.releaseAdmission=null;
     const base = this.config.mode === 'local' ? `ws://127.0.0.1:${this.config.port}` : this.config.relayURL;
     const ws = this.socket = new WebSocket(`${base}/socket?role=host&host=${this.config.hostId}`, { headers: { Authorization: `Bearer ${this.config.relayToken}` }, maxPayload: 8_000_000, handshakeTimeout: 8000 });
     ws.on('open', () => { if (this.socket !== ws) return;this.status='online';this.error=null;clearTimeout(this.stableConnectionTimer);this.stableConnectionTimer=setTimeout(()=>{this.reconnectAttempt=0;},30000);this.stableConnectionTimer.unref?.();const since=this.config.offlineSince;if(since){const elapsed=Math.max(0,Math.floor((Date.now()-Date.parse(since))/1000));this.service.activity?.add('device.reconnected',{hostId:this.config.hostId,offlineSeconds:elapsed});delete this.config.offlineSince;this.save();}this.service.activity?.log('info','transport.online','Connected to the relay.',{hostId:this.config.hostId}); });
@@ -217,7 +219,7 @@ export class RemoteHost {
       this.service.performanceDiagnostics?.transport({direction:'receive',bytes:bytes.length});
       try {
         const message = JSON.parse(bytes);
-        if(message.type==='relay.ready'){this.relayClientDisconnect=message.capabilities?.includes('client.disconnect.v1')===true;return;}
+        if(message.type==='relay.ready'){this.releaseAdmission=message.capabilities?.includes(releaseStream.capability)&&/^[a-f0-9]{64}$/.test(message.releaseAdmission||'') ? message.releaseAdmission : null;this.relayClientDisconnect=message.capabilities?.includes('client.disconnect.v1')===true;return;}
         if (message.type === 'connect') {
           const peer = { id: message.clientId, challenge: secret(), incoming: 0, outgoing: 0, joined: Date.now() };
           this.peers.set(peer.id, peer); this.raw(peer, { type: 'challenge', challenge: peer.challenge });
@@ -278,6 +280,18 @@ export class RemoteHost {
     const previous=this.config.devices;this.config.devices=previous.map(device=>device.id===id?{...device,browserAccess:enabled}:device);
     try{this.save();}catch(error){this.config.devices=previous;throw error;}
     if(!enabled)this.service.liveBrowser?.clear();
+    return this.info();
+  }
+  releaseTransfers(){
+    return this.transferStore??=new ReleaseTransfers(transferRoot(this.service.home));
+  }
+  setReleaseAccess(id,enabled,field='releaseAccess'){
+    if(!['releaseAccess','updateReviewAccess'].includes(field))throw Error('Choose a known release permission.');
+    if(typeof enabled!=='boolean'||!this.config.devices.some(device=>device.id===id&&!device.scope))throw Error('Choose an ordinary paired device for release transfers.');
+    const previous=this.config.devices;
+    this.config.devices=previous.map(device=>device.id===id?{...device,[field]:enabled}:device);
+    try{this.save();}catch(error){this.config.devices=previous;throw error;}
+    if(field==='releaseAccess'&&!enabled)this.transferStore?.cancelBulk(id);
     return this.info();
   }
   setTerminalAccess(id,enabled){
@@ -381,6 +395,8 @@ export class RemoteHost {
     // Host-enforced Life Ask scope: checked before any other grant, dispatch or journal claim.
     if(peer.device.scope===LIFE_ASK_SCOPE){if(!LIFE_ASK_METHODS.has(method))throw new Error('This device is limited to Life Ask.');return;}
     if(LIFE_ASK_METHODS.has(method))throw new Error('Life Ask requires a Mnemosyne pairing.');
+    if(method==='updates.navigation'&&!this.config.devices.some(device=>device.id===peer.device.id&&!device.scope&&device.updateReviewAccess===true))throw Error('Enable review of signed update conflicts for this controller in Connections on the owning desktop.');
+    if(method==='release.artifact'&&!this.config.devices.some(device=>device.id===peer.device.id&&!device.scope&&device.releaseAccess===true))throw Error('Enable release package transfers for this pairing in the owner’s Connections settings.');
     if(method.startsWith('scratchpad.')&&this.config.devices.find(device=>device.id===peer.device?.id)?.scratchpadAccess!==true)throw Error('Enable Read and edit Scratchpad for this device in Connections on the owning computer.');
     if(method.startsWith('files.'))this.requireWorkspaceFiles(peer,args.workspaceId);
     if((['files.mutate','files.save','files.paste'].includes(method))&&!this.config.devices.find(device=>device.id===peer.device?.id)?.workspaceFileWriteAccess?.includes(args.workspaceId))throw Error('File editing is not enabled for this device and workspace in Connections.');
@@ -473,6 +489,30 @@ export class RemoteHost {
     const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Host request failed.'); return data;
   }
   async execute(peer, method, args) {
+    if(method==='updates.navigation'){
+      const supervisor=this.service.updates,job=supervisor?.job();
+      const run=job?.runId&&this.service.engine.getRun(job.runId);
+      if(!job||job.id!==args.id||run?.schedule.updateSession?.controllerDeviceId!==peer.device.id||!['review-navigation','decide-navigation','decision-receipt'].includes(args.action))throw Error('This pairing did not initiate the selected signed update.');
+      const {updateNavigationReview}=await import('../updates/navigation-review.js');
+      return updateNavigationReview(supervisor,args,null,{deviceId:peer.device.id,authorize:()=>this.requireCommandGrants(peer,method,args)});
+    }
+    if (method === 'release.artifact') {
+      const control = this.socket;
+      const grant = () => {
+        this.requireCommandGrants(peer, method, args);
+        if (this.peers.get(peer.id) !== peer || this.socket !== control || control?.readyState !== WebSocket.OPEN)
+          throw Error('The paired release connection closed.');
+      };
+      if (args.action === 'open-bulk') {
+        if (!this.releaseAdmission) throw Error('This relay does not advertise dedicated release transfers.');
+        return this.releaseTransfers().openBulk(peer.device.id, args, {
+          hostId: this.config.hostId, client: peer.id, registration: this.releaseAdmission,
+          relay: this.config.mode === 'local' ? 'ws://127.0.0.1:' + this.config.port : this.config.relayURL
+        }, grant);
+      }
+      const result = await this.releaseTransfers().command(peer.device.id, args, grant);
+      return args.action === 'status' && this.releaseAdmission ? { ...result, transport: releaseStream.capability } : result;
+    }
     if(method.startsWith('terminal.'))return this.service.remoteTerminal(method.slice('terminal.'.length),args,()=>this.requireCommandGrants(peer,method,args));
     if(LIFE_ASK_METHODS.has(method))return this.lifeAskCommand(peer,method,args);
     if(method==='life.ask.view')return this.service.lifeAskHost.view();
@@ -693,7 +733,7 @@ export class RemoteHost {
         if(args.purpose!=='update'||args.projectId||args.workspaceId||args.commandFolder||args.attachments?.length)throw Error('A pinned update requires an unassigned coordinator without attachments.');
         const selection=args.updateRelease;
         if(!selection||typeof selection!=='object'||Array.isArray(selection)||Object.keys(selection).some(key=>!['releaseId','manifestDigest','channel'].includes(key))||typeof selection.releaseId!=='string'||!selection.releaseId||!/^[a-f0-9]{64}$/.test(selection.manifestDigest||'')||selection.channel!==undefined&&!['stable','preview'].includes(selection.channel))throw Error('Choose an exact published release and manifest digest.');
-        const run=await startUpdateSession(this.service,{...selection,operationId:args.operationId,instructions:args.prompt});peer.runId=run.id;return {runId:run.id};
+        const run=await startUpdateSession(this.service,{...selection,operationId:args.operationId,instructions:args.prompt},{controllerDeviceId:peer.device.id});peer.runId=run.id;return {runId:run.id};
       }
       const startArgs=pick(args,['purpose','chatType','name','prompt','inputOrigin','provider','model','reasoningEffort','contextTier','serviceTier','workspaceId','projectId','selectedIds','agentId','includeDefaults','setupId','setupScope','setupScopeId','managedConnections','managedConnectionWorkspaceId']);
       const project=startArgs.purpose==='update'?null:this.service.workspaceProjects?.projectFor(startArgs);if(project&&(args.projectId||args.workspaceId))startArgs.workspaceId=project.workspaceId;

@@ -19,6 +19,10 @@ struct NativeBrowserMembership: Equatable {
 }
 
 enum NativeContentTabProjection {
+    static func successor(afterClosing id: String, in order: [String], survives: (String) -> Bool = { _ in true }) -> String? {
+        guard let index = order.firstIndex(of: id) else { return nil }
+        return order.dropFirst(index + 1).first(where: survives) ?? order.prefix(index).reversed().first(where: survives)
+    }
     struct Insertion { let sourceID: String; let before: Bool }
     static func restored(_ tabs: [NativeContentTab], browserIDs: Set<String>, hosts: Set<String>, account: String) -> [NativeContentTab] {
         tabs.filter { tab in

@@ -1,3 +1,4 @@
+import {projectName, namedProject, availableProjectName} from '../../../public/shared/navigation/project-names.js';
 // Host-owned projects and source registrations. Execution/authorization stays in context and runs.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,7 +14,14 @@ const canonicalFolder = value => {
   if (typeof value !== 'string' || !path.isAbsolute(value) || !fs.statSync(value).isDirectory()) throw new Error('Choose an existing absolute folder.');
   return fs.realpathSync(value);
 };
-const validName = value => { if (typeof value !== 'string' || !value.trim() || value.length > 200) throw new Error('Choose a name of 1–200 characters.'); return value.trim(); };
+function restoreDefaultProject(catalog, workspaceId) {
+  let general = namedProject(catalog, workspaceId, 'General');
+  if (!general) {
+    general = {id:randomUUID(),workspaceId,name:'General',createdAt:new Date().toISOString()};
+    catalog.projects.push(general);
+  }
+  catalog.defaultProjectIds[workspaceId] = general.id;
+}
 
 export class WorkspaceProjects {
   constructor(home,context,{isolatedPreview=false,marker=null}={}) {
@@ -64,14 +72,14 @@ export class WorkspaceProjects {
   }
   write(value){const clean=structuredClone(value);delete clean.revision;this.validate(clean);atomicJSON(this.file,clean);return this.read();}
   agentCreate(value,actor,{preview=false}={}) {
-    const {workspaceId,expectedProjectRevision,operationId}=value, name=validName(value.name);
+    const {workspaceId,expectedProjectRevision,operationId}=value, name=projectName(value.name);
     if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(operationId||''))throw Error('Use a stable UUID operationId.');
     const key=createHash('sha256').update(JSON.stringify([actor,operationId.toLowerCase()])).digest('hex');
     const signature=revision({workspaceId,name,expectedProjectRevision}),available=this.read(),prior=available.projectCreations?.[key];
     if(prior){if(prior.signature!==signature)throw Error('This operation ID belongs to a different project request.');return {...prior.result,replayed:true};}
     const workspace=this.context.scope(workspaceId);
     const catalog=this.check(expectedProjectRevision);
-    if(catalog.projects.some(row=>row.workspaceId===workspaceId&&row.name.normalize('NFC').toLowerCase()===name.normalize('NFC').toLowerCase()))throw Error('A project with that name already exists in this workspace.');
+    availableProjectName(catalog,workspaceId,name);
     if(preview)return {workspace:{id:workspace.id,name:workspace.name},name,workspaceRevision:revision(workspace)};
     const project={id:randomUUID(),workspaceId,name,createdAt:new Date().toISOString()};
     const result={project,workspaceId};
@@ -148,7 +156,7 @@ export class WorkspaceProjects {
   ensureProjects(config=this.context.config(),value=this.read()){
     let changed=false;
     for(const workspace of config.workspaces)if(!value.projects.some(project=>project.id===value.defaultProjectIds[workspace.id]&&project.workspaceId===workspace.id)){
-      const project={id:randomUUID(),workspaceId:workspace.id,name:'General',createdAt:new Date().toISOString()};value.projects.push(project);value.defaultProjectIds[workspace.id]=project.id;changed=true;
+      restoreDefaultProject(value,workspace.id);changed=true;
     }
     return changed?this.write(value):value;
   }
@@ -225,7 +233,7 @@ export class WorkspaceProjects {
       return this.get(engine);
     }
     if(value.action==='create'){
-      this.context.scope(value.workspaceId);catalog.projects.push({id:randomUUID(),workspaceId:value.workspaceId,name:validName(value.name),createdAt:new Date().toISOString()});
+      this.context.scope(value.workspaceId);catalog.projects.push({id:randomUUID(),workspaceId:value.workspaceId,name:availableProjectName(catalog,value.workspaceId,value.name),createdAt:new Date().toISOString()});
     }else if(value.action==='reorder'){
       this.context.scope(value.workspaceId);
       if(typeof value.after!=='boolean')throw new Error('Choose a project reorder position.');
@@ -240,6 +248,7 @@ export class WorkspaceProjects {
       const project=catalog.projects.find(item=>item.id===value.projectId);if(!project)throw new Error('Project not found.');
       if(value.action==='move-project'){
         const destination=this.context.scope(value.workspaceId);if(destination.id===project.workspaceId)return this.get(engine);
+        availableProjectName(catalog,destination.id,project.name);
         const from=project.workspaceId,at=new Date().toISOString();
         const chatIds=engine.listRuns().filter(run=>this.membership(run,catalog).projectId===project.id).map(run=>run.id);
         // Commit one catalog receipt first. Run membership and all saved view
@@ -247,9 +256,9 @@ export class WorkspaceProjects {
         catalog.projectMoves??={};catalog.projectMoves[project.id]??=[];
         catalog.projectMoves[project.id].push({id:randomUUID(),from,to:destination.id,workspaceName:destination.name,at,chatIds,expectedRevision:value.expectedRevision});
         project.workspaceId=destination.id;
-        if(catalog.defaultProjectIds[from]===project.id){const replacement={id:randomUUID(),workspaceId:from,name:'General',createdAt:at};catalog.projects.push(replacement);catalog.defaultProjectIds[from]=replacement.id;}
+        if(catalog.defaultProjectIds[from]===project.id)restoreDefaultProject(catalog,from);
       }
-      else if(value.action==='rename')project.name=validName(value.name);
+      else if(value.action==='rename')project.name=availableProjectName(catalog,project.workspaceId,value.name,project.id);
       else if(value.action==='default')catalog.defaultProjectIds[project.workspaceId]=project.id;
       else if(value.action==='delete'){
         if(value.workspaceId&&value.workspaceId!==project.workspaceId)throw new Error('Project does not belong to this workspace.');

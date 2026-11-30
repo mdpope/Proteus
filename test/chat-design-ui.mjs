@@ -31,14 +31,14 @@ try{
  await page.locator('#chat-provider').selectOption('copilot');await page.locator('#chat-model').selectOption('fixture');await page.locator('#chat-prompt').fill('Attachment layout rehearsal');
  const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lKkAAAAASUVORK5CYII=','base64');
  await page.locator('#chat-attachments input[type=file]').setInputFiles([1,2,3,4].map(i=>({name:'fixture-'+i+'.png',mimeType:'image/png',buffer:image})));
- assert.equal(await page.locator('#chat-attachments .attachment-chip').count(),4);
+ assert.equal(await page.locator('.new-chat-composer .attachment-chip').count(),4);
  for(const width of [1200,580]){
   await page.setViewportSize({width,height:950});
   await page.waitForFunction(()=>document.querySelector('#dialog-submit').getBoundingClientRect().width>0);
   const placement=await page.locator('.new-chat-composer').evaluate(composer=>{
    const footer=composer.querySelector('.composer-footer'),bounds=footer.getBoundingClientRect();
    const attach=composer.querySelector('.attachment-controls').getBoundingClientRect(),send=composer.querySelector('#dialog-submit').getBoundingClientRect(),strip=composer.querySelector('.attachment-strip').getBoundingClientRect();
-   return {overflow:footer.scrollWidth>footer.clientWidth+1,sendInside:send.left>=bounds.left&&send.right<=bounds.right+1,sameRow:Math.abs((attach.top+attach.bottom)/2-(send.top+send.bottom)/2)<3,stripAbove:strip.bottom<=send.top+3};
+   return {overflow:footer.scrollWidth>footer.clientWidth+1,sendInside:send.left>=bounds.left&&send.right<=bounds.right+1,sameRow:Math.abs((attach.top+attach.bottom)/2-(send.top+send.bottom)/2)<3,stripAbove:strip.bottom<=composer.querySelector('textarea').getBoundingClientRect().top+1};
   });
   assert.deepEqual(placement,{overflow:false,sendInside:true,sameRow:true,stripAbove:true});
  }

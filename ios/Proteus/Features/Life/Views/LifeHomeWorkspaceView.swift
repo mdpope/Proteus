@@ -112,8 +112,9 @@ struct LifeHomeWorkspaceView: View {
         chats.append(item); selected = item.id; save()
     }
     private func close(_ id: String) {
+        let neighbor = NativeContentTabProjection.successor(afterClosing: id, in: children.map(\.id))
         if browsers.contains(where: { $0.id == id }) { shared.close(id) }
-        chats.removeAll { $0.id == id }; order.removeAll { $0 == id }; if selected == id { selected = "smart" }; save()
+        chats.removeAll { $0.id == id }; order.removeAll { $0 == id }; if selected == id { select(neighbor ?? "smart") }; save()
     }
     private func openAssistant(_ supplied: URL? = nil) async {
         selected = "assistant"

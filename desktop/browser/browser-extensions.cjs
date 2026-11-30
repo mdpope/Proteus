@@ -78,6 +78,7 @@ class BrowserExtensions {
  save(host){fs.mkdirSync(host.folder,{recursive:true});const tmp=host.file+'.tmp';fs.writeFileSync(tmp,JSON.stringify(host.rows),{mode:0o600});atomicRename(tmp,host.file);host.listCache=null;const notice={type:'extensions-changed',profileId:host.profileId};if(this.browser.windowRegistry){for(const {window} of this.browser.windowRegistry.contexts.values())if(!window.isDestroyed())window.webContents.send('proteus:browser-action',notice);}else this.browser.actions.send(notice);}
  host(id){const host=this.profiles.get(id);if(!host)throw new Error('Open a tab in this browser profile first.');if(this.browser.sessionFor(id)!==host.session)throw new Error('The profile account changed.');return host;}
  storageOrigins(profileId,session){
+  if(!session.storagePath)return [];
   let rows=this.profiles.get(profileId)?.session===session?this.profiles.get(profileId).rows:null;
   if(!rows){const file=path.join(this.home,createHash('sha256').update(session.storagePath).digest('hex'),'installed.json');try{if(fs.statSync(file).size>1024*1024)throw Error('Extension definitions are too large.');rows=JSON.parse(fs.readFileSync(file,'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;rows=[];}}
   if(!Array.isArray(rows)||rows.length>50||rows.some(row=>!/^[a-p]{32}$/.test(row?.id||'')))throw Error('Invalid extension definitions.');
@@ -253,7 +254,12 @@ class BrowserExtensions {
   }finally{fs.rmSync(stage,{recursive:true,force:true});}
  }
  command(value){const key=value.profileId||'default',previous=this.commands.get(key)||Promise.resolve();const task=previous.catch(()=>{}).then(()=>this.perform(value));this.commands.set(key,task);void task.finally(()=>{if(this.commands.get(key)===task)this.commands.delete(key);}).catch(()=>{});return task;}
- async perform(value){const profileId=value.profileId||'default';await this.initialize(profileId,this.browser.sessionFor(profileId));const host=this.host(profileId);
+ async perform(value){const profileId=value.profileId||'default';const session=this.browser.sessionFor(profileId);
+  if(!session.storagePath){
+   if(value.action==='extensions-list')return [];
+   throw Error('Electron cannot load extensions in an in-memory Incognito session.');
+  }
+  await this.initialize(profileId,session);const host=this.host(profileId);
   if(value.action==='extensions-list')return this.list(profileId);
   if(value.action==='extensions-library'){
    const installed=new Set(host.rows.map(row=>row.id));

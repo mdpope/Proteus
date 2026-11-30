@@ -82,7 +82,7 @@ struct NativeTabReorderSheet: View {
     var onOrder: ([String]) -> Void
     var body: some View {
         NavigationStack {
-            List { ForEach(items, id: \.id) { item in Text(item.title).lineLimit(2) }.onMove { source, target in items.move(fromOffsets: source, toOffset: target); onOrder(items.map(\.id)) } }
+            NativeList { ForEach(items, id: \.id) { item in Text(item.title).lineLimit(2) }.onMove { source, target in items.move(fromOffsets: source, toOffset: target); onOrder(items.map(\.id)) } }
                 .environment(\.editMode, .constant(.active))
                 .navigationTitle("Reorder tabs").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Done") { dismiss() } }
@@ -778,7 +778,7 @@ struct NativeShell: View {
         }
     }
     private func shellTab(_ tab: NativeContentTab) -> some View {
-                                    HStack { NativeTabSelectButton(id: tab.id) { selectContent(tab) } label: { NativeContentTabLabel(title: title(for: tab), symbol: shared.isIncognito(tab.id) ? "eye.slash" : NativeTabSymbol.name(kind: tab.kind, chatType: chatEntry(for: tab)?.run["chatType"].string ?? ""), icon: tab.kind == "browser" ? shared.browserFavicon(tab.id) : nil) }.lineLimit(1).accessibilityIdentifier("shell-tab-" + tab.id).accessibilityLabel(title(for: tab)).accessibilityValue(selectedTab == tab.id ? "Active" : "Inactive"); Button { closeContent(tab) } label: { Image(systemName: "xmark").font(.caption2) }.accessibilityLabel("Close " + title(for: tab)) }
+                                    HStack { NativeTabSelectButton(id: tab.id) { selectNamedContentTab(tab) } label: { NativeContentTabLabel(title: title(for: tab), symbol: shared.isIncognito(tab.id) ? "eye.slash" : NativeTabSymbol.name(kind: tab.kind, chatType: chatEntry(for: tab)?.run["chatType"].string ?? ""), icon: tab.kind == "browser" ? shared.browserFavicon(tab.id) : nil) }.lineLimit(1).accessibilityIdentifier("shell-tab-" + tab.id).accessibilityLabel(title(for: tab)).accessibilityValue(selectedTab == tab.id ? "Active" : "Inactive"); Button { closeContent(tab) } label: { Image(systemName: "xmark").font(.caption2) }.accessibilityLabel("Close " + title(for: tab)) }
                                         .padding(12).background(selectedTab == tab.id ? NativePalette.shared.color("selectedTab") : Color.clear)
                                         .overlay(alignment: .bottom) { Rectangle().fill(selectedTab == tab.id ? tabAccent : .clear).frame(height: 2) }.id(tab.id)
                                         .draggable(tab.id).dropDestination(for: String.self) { ids, _ in guard let source = ids.first else { return false }; return moveContent(source, before: tab.id) }
@@ -880,7 +880,7 @@ struct NativeShell: View {
                     if activeArea == item && [.chats, .internet, .schedules].contains(item) { chatSidebarRecents }
                     if activeArea == item && item == .reminders { LifeReminderSidebarRecents { choosePhoneArea(.reminders) } }
                 }
-                NativeWorkspaceTree(activeWorkspace: area == .workspaces ? phoneWorkspace?.id : nil, onOpen: openWorkspace, onBrowse: { choosePhoneArea(.workspaces) })
+                NativeWorkspaceTree(activeWorkspace: area == .workspaces ? phoneWorkspace?.id : nil, onOpenLanding: openWorkspaceLanding, onOpen: openWorkspace, onBrowse: { choosePhoneArea(.workspaces) })
                 Divider().padding(.vertical, 8)
                 phoneDrawerRow(.engine)
                 if activeArea == .engine { engineOptions(phone: true) }
@@ -1090,7 +1090,7 @@ struct NativeShell: View {
                 HStack(spacing: 7) { Text("⤨").foregroundStyle(tabAccent); Text("Proteus") }.font(.title2.bold())
                 ForEach(visibleAreas.filter { !NativePadPreview.enabled || $0 != .workspaces }) { item in
                     if item == .engine {
-                        NativeWorkspaceTree(activeWorkspace: opened.first { $0.id == selectedTab && $0.kind == "workspace" }?.id, onOpen: openWorkspace, onBrowse: { area = .workspaces; selectedTab = nil }).padding(.vertical, 8).overlay(alignment: .bottom) { Rectangle().fill(NativeSidebarStyle.border).frame(height: 1) }.listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                        NativeWorkspaceTree(activeWorkspace: opened.first { $0.id == selectedTab && $0.kind == "workspace" }?.id, onOpenLanding: openWorkspaceLanding, onOpen: openWorkspace, onBrowse: { area = .workspaces; selectedTab = nil }).padding(.vertical, 8).overlay(alignment: .bottom) { Rectangle().fill(NativeSidebarStyle.border).frame(height: 1) }.listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)).listRowBackground(Color.clear).listRowSeparator(.hidden)
                     }
                     if activeArea == item && item == .scratchpad {
                         ScratchpadSidebarRecents(row: sidebarAreaRow(item)) { selectedTab = nil; area = .scratchpad; hover = false }
@@ -1143,6 +1143,11 @@ struct NativeShell: View {
         if let message { destinations.error = message }
     }
     private func openNotification(_ route: NativeNotifications.NotificationRoute) async {
+        if NativePhonePreview.enabled {
+            phoneChrome.revealNavigation()
+            phoneChrome.drawer = false
+            if phoneChrome.overview { phoneChrome.closeOverview() }
+        }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--synthetic-notification-controls") { notifications.fixtureStatus = "Routing " + route.type }
         #endif
@@ -1314,8 +1319,10 @@ struct NativeShell: View {
         let updated = NativeContentTabProjection.mainBrowsers(tabs, opened: opened, insertionOrigin: shared.takeBrowserInsertionOrigin)
         let currentIDs = Set(updated.map(\.id))
         phoneChrome.forgetBrowsers(removedIDs.union(opened.lazy.filter { $0.kind == "browser" && !currentIDs.contains($0.id) }.map(\.id)))
+        if let selectedTab, !currentIDs.contains(selectedTab) {
+            self.selectedTab = NativeContentTabProjection.successor(afterClosing: selectedTab, in: opened.map(\.id), survives: currentIDs.contains)
+        }
         if opened != updated { opened = updated }
-        if let selectedTab, !currentIDs.contains(selectedTab) { self.selectedTab = nil }
     }
     private func selectContent(_ tab: NativeContentTab, reveal: Bool = false) {
         if tab.kind == "chat", let entry = chatEntry(for: tab), openAssociatedChat(entry) { return }
@@ -1323,8 +1330,20 @@ struct NativeShell: View {
         if reveal { phoneChrome.revealTab(tab.id, in: "main") }
         if tab.kind == "browser" { shared.select(tab.id, in: "main", activateMainBrowser: false) }
     }
+    private func selectNamedContentTab(_ tab: NativeContentTab) {
+        if tab.kind == "workspace", let host = tab.hostID, let remote = destinations.remote(for: host) {
+            NativeWorkspaceNavigation.showWorkspaceLanding(String(tab.id.dropFirst(("workspace:" + host + ":").count)), remote: remote)
+        }
+        selectContent(tab)
+    }
+    private func openWorkspaceLanding(_ entry: NativeWorkspaceIdentity) {
+        if let remote = destinations.remote(for: entry.hostID) {
+            NativeWorkspaceNavigation.showWorkspaceLanding(entry.workspaceID, remote: remote)
+        }
+        openWorkspace(entry)
+    }
     private func openWorkspace(_ entry: NativeWorkspaceIdentity) {
-        if NativePhonePreview.enabled { area = .workspaces; phoneWorkspace = entry; phoneChrome.browserOwnsBack = false; phoneChrome.controlsHidden = false; phoneChrome.drawer = false }
+        if NativePhonePreview.enabled { area = .workspaces; phoneWorkspace = entry; phoneChrome.browserOwnsBack = false; phoneChrome.revealNavigation(); phoneChrome.drawer = false }
         if !opened.contains(where: { $0.id == entry.id }) { opened.append(NativeContentTab(id: entry.id, title: entry.profile["name"].string, kind: "workspace", hostID: entry.hostID)) }
         selectedTab = entry.id
         destinations.remote(for: entry.hostID)?.setDraft("workspace-last-opened:" + entry.workspaceID, .string(ISO8601DateFormatter().string(from: Date())))
@@ -1343,6 +1362,7 @@ struct NativeShell: View {
         selectedTab = tabID
     }
     private func closeContent(_ tab: NativeContentTab) {
+        let neighbor = selectedTab == tab.id ? NativeContentTabProjection.successor(afterClosing: tab.id, in: opened.map(\.id)) : nil
         if tab.kind == "browser" { shared.close(tab.id) }
         if tab.kind == "workspace", let host = tab.hostID {
             let workspace = String(tab.id.dropFirst(("workspace:" + host + ":").count))
@@ -1351,7 +1371,10 @@ struct NativeShell: View {
             if phoneWorkspace?.id == tab.id { phoneWorkspace = nil }
         }
         opened.removeAll { $0.id == tab.id }
-        if selectedTab == tab.id { selectedTab = opened.last?.id }
+        if selectedTab == tab.id {
+            if let neighbor, let next = opened.first(where: { $0.id == neighbor }) { selectContent(next, reveal: true) }
+            else { selectedTab = nil }
+        }
     }
     @discardableResult private func moveContent(_ id: String, before targetID: String) -> Bool {
         guard id != targetID, let source = opened.firstIndex(where: { $0.id == id }) else { return false }
@@ -1525,6 +1548,11 @@ struct NativeHome: View {
                     if ProcessInfo.processInfo.arguments.contains("--synthetic-notification-controls") {
                         Section("Notification routing fixture") {
                             NativeNotificationProbe()
+                            if let chat = ProcessInfo.processInfo.environment["PROTEUS_TEST_FOLDER_APPROVAL_CHAT"], let host = destinations.selectedID {
+                                Button("Show folder approval notification") {
+                                    NativeNotifications.shared.presentBanner("A folder needs your approval.", destination: .init(hostID: host, chatID: chat, scheduleID: "", type: "approval.required", questionID: "native-folder-review"))
+                                }
+                            }
                             Button("Show in-app notification fixture") { NativeNotifications.shared.presentBanner("A chat finished.", destination: .init(hostID: "10000000-0000-4000-8000-000000000001", chatID: "notification-chat", scheduleID: "", type: "chat.completed")) }
                             if ProcessInfo.processInfo.arguments.contains("--synthetic-notification-question") {
                                 Button("Tap question notification") { NativeNotifications.shared.receivedTap(["hostId": "10000000-0000-4000-8000-000000000001", "chatId": "notification-chat", "type": "review.required", "questionId": "notification-question"]) }
@@ -1698,7 +1726,7 @@ struct AggregateChatsView: View {
     var onNotificationConsumed: (() -> Void)? = nil
     var onTitle: ((String) -> Void)? = nil
     private var indexTitle: String {
-        attentionOnly ? "Needs Attention" : chatType == "internet" ? "Internet Searches" : chatType == "scheduled" ? "Scheduled Chats" : "Chats"
+        attentionOnly ? "Needs Attention" : chatType == "internet" ? "Internet Searches" : chatType == "scheduled" ? "Scheduled Chats" : chatType == "all" ? "All Chats" : "Chats"
     }
     @State private var attentionTab = "chats"
     @State private var notificationQuery = ""
@@ -1812,8 +1840,17 @@ struct AggregateChatsView: View {
                 if attentionOnly && attentionTab == "notifications" {
                     NativeAttentionNotifications(query: $notificationQuery, categories: $notificationCategories, hosts: $notificationHosts)
                 } else {
-                if !attentionOnly { Picker("Chat type", selection: $chatType) { if lockedWorkspaceID != nil { Text("All").tag("all") }; Text("Chats").tag("user"); Text("Scheduled Chats").tag("scheduled"); Text("Internet Searches").tag("internet") }.pickerStyle(.segmented) }
-                if !attentionOnly { operationsFilters(counts) }
+                if !attentionOnly { Picker("Chat type", selection: $chatType) { Text("All Chats").tag("all"); Text("Chats").tag("user"); Text("Scheduled Chats").tag("scheduled"); Text("Internet Searches").tag("internet") }.pickerStyle(.segmented) }
+                if !attentionOnly {
+                    Button(chatType == "internet" ? "New Internet search" : "New chat", systemImage: "square.and.pencil") {
+                        guard let hostID = lockedHostID ?? destinations.selectedID else { return }
+                        let setup = NativeChatSetup(hostID: hostID, workspaceID: lockedWorkspaceID, projectID: lockedProjectID, internet: chatType == "internet")
+                        if let openSetup { openSetup(setup) } else { newChat = true }
+                    }
+                    .disabled((lockedHostID.flatMap { destinations.remote(for: $0) } ?? destinations.selected)?.connected != true)
+                    .accessibilityIdentifier("new-chat")
+                    operationsFilters(counts)
+                }
                 DisclosureGroup("Filters", isExpanded: $filtersExpanded) {
                     if let lockedWorkspaceID { LabeledContent("Workspace", value: NativeWorkspaceIdentity.all(destinations).first { $0.workspaceID == lockedWorkspaceID && $0.hostID == lockedHostID }?.profile["name"].string ?? lockedWorkspaceID) }
                     else {
@@ -2088,6 +2125,18 @@ private struct RunningChatPulse: ViewModifier {
     }
 }
 
+extension View {
+    /// Sheet presentations have a separate navigation bar and system backdrop.
+    /// Read the live palette in the presented content, including after a color edit.
+    func nativeEditorSurface() -> some View {
+        self.tint(NativeTheme.accent)
+            .foregroundStyle(NativePalette.shared.color("text"))
+            .toolbarBackground(NativeTheme.background, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .presentationBackground(NativeTheme.background)
+    }
+}
+
 struct NativeList<Content: View>: View {
     @ViewBuilder var content: () -> Content
     var body: some View {
@@ -2102,7 +2151,6 @@ struct NativeForm<Content: View>: View {
             .scrollContentBackground(.hidden).background(NativeTheme.background)
     }
 }
-
 
 struct NativeAttentionItem: Identifiable {
     let hostID: String

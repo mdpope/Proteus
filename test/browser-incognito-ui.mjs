@@ -38,6 +38,25 @@ try{
  const isolated=await native(async(main,ids)=>Promise.all(ids.map(id=>main.getBrowser().get(id).view.webContents.executeJavaScript('({cookie:document.cookie,storage:localStorage.getItem("session")})'))),[two.id,ordinary.id]);
  for(const result of isolated){assert.equal(result.cookie,'');assert.equal(result.storage,null);}
  assert.notEqual(two.profileId,one.profileId);assert.equal(two.history.entries.length,1);
+ assert.match(one.incognitoLabel,/^[A-Z]{3}[0-9]{3}$/);assert.notEqual(two.incognitoLabel,one.incognitoLabel);
+ const linked=await native((main,{id,url})=>{
+   const browser=main.getBrowser();
+   return browser.createLinkedTab(browser.get(id),url,{incognito:true,background:true},'background-tab');
+ },{id:one.id,url:origin+'/linked'});
+ assert.equal(linked.incognitoLabel,one.incognitoLabel);assert.equal(linked.profileId,one.profileId);
+ assert.equal(await native((main,id)=>main.getBrowser().get(id).view.webContents.executeJavaScript('localStorage.getItem("session")'),linked.id),marker);
+ await command({action:'unload',id:linked.id});
+ assert.deepEqual(await command({action:'extensions-list',profileId:one.profileId}),[]);
+ await select(two);
+ const pageMenu=page.getByRole('button',{name:'Page menu',exact:true}).filter({visible:true});
+ await pageMenu.click();
+ const browserMenu=await until(()=>app.windows().find(w=>w.url().endsWith('/browser-page-menu.html')),'Incognito page menu');
+ await browserMenu.getByRole('group',{name:'Page scale'}).waitFor();
+ await browserMenu.getByRole('button',{name:'Increase page scale'}).click();
+ assert.notEqual(await browserMenu.locator('#percent').textContent(),'100%');
+ assert.ok(await browserMenu.getByRole('menuitem',{name:'Extensions unavailable in Incognito'}).isDisabled());
+ await browserMenu.getByRole('menuitem',{name:'Request desktop site'}).click();
+ await until(async()=>(await command({action:'list'})).find(tab=>tab.id===two.id)?.siteMode==='desktop','Incognito site mode');
  const labels=await native((main,id)=>main.getBrowser().actions.menu(main.getBrowser().get(id),{linkURL:'https://fixture.invalid/target'}).items.map(item=>item.label),one.id);
  assert.equal(labels[labels.indexOf('Open Link in Background Tab')+1],'Open Link in Incognito Tab');
  await page.locator('[data-tab-container="'+two.id+'"]').click({button:'right'});
@@ -55,6 +74,8 @@ try{
  await assert.rejects(command({action:'persist',id:one.id,enabled:true}),/Incognito/);
  await native((main,id)=>{const b=main.getBrowser();global.privateClosedSession=b.sessionFor(b.get(id).profileId);},one.id);
  await page.evaluate(id=>privateFixture.closeTabSet(privateFixture.state.tabs.filter(tab=>tab.id===id)),one.id);
+ assert.equal(await native(async()=> (await global.privateClosedSession.cookies.get({name:'session'})).length),1);
+ await command({action:'close',id:linked.id});
  assert.deepEqual(await native(async()=>global.privateClosedSession.cookies.get({})),[]);
  assert.equal(await native((main,id)=>main.getBrowser().incognito.has(id),storage.profile),false);
  assertNoPrivateFiles();await closeApp();assertNoPrivateFiles();await launch();
@@ -63,5 +84,5 @@ try{
  const crash=await command({action:'create',url:origin+'/'+marker+'-crash',incognito:true});await select(crash);await page.evaluate(()=>privateFixture.saveWorkspace());
  app.process().kill('SIGKILL');await new Promise(resolve=>app.process().once('exit',resolve));app=null;assertNoPrivateFiles();
  await launch();assert.equal((await command({action:'list'})).some(tab=>tab.incognito||tab.url?.includes(marker)),false);assertNoPrivateFiles();assert.deepEqual(errors,[]);
- console.log('PASS Incognito: selector slot; per-tab cookie/localStorage isolation; duplicate/link menu ordering; mute icon; no thumbnails, durable markers or remote inventory; close clears cookies; clean exit and crash never restore private tabs.');
+ console.log('PASS Incognito: selector slot; inherited and isolated cookie/localStorage sessions; duplicate/link menu ordering; mute icon; no thumbnails, durable markers or remote inventory; close clears cookies; clean exit and crash never restore private tabs.');
 }finally{await closeApp();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));fs.rmSync(home,{recursive:true,force:true});}

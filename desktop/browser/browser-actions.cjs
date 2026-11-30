@@ -43,51 +43,72 @@ class BrowserActions {
     // Native Menu callbacks run after the originating IPC/webContents scope ends.
     // Re-enter that tab's window before any async creation or selection occurs.
     const run = action => () => { if (this.browser.shuttingDown || !this.browser.tabs.has(tab.id)) return; Promise.resolve().then(()=>this.browser.withTabWindow?this.browser.withTabWindow(tab,action):action()).catch(error => this.send({type:'error',id:tab.id,message:error.message})); };
-    const items=[];
-    if(params.isEditable){
-      items.push(...editContextItems(tab.view.webContents,params));
-    } else if(params.selectionText){
-      items.push({label:'Copy Selection',role:'copy'},{role:'selectAll'});
-    }
-    const inspect=tab.view?.webContents?{label:'Inspect Element',...this.icon('NSRevealFreestandingTemplate'),click:run(()=>this.browser.command({action:'devtools',id:tab.id,x:params.x,y:params.y}))}:null;
-    if(!url){
-      const editing=items.splice(0);
-      const wc=tab.view?.webContents;
-      if(wc){
-        if(items.length)items.push({type:'separator'});
-        items.push({label:'Back',enabled:wc.navigationHistory.canGoBack(),click:run(()=>this.browser.command({action:'back',id:tab.id}))},
-          {label:'Forward',enabled:wc.navigationHistory.canGoForward(),click:run(()=>this.browser.command({action:'forward',id:tab.id}))},
-          {label:'Reload',click:run(()=>this.browser.command({action:'reload',id:tab.id}))});
+    const contents = tab.view?.webContents;
+    const groups = [];
+    const imageItems = this.imageItems(tab, params, source, run);
+    if (url) {
+      const profiles = source.incognito ? [] : this.profileItems().map(profile => ({
+        label:'Open Link in New '+String(profile.name||'Default').replace(/[\r\n]/g,' ').replace(/&/g,'&&')+' Browser Tab',
+        ...this.icon('NSAddTemplate'), click:run(() => this.browser.createLinkedTab(tab,url,{...source,profileId:profile.id},'select-tab'))
+      }));
+      const opens = [
+        ...profiles.slice(0,1),
+        {label:'Open Link in Background Tab', ...this.icon('NSAddTemplate'), click:run(() => this.browser.createLinkedTab(tab,url,{...source,hidden:false,unloaded:false,background:true},'background-tab'))},
+        {label:'Open Link in Incognito Tab', ...this.icon('NSUserAccountsTemplate'), click:run(() => this.browser.createLinkedTab(tab,url,{...source,incognito:true},'select-tab'))},
+        ...profiles.slice(1),
+        {label:'Open Link in Unloaded Tab', ...this.icon('NSAddTemplate'), click:run(() => this.browser.createLinkedTab(tab,url,{...source,hidden:true,unloaded:true,title:String(params.linkText||'').trim().slice(0,200)},'unloaded-tab'))}
+      ];
+      if (!source.incognito) {
+        let browserName = 'Default Browser';
+        try { browserName = app.getApplicationNameForProtocol('https://') || browserName; } catch {}
+        opens.push({label:'Open Link in '+browserName.replace(/[\r\n]/g,' ').replace(/&/g,'&&'), ...this.icon('NSFollowLinkFreestandingTemplate'), click:run(() => shell.openExternal(url))});
       }
-      if(editing.length){if(items.length)items.push({type:'separator'});items.push(...editing);}
-      if(inspect){if(items.length)items.push({type:'separator'});items.push(inspect);}
-      return items.length?Menu.buildFromTemplate(items):null;
+      groups.push(opens);
+      const linkItems = [{label: 'Copy Link', ...this.icon('NSLinkTemplate'), click: run(() => clipboard.writeText(url))}];
+      if (!source.incognito) linkItems.push({label: 'Download Linked File As…', ...this.icon('NSTouchBarDownloadTemplate'), click: run(() => this.download(url, source.profileId))});
+      groups.push(linkItems, imageItems);
+      if (!source.incognito) groups.push([{label: 'Start New Chat with Link', ...this.icon('NSTouchBarComposeTemplate'), click: run(() => this.send({type:'chat-link',url}))}]);
+    } else {
+      groups.push(imageItems);
+      if (contents) groups.push([
+        {label:'Back', enabled:contents.navigationHistory.canGoBack(), click:run(() => this.browser.command({action:'back',id:tab.id}))},
+        {label:'Forward', enabled:contents.navigationHistory.canGoForward(), click:run(() => this.browser.command({action:'forward',id:tab.id}))},
+        {label:'Reload', click:run(() => this.browser.command({action:'reload',id:tab.id}))}
+      ]);
     }
-    let browserName = 'Default Browser';
-    try { browserName = app.getApplicationNameForProtocol('https://') || browserName; } catch {}
-    return Menu.buildFromTemplate([
-      // One entry per configured profile, Default first; the former generic
-      // "New Tab" duplicated whichever profile the source tab used.
-      ...this.profileItems().slice(0,1).map(profile=>({label:`Open Link in New ${String(profile.name||'Default').replace(/[\r\n]/g,' ').replace(/&/g,'&&')} Browser Tab`,...this.icon('NSAddTemplate'),click:run(()=>this.browser.createLinkedTab(tab,url,{...source,profileId:profile.id},'select-tab'))})),
-      {label:'Open Link in Background Tab',...this.icon('NSAddTemplate'),click:run(()=>this.browser.createLinkedTab(tab,url,{...source,hidden:false,unloaded:false,background:true},'background-tab'))},
-      {label:'Open Link in Incognito Tab',...this.icon('NSUserAccountsTemplate'),click:run(()=>this.browser.createLinkedTab(tab,url,{...source,incognito:true},'select-tab'))},
-      ...this.profileItems().slice(1).map(profile=>({label:`Open Link in New ${String(profile.name||'Default').replace(/[\r\n]/g,' ').replace(/&/g,'&&')} Browser Tab`,...this.icon('NSAddTemplate'),click:run(()=>this.browser.createLinkedTab(tab,url,{...source,profileId:profile.id},'select-tab'))})),
-      {label:'Open Link in Unloaded Tab',...this.icon('NSAddTemplate'),click:run(()=>this.browser.createLinkedTab(tab,url,{...source,hidden:true,unloaded:true,title:String(params.linkText||'').trim().slice(0,200)},'unloaded-tab'))},
-      {label:`Open Link in ${browserName.replace(/[\r\n]/g,' ').replace(/&/g,'&&')}`, ...this.icon('NSFollowLinkFreestandingTemplate'), click:run(() => shell.openExternal(url))},
-      {type:'separator'},
-      {label:'Copy Link',...this.icon('NSLinkTemplate'),click:run(() => clipboard.writeText(url))},
-      {label:'Download Linked File As…',...this.icon('NSTouchBarDownloadTemplate'),click:run(() => this.download(url,tab.profileId))},
-      {type:'separator'},
-      {label:'Start New Chat with Link',...this.icon('NSTouchBarComposeTemplate'),click:run(() => this.send({type:'chat-link',url}))},
-      ...(items.length?[{type:'separator'},...items]:[]),
-      ...(inspect?[{type:'separator'},inspect]:[]),
-    ].filter(item=>!tab.incognito||item.type==='separator'||['Open Link in Background Tab','Open Link in Incognito Tab','Open Link in Unloaded Tab','Copy Link','Inspect Element'].includes(item.label)));
+    if (!url || !source.incognito) {
+      if (params.isEditable) groups.push(editContextItems(contents, params));
+      else if (params.selectionText) groups.push([{label:'Copy Selection',role:'copy'},{role:'selectAll'}]);
+    }
+    if (contents) groups.push([{label:'Inspect Element', ...this.icon('NSRevealFreestandingTemplate'), click:run(() => this.browser.command({action:'devtools',id:tab.id,x:params.x,y:params.y}))}]);
+    const items = groups.filter(group => group.length).flatMap((group, index) => index ? [{type:'separator'}, ...group] : group);
+    return items.length ? Menu.buildFromTemplate(items) : null;
   }
-  async download(url,profileId='default') {
+  imageItems(tab, params, source, run) {
+    if (params.mediaType !== 'image' && params.mediaType !== 'canvas') return [];
+    const imageURL = params.mediaType === 'image' ? this.link(params.srcURL) : null;
+    const contents = tab.view?.webContents;
+    const items = [];
+    if (imageURL) {
+      items.push({label:'Open Image in New Tab', ...this.icon('NSAddTemplate'), click:run(() => this.browser.createLinkedTab(tab, imageURL, source, 'select-tab'))});
+      if (!source.incognito) items.push({label:'Save Image As…', ...this.icon('NSTouchBarDownloadTemplate'), click:run(() => this.download(imageURL, source.profileId, 'image'))});
+    }
+    if (params.hasImageContents && contents && Number.isInteger(params.x) && Number.isInteger(params.y)) {
+      // Chromium copies the rendered image from the originating page, including images with no reusable URL.
+      items.push({label:'Copy Image', ...this.icon('NSMultipleDocuments'), click:run(() => {
+        if (tab.view?.webContents === contents && !contents.isDestroyed() && params.frame !== null && (!params.pageURL || contents.getURL() === params.pageURL)) {
+          contents.copyImageAt(params.x, params.y);
+        }
+      })});
+    }
+    if (imageURL) items.push({label:'Copy Image Address', ...this.icon('NSLinkTemplate'), click:run(() => clipboard.writeText(imageURL))});
+    return items;
+  }
+  async download(url,profileId='default',kind='link') {
     if(this.browser.incognito.has(profileId))throw Error('Open this download in an ordinary tab to save it.');
-    let filename = 'download';
+    let filename = kind === 'image' ? 'image' : 'download';
     try { filename = path.basename(decodeURIComponent(new URL(url).pathname)).replace(/[\x00-\x1f/\\:]/g,'_').slice(0,180) || filename; } catch {}
-    const result = await dialog.showSaveDialog(this.browser.window,{title:'Save link as',defaultPath:path.join(this.downloadManager?.settings().directory||app.getPath('downloads'),filename),buttonLabel:'Save'});
+    const result = await dialog.showSaveDialog(this.browser.window,{title:kind === 'image' ? 'Save image as' : 'Save link as',defaultPath:path.join(this.downloadManager?.settings().directory||app.getPath('downloads'),filename),buttonLabel:'Save'});
     if (result.canceled || !result.filePath || this.browser.shuttingDown) return;
     return this.startDownload(url,profileId,result.filePath);
   }

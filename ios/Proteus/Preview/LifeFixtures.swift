@@ -50,7 +50,9 @@ final class LifeUITestProtocol:URLProtocol,@unchecked Sendable {
         var body=request.httpBody
             if body==nil,let stream=request.httpBodyStream{stream.open();defer{stream.close()};var data=Data();let buffer=UnsafeMutablePointer<UInt8>.allocate(capacity:4096);defer{buffer.deallocate()};while stream.hasBytesAvailable{let n=stream.read(buffer,maxLength:4096);if n<=0{break};data.append(buffer,count:n)};body=data}
             let input=(try? JSONDecoder().decode(JSON.self,from:body ?? Data())) ?? .null
-        if path.hasSuffix("/data"){
+        if path == "/api/v1/app", ProcessInfo.processInfo.arguments.contains("--synthetic-browser-profiles") {
+            output["browserProfiles"] = .array([.object(["id": .string("d16fdf90-173f-4d8e-bd67-6f9bf336aafc"), "name": .string("Rehearsal profile")])])
+        } else if path.hasSuffix("/data"){
             output.merge(Self.section(input["section"].string,query:input["query"])){$1}
         }else if path.hasSuffix("/action"){
             output["ok"] = .bool(true);output["record"] = input["action"].string.hasPrefix("reminders.") ? Self.reminderAction(input) : .object(["id":.number(42)])}

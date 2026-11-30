@@ -86,6 +86,9 @@ test('workspace save returns its committed normalized descriptors without requir
  try{
   const store=new WorkspaceSession(home),saved=store.save({active:'feature-omi',tabs:[{id:'feature-omi',type:'omi'}]});
   assert.deepEqual(saved,store.get());assert.deepEqual(store.save(saved),saved);
+  assert.equal('sidebarMinimized' in saved,false);
+  for(const sidebarMinimized of [true,false])assert.equal(store.save({...saved,sidebarMinimized}).sidebarMinimized,sidebarMinimized);
+  assert.equal('sidebarMinimized' in store.save({...saved,sidebarMinimized:'true'}),false);
   fs.writeFileSync(store.file,JSON.stringify({active:'feature-life',tabs:[{id:'feature-life',type:'life'}]}));assert.equal(store.get().active,'feature-life');
  }finally{fs.rmSync(home,{recursive:true,force:true});}
 });

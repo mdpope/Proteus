@@ -50,5 +50,11 @@ try{
  await page.evaluate(ids=>window.stabilityFixture.reorderVisibleTabs(ids[1],ids[2],false),ids);await page.evaluate(()=>window.syncDuringLoad);await page.waitForTimeout(1000);
  assert.deepEqual(await page.locator('#tabs [data-tab]').evaluateAll(nodes=>nodes.map(n=>n.dataset.tab)),[ids[1],ids[2],ids[0]],'A reorder during an awaited native load is retained');
  await page.evaluate(()=>window.stabilityFixture.contentTabSync.all());
+ await page.locator('[data-tab="'+ids[1]+'"]').click();
+ await page.locator('[data-close="'+ids[1]+'"]').click();
+ await page.waitForSelector('#tabs .tabitem.selected [data-tab="'+ids[2]+'"]');
+ await page.locator('[data-close="'+ids[0]+'"]').click();
+ await page.waitForSelector('[data-tab="'+ids[0]+'"]',{state:'detached'});
+ assert.equal(await page.locator('#tabs .tabitem.selected [data-tab]').getAttribute('data-tab'),ids[2]);
  assert.deepEqual(errors,[]);console.log(JSON.stringify({passed:true,synthetic:true,restoredActivationStable:true,pollingPreservesNodes:true,explicitReorderRetained:true}));
 }finally{if(app){const t=setTimeout(()=>app.process().kill('SIGKILL'),5000);await app.close().catch(()=>{});clearTimeout(t);}server.closeAllConnections();await new Promise(r=>server.close(r));fs.rmSync(home,{recursive:true,force:true});}

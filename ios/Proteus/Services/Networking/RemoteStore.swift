@@ -47,6 +47,7 @@ struct RemoteHostInfo: Equatable {
 @MainActor @Observable final class RemoteStore {
     let scratchpad = ScratchpadWorkspace()
     var state: JSON = .null { didSet {
+        cacheRevision &+= 1
         updateTitleProjection()
         if let attentionRunField, oldValue["runs"] != state["runs"] {
             let next = NativeRunAttentionProjection.value(state["runs"])
@@ -97,8 +98,8 @@ struct RemoteHostInfo: Equatable {
     }
     /// Rebuilt only when host state changes; sidebar rows and chat filters read it per item.
     @ObservationIgnored private var catalogCache: NativeProjectCatalog?
-    var chats: [String: JSON] = [:] { didSet { updateTitleProjection() } }
-    var allRuns: [JSON] = [] { didSet { updateTitleProjection() } }
+    var chats: [String: JSON] = [:] { didSet { cacheRevision &+= 1; updateTitleProjection() } }
+    var allRuns: [JSON] = [] { didSet { cacheRevision &+= 1; updateTitleProjection() } }
     private var allRunOffset = 0
     var providerStatuses: [String: JSON] = [:]
     var models: [JSON] = []
@@ -107,7 +108,7 @@ struct RemoteHostInfo: Equatable {
     var connected = false
     var runtimeClockOffset: TimeInterval?
     private(set) var operationsVerified = false
-    private(set) var operationsObservedAt: Date?
+    private(set) var operationsObservedAt: Date? { didSet { if operationsObservedAt != oldValue { cacheRevision &+= 1 } } }
     var error: String?
     var selectedChat: String?
     @ObservationIgnored private var chatVisibilityManaged = false
@@ -116,7 +117,7 @@ struct RemoteHostInfo: Equatable {
     // Draft edits belong to their editor, not to every view observing host state.
     // Keep the in-memory value current without invalidating the loaded transcript;
     // `draftRevision` is the observed signal for edits that should refresh controls.
-    @ObservationIgnored private(set) var drafts: [String: JSON] = [:]
+    @ObservationIgnored private(set) var drafts: [String: JSON] = [:] { didSet { cacheRevision &+= 1 } }
     private var draftRevision = 0
     var onPaired: ((DeviceConnection) throws -> Void)?
     var onConnected: (() -> Void)?
@@ -135,7 +136,7 @@ struct RemoteHostInfo: Equatable {
     private var prefix = ""
     private var incoming = 0
     private var outgoing = 0
-    private var cursor = ""
+    private var cursor = "" { didSet { if cursor != oldValue { cacheRevision &+= 1 } } }
     private var socket: URLSessionWebSocketTask?
     private var readTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
@@ -159,7 +160,9 @@ struct RemoteHostInfo: Equatable {
     @ObservationIgnored private var stateSyncWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var stateResyncRequested = false
     @ObservationIgnored private var cacheDirtySince: Date?
-    private var cacheTimer: Task<Void, Never>?
+    @ObservationIgnored private var cacheTimer: Task<Void, Never>?
+    @ObservationIgnored private var cacheRevision: UInt64 = 0
+    @ObservationIgnored private var queuedCacheRevision: UInt64? = 0
     private let cacheWriter = DispatchQueue(label: "com.proteus.remote-cache", qos: .utility)
     var cacheURL: URL {
         if let cacheRoot { return cacheRoot.appendingPathComponent("cache.enc") }
@@ -172,6 +175,7 @@ struct RemoteHostInfo: Equatable {
             state = cache["state"]; chats = cache["chats"].object; allRuns = cache["allRuns"].array; allRunOffset = allRuns.count; cursor = cache["cursor"].string; drafts = cache["drafts"].object; draftRevision &+= 1; status = "Offline · cached history"
             operationsObservedAt = ProviderAllowance.date(cache["operationsObservedAt"].string)
             providerStatuses = state["providerStatuses"].object; modelStatus = state["providerStatus"]; models = modelStatus["models"].array
+            queuedCacheRevision = cacheRevision
         }
     }
     var projectCatalog: NativeProjectCatalog {
@@ -877,18 +881,43 @@ struct RemoteHostInfo: Equatable {
         for continuation in waiting.values { continuation.resume(throwing: RemoteError(message: reason)) }
         waiting.removeAll(); pendingCommands.removeAll(); timeouts.values.forEach { $0.cancel() }; timeouts.removeAll()
     }
-    /// N11-24: lifecycle variant. The main thread only snapshots the payload; encoding, encryption
-    /// and the write run on the serial cache queue (after older snapshots) under a background task.
     func flushCacheInBackground() {
-        cacheTimer?.cancel(); cacheDirtySince = nil; guard let connection else { return }
-        let payload = cachePayload(), url = cacheURL, key = connection.key, task = NativeBackgroundWork.begin("Save Proteus state")
-        cacheWriter.async { Self.writeCache(payload, key: key, url: url); NativeBackgroundWork.end(task) }
+        cacheTimer?.cancel(); cacheDirtySince = nil
+        writeChangedCacheInBackground()
+    }
+    private func writeChangedCacheInBackground() {
+        // An inactive scene usually becomes background next. Both callbacks may
+        // flush, but an already queued snapshot is protected by its own background task.
+        guard let connection, queuedCacheRevision != cacheRevision else { return }
+        let revision = cacheRevision
+        #if DEBUG
+        let measuredStart = ProcessInfo.processInfo.systemUptime
+        #endif
+        let payload = cachePayload(), url = cacheURL, key = connection.key
+        #if DEBUG
+        NativeTypingInputMeasurements.cacheSnapshotted(measuredStart)
+        #endif
+        let task = NativeBackgroundWork.begin("Save Proteus state")
+        queuedCacheRevision = revision
+        cacheWriter.async { [weak self] in
+            if !Self.writeCache(payload, key: key, url: url) {
+                Task { @MainActor [weak self] in
+                    if self?.queuedCacheRevision == revision { self?.queuedCacheRevision = nil }
+                }
+            }
+            NativeBackgroundWork.end(task)
+        }
+    }
+    func waitForCacheWrites() async {
+        await withCheckedContinuation { continuation in
+            cacheWriter.async { continuation.resume() }
+        }
     }
     func flushCache() {
         cacheTimer?.cancel(); cacheDirtySince = nil; guard let connection else { return }
         let payload = cachePayload(), url = cacheURL, key = connection.key
-        // Lifecycle flushes wait behind queued snapshots so an older write cannot win.
-        cacheWriter.sync { Self.writeCache(payload, key: key, url: url) }
+        // Pairing moves and registration wait for the exact cache destination.
+        queuedCacheRevision = cacheWriter.sync { Self.writeCache(payload, key: key, url: url) } ? cacheRevision : nil
     }
     func moveCache(to root: URL) {
         cacheTimer?.cancel()
@@ -903,13 +932,14 @@ struct RemoteHostInfo: Equatable {
         if let operationsObservedAt { payload["operationsObservedAt"] = .string(operationsObservedAt.ISO8601Format()) }
         return .object(payload)
     }
-    private nonisolated static func writeCache(_ payload: JSON, key: String, url: URL) {
+    private nonisolated static func writeCache(_ payload: JSON, key: String, url: URL) -> Bool {
         do {
             let encrypted = try RemoteCrypto.seal(payload, key: key, aad: "proteus-cache-v1")
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(encrypted.utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             var cache = url; var attributes = URLResourceValues(); attributes.isExcludedFromBackup = true; try cache.setResourceValues(attributes)
-        } catch { /* A failed optional cache never changes the authoritative host state. */ }
+            return true
+        } catch { return false }
     }
     private func removeCache() {
         let url = cacheURL
@@ -924,17 +954,9 @@ struct RemoteHostInfo: Equatable {
         let delay = min(10.0, max(0, 60 - Date().timeIntervalSince(cacheDirtySince!)))
         cacheTimer = Task {
             try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let connection else { return }
+            guard !Task.isCancelled else { return }
             cacheDirtySince = nil
-            #if DEBUG
-            let measuredStart = ProcessInfo.processInfo.systemUptime
-            #endif
-            let payload = cachePayload(), key = connection.key, url = cacheURL
-            #if DEBUG
-            NativeTypingInputMeasurements.cacheSnapshotted(measuredStart)
-            #endif
-            // Encoding, encryption and disk I/O must not block the keyboard's main actor.
-            cacheWriter.async { Self.writeCache(payload, key: key, url: url) }
+            writeChangedCacheInBackground()
         }
     }
 }

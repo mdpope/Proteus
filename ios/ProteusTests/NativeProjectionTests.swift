@@ -5,6 +5,43 @@ import UIKit
 @testable import Proteus
 
 final class NativeProjectionTests: XCTestCase {
+    @MainActor func testUnchangedProjectReadSkipsPublicationAndRepairsLocalProjectionChanges() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let key = RemoteCrypto.random()
+        let shared = SharedAppStore(cacheWriter: NativeSharedCacheWriter(), cacheRoot: root, cacheKey: { key })
+        defer { _ = shared.flushCachedState(); try? FileManager.default.removeItem(at: root) }
+        let scope = "project:10000000-0000-4000-8000-000000000001:membership"
+        let entries: [JSON] = ["first", "current", "forward"].map { value in
+            .object(["id": .string(value), "url": .string("https://example.test/" + value), "title": .string(value)])
+        }
+        let history: JSON = .object(["entries": .array(entries), "index": .number(1), "revision": .number(3), "currentEntryId": .string("current")])
+        let browser: JSON = .object(["id": .string("owner-browser"), "type": .string("browser"), "title": .string("current"),
+                                     "url": entries[1]["url"], "profileId": .string("default"), "history": history])
+        let response: JSON = .object(["revision": .number(9), "tabs": .array([browser])])
+        shared.applyContentTabs(response, scope: scope)
+        let tabID = try XCTUnwrap(shared.tabs(in: scope).first?.id)
+        let otherScope = "project:10000000-0000-4000-8000-000000000001:sibling"
+        shared.applyContentTabs(response, scope: otherScope)
+        var publications = 0
+        let subscription = shared.$workspaceContentDescriptors.dropFirst().sink { _ in publications += 1 }
+        defer { subscription.cancel() }
+
+        shared.applyContentTabs(response, scope: scope)
+        shared.applyContentTabs(response, scope: otherScope)
+        XCTAssertEqual(publications, 0, "Wire defaults must not make an unchanged owner read publish the project again")
+        shared.browserTabs.removeAll { $0.id == tabID }
+        shared.applyContentTabs(response, scope: scope)
+        let restored = try XCTUnwrap(shared.tabs(in: scope).first)
+        XCTAssertEqual(restored.id, tabID)
+        XCTAssertEqual(restored.history?.entries.map(\.id), ["first", "current", "forward"])
+        XCTAssertEqual(restored.history?.index, 1)
+
+        var named = browser.object; named["customTitle"] = .string("Renamed by owner")
+        shared.applyContentTabs(.object(["revision": .number(9), "tabs": .array([.object(named)])]), scope: scope)
+        XCTAssertEqual(shared.tabs(in: scope).first?.id, tabID)
+        XCTAssertEqual(shared.tabs(in: scope).first?.title, "Renamed by owner")
+    }
+
     @MainActor func testOverviewZoomStartsAtTheVisibleViewportAndEndsAtTheCard() {
         let image = UIImage()
         let viewport = CGRect(x: 251, y: 121, width: 781, height: 1064)
@@ -48,6 +85,109 @@ final class NativeProjectionTests: XCTestCase {
         XCTAssertTrue(chrome.featureOverviewItems(for: "scratchpad").isEmpty)
         XCTAssertEqual(chrome.featureOverviewItems(for: "reminders").map(\.id), [reminder.id])
     }
+    func testRepeatedTabJournalWritesRetainDurabilityWithoutRewritingHistory() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("document-tabs.enc")
+        let key = RemoteCrypto.random(), slots = NativeTabCacheSlots()
+        var journal = ["legacyContentReview": JSON.string(String(repeating: "r", count: 1_000_000)), "selected": .string("first")]
+        var journalWrites = 0, fieldWrites = 0, bytes = 0
+        func save(_ revision: Int = 1) throws {
+            try slots.persist(journal: journal, snapshots: ["project": .number(Double(revision))], revision: revision, at: url, key: key) { data, target in
+                if target == url { journalWrites += 1; bytes += data.count }
+                if target.lastPathComponent.hasPrefix("document-tab-field-") { fieldWrites += 1 }
+                try NativeSharedCacheWriter.writeFile(data, target)
+            }
+        }
+        try save()
+        let original = try Data(contentsOf: url)
+        for _ in 0..<12 { try save() }
+        print("NOV27_TAB_JOURNAL samples=13 writes=\(journalWrites) bytes=\(bytes)")
+        XCTAssertEqual(journalWrites, 1)
+        XCTAssertEqual(try Data(contentsOf: url) == original, true)
+        journal["selected"] = .string("second")
+        try save(); try save(2)
+        let stored = try RemoteCrypto.open(String(contentsOf: url, encoding: .utf8), key: key, aad: "proteus-mobile-document-tabs-v1")
+        let (restored, fields) = try NativeTabCacheSlots.loadJournal(stored, root: root, key: key)
+        XCTAssertEqual(restored["legacyContentReview"], journal["legacyContentReview"])
+        XCTAssertEqual(Set(fields.keys), ["legacyContentReview"])
+        XCTAssertEqual(restored["selected"], .string("second"))
+        XCTAssertEqual(fieldWrites, 1)
+        XCTAssertLessThan(bytes, 4_096, "Edits and snapshot changes write the small journal without duplicating retained recovery data")
+        XCTAssertEqual(try NativeTabCacheSlots.read(restored["ownerSnapshots"], root: root, key: key), ["project": .number(2)])
+        XCTAssertEqual(journalWrites, 3)
+    }
+
+    func testJournalFailurePreservesPreviousLargeFieldsAndRejectsMissingData() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("document-tabs.enc"), key = RemoteCrypto.random()
+        let slots = NativeTabCacheSlots(), text = String(repeating: "x", count: 100_000)
+        func save(_ value: String, fail: Bool = false) throws {
+            try slots.persist(journal: ["contentRequests": .object(["scope": .string(value)])], snapshots: [:], revision: 1, at: url, key: key) { data, target in
+                if fail && target == url { throw RemoteError(message: "fixture interruption") }
+                try NativeSharedCacheWriter.writeFile(data, target)
+            }
+        }
+        func restore() throws -> JSON {
+            let record = try RemoteCrypto.open(String(contentsOf: url, encoding: .utf8), key: key, aad: "proteus-mobile-document-tabs-v1")
+            return try NativeTabCacheSlots.loadJournal(record, root: root, key: key).document
+        }
+        try save(text); XCTAssertThrowsError(try save(text + "2", fail: true))
+        XCTAssertEqual(try restore()["contentRequests"]["scope"].string == text, true)
+        try save(text + "2")
+        XCTAssertEqual(try restore()["contentRequests"]["scope"].string == text + "2", true)
+        let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        let fieldFiles = files.filter { $0.lastPathComponent.hasPrefix("document-tab-field-") }
+        XCTAssertEqual(fieldFiles.count, 1)
+        try FileManager.default.removeItem(at: XCTUnwrap(fieldFiles.first))
+        XCTAssertThrowsError(try restore())
+    }
+
+    @MainActor func testPollingKeepsCompleteHistoryOnlyForTheSameOwnerWindow() {
+        let entries = (0..<5).map { JSON.object(["id": .string("e" + String($0)), "url": .string("https://example.test/" + String($0))]) }
+        let common: [String: JSON] = ["revision": .number(7), "currentEntryId": .string("e2"), "index": .number(2)]
+        func snapshot(_ history: [String: JSON], profile: String = "default", title: String = "Page") -> JSON {
+            .object(["tabs": .array([.object(["id": .string("page"), "type": .string("browser"), "title": .string(title), "profileId": .string(profile), "url": entries[2]["url"], "history": .object(history)])])])
+        }
+        let full = common.merging(["entries": .array(entries)]) { _, new in new }
+        let section = common.merging(["entries": .array(Array(entries[1...3])), "total": .number(5), "offset": .number(1)]) { _, new in new }
+        XCTAssertEqual(SharedAppStore.retainingCompleteHistories(in: snapshot(section, title: "New"), from: snapshot(full)), snapshot(full, title: "New"))
+        let other = snapshot(section, profile: "other")
+        XCTAssertEqual(SharedAppStore.retainingCompleteHistories(in: other, from: snapshot(full)), other)
+        for altered in [["revision": JSON.number(8)], ["currentEntryId": .string("e3")], ["offset": .number(0)], ["total": .number(6)]] {
+            let fresh = snapshot(section.merging(altered) { _, new in new })
+            XCTAssertEqual(SharedAppStore.retainingCompleteHistories(in: fresh, from: snapshot(full)), fresh)
+        }
+    }
+
+    @MainActor func testCloseSelectsAdjacentVisibleTabInThisScope() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = SharedAppStore(cacheRoot: root, cacheKey: { nil })
+        let scope = "chat:" + UUID().uuidString + ":close"
+        func browser(_ id: String, _ scope: String) -> BrowserDescriptor { BrowserDescriptor(id: id, title: id, url: nil, scope: scope) }
+        var hidden = browser("hidden", scope)
+        hidden.hidden = true
+        store.browserTabs = [browser("left", scope), browser("active", scope), browser("other", "team"), hidden, browser("next", scope), browser("last", scope)]
+        store.rememberDocument(NativeDocumentDescriptor(id: "doc", chatKey: scope, title: "Document", mediaType: "text/plain"), content: "")
+        store.moveChatChild("doc", before: "next", in: scope, documentIDs: ["doc"])
+        store.selectChatChild("active", for: scope)
+        store.select("active", in: scope)
+        store.close("active")
+        XCTAssertEqual(store.selected(in: scope), "next")
+        XCTAssertEqual(store.chatSelectedChildren[scope], "doc")
+        store.close("last")
+        XCTAssertEqual(store.selected(in: scope), "next")
+        XCTAssertEqual(store.chatSelectedChildren[scope], "doc")
+        store.closeDocument("doc", in: scope)
+        XCTAssertEqual(store.chatSelectedChildren[scope], "next")
+        store.close("next")
+        XCTAssertEqual(store.selected(in: scope), "left")
+        XCTAssertEqual(store.chatSelectedChildren[scope], "left")
+        XCTAssertEqual(store.tabs(in: "team").map(\.id), ["other"])
+        XCTAssertNil(NativeContentTabProjection.successor(afterClosing: "left", in: ["left"]))
+    }
+
     func testBrowserMetadataDoesNotChangeShellMembership() {
         var tab = BrowserDescriptor(id: "page", title: "Before", url: "https://example.test/a", scope: "main")
         let membership = NativeBrowserMembership(tab)
@@ -155,6 +295,17 @@ final class NativeProjectionTests: XCTestCase {
         chrome.controlsHidden = true; chrome.controlsHidden = true
         XCTAssertEqual(publications.count, 2)
         withExtendedLifetime(token) {}
+    }
+    @MainActor func testNotificationNavigationDiscardsAChromeGestureFromThePreviousTab() {
+        let chrome = NativePhoneChrome()
+        let previous = chrome.navigationRevision
+        chrome.toggleControls(for: previous)
+        XCTAssertTrue(chrome.controlsHidden)
+        chrome.revealNavigation()
+        chrome.toggleControls(for: previous)
+        XCTAssertFalse(chrome.controlsHidden)
+        chrome.toggleControls(for: chrome.navigationRevision)
+        XCTAssertTrue(chrome.controlsHidden)
     }
     @MainActor func testAttentionTitleIndexIgnoresStreamingTextAndKeepsLiveRenames() {
         let remote = RemoteStore(connection: nil, legacyCredentials: false)

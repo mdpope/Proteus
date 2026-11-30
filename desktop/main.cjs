@@ -136,7 +136,7 @@ else {
     const trusted = event => { if (new URL(event.senderFrame.url).origin !== service.origin || event.sender !== window.webContents) throw new Error('Untrusted renderer.'); };
     if(process.platform==='darwin'){
       const {installScreenshotShare}=require('./features/screenshot-share/install.cjs');
-      screenshotShare=installScreenshotShare({windows,trusted,nativeImage,clipboard,showWindow,
+      screenshotShare=installScreenshotShare({windows,trusted,nativeImage,clipboard,showWindow,browser,
         saveImage:(binding,image)=>service.workspaceExplorer.importScreenshot(binding,image),
       });
       // The updater passes PROTEUS_HOME to both its real relaunch and disposable
@@ -266,10 +266,23 @@ else {
     const windowLayouts=new (require('./windows/window-layouts.cjs').WindowLayouts)(service.home);
     const {WindowContentRecovery}=await import('./windows/content-recovery.js');
     const windowContentRecovery=new WindowContentRecovery(service);
-    const checkpointWindow=(ctx,{update=false}={})=>ctx.recovery?.restoring||ctx.window.webContents.isCrashed()?(update?Promise.reject(Error('Wait for every window to finish restoring before updating.')):Promise.resolve()):new Promise((resolve,reject)=>{const requestId=require('node:crypto').randomUUID();const timer=setTimeout(()=>{tabActions.delete(requestId);reject(Error('The window did not finish saving. Try again after it responds.'));},10000);tabActions.set(requestId,{resolve,reject,timer,windowId:ctx.id});ctx.window.webContents.send('proteus:tab-management',{action:'window-checkpoint',requestId,settleContent:update});});
+    const checkpointWindow=(ctx,{update=false,review,decision}={})=>ctx.recovery?.restoring||ctx.window.webContents.isCrashed()?(update?Promise.reject(Error('Wait for every window to finish restoring before updating.')):Promise.resolve()):new Promise((resolve,reject)=>{const requestId=require('node:crypto').randomUUID();const timer=setTimeout(()=>{tabActions.delete(requestId);reject(Error('The window did not finish saving. Try again after it responds.'));},10000);tabActions.set(requestId,{resolve,reject,timer,windowId:ctx.id});ctx.window.webContents.send('proteus:tab-management',{action:'window-checkpoint',requestId,settleContent:update,review,decision});});
     const windowPositions=id=>{const prefix='window:'+id+':';return viewPositions.get().flatMap(([key,position])=>key.startsWith(prefix)?[[key.slice(prefix.length),position]]:id==='main'&&!key.startsWith('window:')?[[key,position]]:[]);};
-    const captureWindow=(ctx,kind,name,expectedRevision)=>windowLayouts.capture({windowId:ctx.id,session:ctx.session.get(),positions:windowPositions(ctx.id),bounds:ctx.window.getNormalBounds(),maximized:ctx.window.isMaximized(),kind,name},expectedRevision);
+    const captureWindow=(ctx,kind,name,expectedRevision)=>windowLayouts.capture({windowId:ctx.id,session:ctx.session.get(),positions:windowPositions(ctx.id),...windows.geometry(ctx.id),kind,name},expectedRevision);
     if(windowLayouts)windows.checkpointForQuit=async({update=false}={})=>{for(const ctx of windows.contexts.values()){ctx.checkpointing=true;try{await checkpointWindow(ctx,{update});captureWindow(ctx,'previous');}finally{ctx.checkpointing=false;}}};
+    service.reviewUpdateWindows=async()=>{
+      const results=await Promise.all(Array.from(windows.contexts.values(),async ctx=>{
+        try{return {windowId:ctx.id,...await checkpointWindow(ctx,{update:true,review:true})};}
+        catch{return {windowId:ctx.id,conflicts:[],unavailable:[{reason:'window-unavailable'}]};}
+      }));
+      if(!results.length)throw Error('There is no owner window available for this checkpoint.');
+      return results;
+    };
+    service.decideUpdateConflict=(windowId,decision)=>{
+      const ctx=windows.contexts.get(windowId);
+      if(!ctx)throw Error('The owning window is unavailable. Reopen it and recheck the update.');
+      return checkpointWindow(ctx,{update:true,decision});
+    };
     service.prepareUpdateCheckpoint=()=>windows.checkpointForQuit?.({update:true});
     windows.handle('proteus:window-layouts',async(event,value)=>{
       trusted(event);if(!windowLayouts)throw Error('Window sessions are available in the design preview.');
@@ -410,7 +423,7 @@ else {
         if(value.operation==='reorder'&&Array.isArray(value.ids)){const rows=service.tabInventory();value={...value,ids:value.ids.map(id=>rows.find(tab=>tab.id===id)?.runtimeId||id)};}
         return requestTabAction(windows.current(),value);
       }
-      if(value.action==='chat-moved'){if(!window.isDestroyed())window.webContents.send('proteus:tab-management',value);return;}
+      if(['chat-moved','chat-project-moved'].includes(value.action)){if(!window.isDestroyed())window.webContents.send('proteus:tab-management',value);return;}
       if(value.action==='workspace-deleted'){if(!window.isDestroyed())window.webContents.send('proteus:tab-management',value);return;}
       const saved=workspaceSession.get(),descriptor=value.tab;
       if(!descriptor)return;
@@ -434,7 +447,7 @@ else {
     };
     service.tabRuntime=async value=>{
       const entries=[...windows.contexts.values()];
-      if(['chat-moved','workspace-deleted'].includes(value.action)){for(const ctx of entries)await windows.run(ctx.id,()=>windowRuntime(value));return;}
+      if(['chat-moved','chat-project-moved','workspace-deleted'].includes(value.action)){for(const ctx of entries)await windows.run(ctx.id,()=>windowRuntime(value));return;}
       if(value.action==='shell-action'){
         const ctx=entries.find(ctx=>ctx.id===value.tab.windowId);if(!ctx)throw Error('The owning window was closed. Refresh the inventory.');
         return windows.run(ctx.id,()=>windowRuntime({...value,tab:{...value.tab,id:value.tab.logicalId||value.tab.id}}));
@@ -607,7 +620,7 @@ else {
     };
     createAppWindow=async(record={id:require('node:crypto').randomUUID()})=>{
       if(closing)throw Error('Proteus is shutting down.');
-      const target=makeWindow(record),ctx=windows.attach(target,record.id);browser.addWindow(target,record.id);ctx.session=makeSession(record.id);ctx.preview=new ArtifactPreview(target);configureWindow(ctx);
+      const target=makeWindow(record),ctx=windows.attach(target,record.id,record);browser.addWindow(target,record.id);ctx.session=makeSession(record.id);ctx.preview=new ArtifactPreview(target);configureWindow(ctx);
       await target.loadURL(service.url).catch(()=>ctx.recovery.failed('initial-load-failed'));if(record.maximized)target.maximize();return target;
     };
     configureWindow(windows.contexts.get(firstRecord.id));

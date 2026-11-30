@@ -157,7 +157,7 @@ try {
     await page.locator('[data-page=runs]').first().click();
     await page.locator('#chat-index-query').fill(chat.title);
     await page.locator('[data-field=title]').filter({hasText:chat.title}).click();
-    const attachments=page.locator('#run-attachments');
+    const attachments=page.locator('.composer:has(#run-attachments)');
     await attachments.waitFor();
     await page.locator('#followup').fill('Draft for direct attachment');
     const before=await attachments.locator('.attachment-chip').count();

@@ -5,6 +5,8 @@ import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
+import {createInterface} from 'node:readline';
+import {finished} from 'node:stream/promises';
 import {acquireAppleBuildCache} from './apple-build-cache.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -120,13 +122,23 @@ try {
   const runBuild = async (arguments_, name) => {
     const log = fs.createWriteStream(path.join(output, name));
     child = spawn('xcodebuild', arguments_, {cwd:root, env, stdio:['ignore','pipe','pipe']});
-    let transcript='';child.stdout.on('data',data=>{transcript+=String(data);});child.stderr.on('data',data=>{transcript+=String(data);});
-    child.stdout.pipe(log); child.stderr.pipe(log);
-    child.stdout.on('data', data => {for (const line of String(data).split('\n')) if (/Test (Suite|Case)|Executed |\*\* (TEST|BUILD)|error:|warning:/.test(line)) console.log(line);});
-    child.stderr.on('data', data => process.stderr.write(data));
-    const code = await new Promise((resolve, reject) => {child.once('error', reject); child.once('close', resolve);});
+    const started=[];
+    child.stdout.pipe(log,{end:false});child.stderr.pipe(log,{end:false});
+    // Keep the complete log on disk and only the observed XCTest identities in
+    // memory. readline also handles XCTest names split across pipe chunks.
+    for(const [stream,isError] of [[child.stdout,false],[child.stderr,true]]){
+      const lines=createInterface({input:stream,crlfDelay:Infinity});
+      lines.on('line',line=>{
+        const match=/Test Case '-\[([^ ]+) ([^\]]+)\]' started/.exec(line);
+        if(match)started.push({owner:match[1],method:match[2]});
+        if(isError)console.error(line);
+        else if(/Test (Suite|Case)|Executed |\*\* (TEST|BUILD)|error:|warning:/.test(line))console.log(line);
+      });
+    }
+    const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
+    log.end();await finished(log);
     if (code !== 0) throw new Error(`xcodebuild failed (${code}). Inspect ${path.join(output, name)}`);
-    return transcript;
+    return started;
   };
   await runBuild(buildArgs, 'xcodebuild.log');
   if (action === 'test') {
@@ -151,8 +163,7 @@ try {
     const testing=['test-without-building','-xctestrun',file,'-destination',`platform=iOS Simulator,id=${device.udid}`,'-parallel-testing-enabled','NO','-resultBundlePath',resultPath];
     for(const target of options['--only']||[])testing.push('-only-testing:'+target);
     if(process.env.PROTEUS_IOS_TEST_TIMEOUTS==='1')testing.push('-test-timeouts-enabled','YES','-default-test-execution-time-allowance','300','-maximum-test-execution-time-allowance','600');
-    const transcript=await runBuild(testing,'test-without-building.log');
-    const started=[...transcript.matchAll(/Test Case '-\[([^ ]+) ([^\]]+)\]' started/g)].map(match=>({owner:match[1],method:match[2]}));
+    const started=await runBuild(testing,'test-without-building.log');
     if(!started.length)throw Error('No native tests executed. A successful xcodebuild with zero tests is not acceptance.');
     for(const target of options['--only']||[]){const [bundle,type,method]=target.split('/');if(!started.some(item=>item.owner.startsWith(bundle+'.')&&(!type||item.owner.endsWith('.'+type))&&(!method||item.method===method)))throw Error('Requested native test did not execute: '+target);}
 

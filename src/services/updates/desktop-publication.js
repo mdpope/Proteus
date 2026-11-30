@@ -21,6 +21,22 @@ export function desktopPublicationPlan(publicRoot,receipt){
  const active=receipt.releases.map(row=>row.updateRelease.releaseId).sort(),pending=(receipt.retainedReleases||[]).map(row=>row.updateRelease.releaseId).sort();
  const retained=[...active,...pending].sort();
  if(current.version!==receipt.version||JSON.stringify(current.targets.map(row=>row.releaseId).sort())!==JSON.stringify(active)||JSON.stringify((current.pendingTargets||[]).map(row=>row.releaseId).sort())!==JSON.stringify(pending))throw Error('The current public release differs from this distribution receipt.');
+ // A separately activated preview can outlive a stable release. Every advertised
+ // envelope must still have a verified place in the plan before any directory is retired.
+ const selections=[...receipt.releases,...(receipt.retainedReleases||[])];
+ for(const channel of ['stable','preview']){
+  const folder=path.join(base,channel),stat=fs.lstatSync(folder,{throwIfNoEntry:false});
+  if(!stat)continue;
+  if(!stat.isDirectory())throw Error('Inspect the public catalog directory before cleanup.');
+  for(const name of fs.readdirSync(folder).filter(name=>name.endsWith('.json'))){
+   const file=path.join(folder,name),entry=fs.lstatSync(file);
+   if(!entry.isFile()||entry.size>1024*1024)throw Error('Inspect the public catalog before cleanup: '+name);
+   const catalog=JSON.parse(fs.readFileSync(file,'utf8'));
+   const allowed=selections.filter(row=>row.updateRelease.channel===channel&&row.platform+'-'+row.arch+'.json'===name)
+    .map(row=>row.updateRelease.manifestDigest);
+   if(!Array.isArray(catalog.releases)||catalog.releases.some(envelope=>!allowed.includes(digest(JSON.stringify(envelope)))))throw Error('Retain the release advertised by '+channel+'/'+name+' before cleanup.');
+  }
+ }
  const retired=[];
  const inventory=folder=>fs.readdirSync(folder,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name)).flatMap(row=>{
   const file=path.join(folder,row.name);if(row.isSymbolicLink())throw Error('A release contains a link; inspect it before cleanup.');

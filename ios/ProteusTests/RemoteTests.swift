@@ -6,6 +6,7 @@ import SwiftUI
 import XCTest
 import Observation
 import Combine
+import os
 import UserNotifications
 @testable import Proteus
 
@@ -41,6 +42,26 @@ private final class TabCacheWriteGate: @unchecked Sendable {
 }
 
 final class RemoteTests: XCTestCase {
+    func testComposerShowsOnlyAdjustableTurnOptions() {
+        let fixed: JSON = .object([
+            "reasoningSupported": .bool(false),
+            "contextTiers": .array([.object(["id": .string("default"), "promptTokens": .number(200_000)])]),
+            "serviceTiers": .array([])
+        ])
+        XCTAssertFalse(modelControlVisible(fixed, choices: "contextTiers", saved: "long_context"))
+        XCTAssertFalse(modelControlVisible(fixed, choices: "reasoningEfforts", saved: "high"))
+        XCTAssertFalse(modelControlVisible(fixed, choices: "serviceTiers", saved: "fast"))
+        XCTAssertFalse(modelControlVisible(.object(["maxOutputTokens": .number(8192)]), choices: "serviceTiers", saved: "fast"))
+        XCTAssertFalse(modelControlVisible(.null, choices: "contextTiers", saved: ""))
+        XCTAssertTrue(modelControlVisible(.null, choices: "contextTiers", saved: "saved-tier"))
+        let adjustable: JSON = .object(["contextTiers": .array([.object(["id": .string("long_context")])]),
+                                        "serviceTiers": .array([.object(["id": .string("fast")])]),
+                                        "reasoningEfforts": .array([.string("high")])])
+        for key in ["contextTiers", "serviceTiers", "reasoningEfforts"] {
+            XCTAssertTrue(modelControlVisible(adjustable, choices: key, saved: ""))
+        }
+    }
+
     func testReminderSQLiteReplicaPersistsAndIsolatesAccounts() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1325,44 +1346,47 @@ final class RemoteTests: XCTestCase {
         let obscured = NativeScrollSnapshot(offset: 1000, contentHeight: 2000, viewportHeight: 1000, viewportWidth: 390, viewportTop: 0, bottomInset: 100)
         XCTAssertFalse(obscured.atEnd, "Content above the composer is not the real end of the conversation")
     }
-    func testReturnDetectionPreservesPastesAutocorrectionAndUnicode() {
-        for (before, after) in [("", "\n"), ("ab", "a\nb"), ("ab", "ab\n"), ("ab", "\nab"), ("a\nb", "a\n\nb"), ("café 👨‍👩‍👧", "café\n 👨‍👩‍👧")] {
-            XCTAssertTrue(NativeChatTextEdit.isSingleReturn(before: before, after: after))
-        }
-        for (before, after) in [("a", "ab"), ("a", ""), ("", "two\nlines"), ("teh", "the\n"), ("ab", "a\n\nb"), ("a\nb", "a\nxb"), ("cafe", "café")] {
-            XCTAssertFalse(NativeChatTextEdit.isSingleReturn(before: before, after: after))
-        }
-        let long = String(repeating: "Long draft 👨‍👩‍👧 café\n", count: 500)
-        XCTAssertTrue(NativeChatTextEdit.isSingleReturn(before: long, after: long + "\n"))
-        XCTAssertFalse(NativeChatTextEdit.isSingleReturn(before: long, after: long + "x"))
-    }
-
-    @MainActor func testReplyEditorMeasuresSoftWrappingAndCapsOnNarrowAndWideLayouts() {
+    @MainActor func testReplyEditorReusesMeasurementUntilDraftChanges() {
         let view = NativeReplyTextView(); view.font = .preferredFont(forTextStyle: .body)
         view.textContainerInset = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
         view.textContainer.lineFragmentPadding = 0
         for width in [CGFloat(280), 700] {
-            view.text = "Short"
-            let short = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-            view.text = String(repeating: "A long soft wrapped draft. ", count: 100)
-            let long = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            view.applyDraft("Short", selection: nil)
+            let short = view.wrappedContentHeight(at: width)
+            view.applyDraft(String(repeating: "A long soft wrapped draft. ", count: 100), selection: nil)
+            let long = view.wrappedContentHeight(at: width)
             XCTAssertGreaterThan(long, short)
-            XCTAssertEqual(NativeReplyEditorLayout.height(contentHeight: long, screenHeight: 900, chromeHeight: 100), 350)
-            XCTAssertLessThan(NativeReplyEditorLayout.height(contentHeight: short, screenHeight: 900, chromeHeight: 100), 70)
+            XCTAssertEqual(view.wrappedContentHeight(at: width), long)
         }
     }
 
-    @MainActor func testReplyEditorKeyboardCommandsKeepShiftReturnAsText() {
-        let view = NativeReplyTextView(); view.submitOnReturn = true
-        view.text = "First line"; view.selectedRange = NSRange(location: view.text.utf16.count, length: 0)
-        var submitted = 0; view.submit = { submitted += 1 }
-        let newline = view.keyCommands!.first { $0.input == "\r" && $0.modifierFlags == .shift }!
-        XCTAssertTrue(view.canPerformAction(newline.action!, withSender: newline))
-        view.perform(newline.action!, with: newline)
-        XCTAssertEqual(view.text, "First line\n"); XCTAssertEqual(submitted, 0)
-        let send = view.keyCommands!.first { $0.input == "\r" && $0.modifierFlags.isEmpty }!
-        view.perform(send.action!, with: send)
-        XCTAssertEqual(submitted, 1); XCTAssertEqual(view.text, "First line\n")
+    @MainActor func testChatEditorReturnReplacesSelectedTextAndKeepsUnicode() {
+        let view = NativeReplyTextView()
+        let prefix = "café 👨‍👩‍👧"
+        view.applyDraft(prefix + " remove me ending", selection: NSRange(location: prefix.utf16.count, length: 10))
+        XCTAssertEqual(view.returnKeyType, .default)
+        view.insertText("\n")
+        XCTAssertEqual(view.text, prefix + "\n ending")
+        XCTAssertEqual(view.selectedRange.location, prefix.utf16.count + 1)
+        view.applyDraft("short", selection: view.selectedRange)
+        XCTAssertEqual(view.selectedRange, NSRange(location: 5, length: 0))
+    }
+
+    @MainActor func testNewChatPromptPersistsWithSavedOptionsWithoutPublishingFormUpdates() {
+        let store = RemoteStore(connection: nil), draft = NativeNewChatDraft()
+        let publications = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking { _ = store.draft("other-draft") } onChange: { publications.withLock { $0 += 1 } }
+        draft.activate(store: store, key: "setup", fields: ["model": .string("synthetic"), "providerRoute": .string("saved-source")])
+        draft.edit(" \n")
+        XCTAssertFalse(draft.hasText)
+        draft.edit("A prompt\nwith two lines")
+        XCTAssertTrue(draft.hasText)
+        XCTAssertEqual(store.draft("setup")["model"].string, "synthetic")
+        XCTAssertEqual(store.draft("setup")["providerRoute"].string, "saved-source")
+        XCTAssertEqual(store.draft("setup")["prompt"].string, "A prompt\nwith two lines")
+        XCTAssertEqual(publications.withLock { $0 }, 0)
+        draft.complete()
+        XCTAssertEqual(store.draft("setup"), .null)
     }
 
     @MainActor func testTypingDraftDoesNotPublishConversationChangesAndKeepsScopesSeparate() {
@@ -1455,6 +1479,32 @@ final class RemoteTests: XCTestCase {
         store.forget()
         try await Task.sleep(for: .milliseconds(1200))
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.cacheURL.path), "Queued cache work cannot recreate a forgotten device's history")
+    }
+
+    @MainActor func testBackgroundCacheSkipsUnchangedSnapshotsAndRetainsNewerDrafts() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("proteus-scene-cache-" + UUID().uuidString)
+        let connection = DeviceConnection(relay: "wss://relay.example.test", hostId: UUID().uuidString, deviceId: UUID().uuidString, key: RemoteCrypto.random())
+        let store = RemoteStore(connection: connection, cacheRoot: root, legacyCredentials: false)
+        defer { store.forget(); try? FileManager.default.removeItem(at: root) }
+        let draftKey = "reply:chat"
+        store.chats["chat"] = .object(["events": .array([.object(["text": .string("Earlier synthetic history")])])])
+        store.setDraft(draftKey, .string("First draft"))
+        store.activity(false)
+        store.setDraft(draftKey, .string("Latest draft"))
+        store.activity(false)
+        await store.waitForCacheWrites()
+
+        let saved = try Data(contentsOf: store.cacheURL)
+        for _ in 0..<2 { store.activity(false) }
+        await store.waitForCacheWrites()
+        XCTAssertEqual(try Data(contentsOf: store.cacheURL), saved, "The same owner snapshot must not be encrypted and written for a second scene callback")
+
+        let restored = RemoteStore(connection: connection, cacheRoot: root, legacyCredentials: false)
+        XCTAssertEqual(restored.draft(draftKey), .string("Latest draft"))
+        XCTAssertEqual(restored.chats["chat"], store.chats["chat"])
+        restored.activity(false)
+        await restored.waitForCacheWrites()
+        XCTAssertEqual(try Data(contentsOf: restored.cacheURL), saved, "Reading a saved snapshot does not make it dirty")
     }
 
     @MainActor func testBrowserProfilesKeepPersistentStoresSeparateAndDecodeLegacyDefault() async throws {
@@ -2205,6 +2255,9 @@ final class DestinationTests: XCTestCase {
         XCTAssertThrowsError(try destinations.add("invalid", label: "Another Mac")); XCTAssertEqual(destinations.destinations.count, 2)
         try destinations.forget(work.hostId)
         XCTAssertEqual(destinations.destinations.map(\.id), [personal.hostId]); XCTAssertNil(DeviceKeychain.load(hostID: work.hostId, service: service)); XCTAssertFalse(FileManager.default.fileExists(atPath: second.cacheURL.path)); XCTAssertNotNil(DeviceKeychain.load(hostID: personal.hostId, service: service))
+        // Suspension enqueues the encrypted snapshot off the main actor. Wait
+        // for that actual write before simulating a fresh process reading it.
+        await first.waitForCacheWrites()
         let restored = DestinationStore(root: root, keychainService: service)
         XCTAssertEqual(restored.selected?.draft("reply:same-id").string, "Personal draft")
         destinations.activity(false); restored.activity(false)
@@ -3769,6 +3822,8 @@ final class Nov3PerformanceTests: XCTestCase {
             apply.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
             try await Task.sleep(for: .milliseconds(1000))
         }
+        XCTAssertEqual(store.stateValue("runs").array.count, runs.count)
+        XCTAssertEqual(decode.count, 10)
         func mean(_ v: [Double]) -> Double { v.reduce(0,+) / Double(v.count) }
         print("NOV3_PROFILE bytes=\(data.count) decode_ms=\(mean(decode)) decrypt_decode_ms=\(mean(opened)) apply_ms=\(mean(apply)) apply_max_ms=\(apply.max()!)")
     }

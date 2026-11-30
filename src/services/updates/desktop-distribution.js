@@ -13,36 +13,54 @@ export function stageDesktopDistribution(inputs,output,verification={},metadata=
  const temporary=fs.mkdtempSync(path.join(path.dirname(output),'.proteus-distribution-'));
  const combined=path.join(temporary,'public');fs.mkdirSync(combined);
  const targets=new Set(),paths=new Set(),releases=[],retainedReleases=[],files=[];let version,origin;
+ const downloadPages=new Map();
+ function placeFile(row,source,bytes){
+  if(paths.has(row.path))throw Error('Distribution releases contain conflicting public paths.');
+  paths.add(row.path);
+  const destination=path.join(combined,row.path);
+  fs.mkdirSync(path.dirname(destination),{recursive:true});
+  if(bytes){
+   fs.writeFileSync(destination,bytes,{flag:'wx'});
+   files.push({path:row.path,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')});
+  }else{
+   // Both directories belong to this staging run. Move verified binaries without copying them again.
+   fs.renameSync(source,destination);files.push(row);
+  }
+ }
  try{
   for(const [index,input] of [...inputs,...retainedInputs].entries()){
    const retained=index>=inputs.length;
-   const directory=path.join(temporary,String(index)),staged=stageDesktopRelease(input,directory,verification);
-   const envelope=JSON.parse(fs.readFileSync(path.join(input,'release.json'),'utf8'));
+   const directory=path.join(temporary,String(index)),staged=stageDesktopRelease(input,directory,verification,{requireMacImage:!retained&&metadata.requireMacImages});
+   const envelope=JSON.parse(fs.readFileSync(path.join(directory,'downloads/proteus/releases',staged.releaseId,'release.json'),'utf8'));
    const release=JSON.parse(Buffer.from(envelope.payload,'base64url').toString('utf8'));
    const target=release.platform+'-'+release.arch;
-   if(targets.has(target))throw Error('Only one release per platform/architecture may be staged.');
+   const catalogKey=release.channel+'/'+target;
+   if(targets.has(catalogKey))throw Error('Only one release per platform, architecture and channel may be staged.');
    if(!retained&&version&&version!==release.version)throw Error('A distribution set must contain one release version.');
    if(retained){
     const prior=release.version.split(/[.+-]/).slice(0,3).map(BigInt),next=version.split(/[.+-]/).slice(0,3).map(BigInt);
     const difference=prior.map((part,i)=>part-next[i]).find(part=>part!==0n);
     if(difference===undefined||difference>0n)throw Error('Retained packages must precede the current release version.');
    }
-   targets.add(target);if(!retained)version=release.version;origin=staged.origin;
+   targets.add(catalogKey);if(!retained)version=release.version;origin=staged.origin;
    (retained?retainedReleases:releases).push({platform:release.platform,arch:release.arch,version:release.version,buildRevision:release.buildRevision,
     updateRelease:{channel:release.channel,releaseId:release.id,manifestDigest:createHash('sha256').update(JSON.stringify(envelope)).digest('hex')}});
    for(const row of staged.files){
-    if(paths.has(row.path))throw Error('Distribution releases contain conflicting public paths.');
-    paths.add(row.path);const destination=path.join(combined,row.path);fs.mkdirSync(path.dirname(destination),{recursive:true});
-    let bytes=fs.readFileSync(path.join(directory,row.path));
+    const source=path.join(directory,row.path);
+    let bytes;
     if(retained&&row.path==='downloads/proteus/'+release.channel+'/'+target+'.json'){
      bytes=Buffer.from(JSON.stringify({schemaVersion:1,publication:{state:'pending',version,availableVersion:release.version},releases:[envelope]},null,2)+'\n');
     }else if(retained&&row.path.endsWith('/index.html')){
-     bytes=Buffer.from(bytes.toString().replace('<main>','<main><p role="status">Proteus '+version+' is pending for this target. The download below is the retained verified '+release.version+' release.</p>'));
+     bytes=Buffer.from(fs.readFileSync(source,'utf8').replace('<main>','<main><p role="status">Proteus '+version+' is pending for this target. The download below is the retained verified '+release.version+' release.</p>'));
     }
-    fs.writeFileSync(destination,bytes,{flag:'wx'});files.push({path:row.path,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')});
+    if(row.path.endsWith('/index.html')){
+     // Channels have independent catalogs and share the architecture's first-install page.
+     if(release.channel==='stable'||!downloadPages.has(row.path))downloadPages.set(row.path,{row,source,bytes});
+    }else placeFile(row,source,bytes);
    }
   }
   if(metadata.version&&metadata.version!==version)throw Error('The named release and signed package versions differ.');
+  for(const {row,source,bytes} of downloadPages.values())placeFile(row,source,bytes);
   // Missing targets are explicitly pending. Prior signed packages survive only
   // when the publisher supplied and verified their exact immutable artifacts.
   const base=path.join(combined,'downloads/proteus');

@@ -360,7 +360,9 @@ node test/desktop-package-ui.mjs /absolute/path/to/staged/proteus
 ```
 
 `linux-current.mjs` consumes real Codex allowance with synthetic prompts, temporary files and isolated
-profiles. It covers the actual New Chat UI, shell/file approvals, native terminal input/output,
+profiles. Run it in a visible Linux desktop session. When Codex asks to write or read the test
+file, the harness waits for the operator to review the request in the disposable app window.
+It covers the actual New Chat UI, shell/file approvals, native terminal input/output,
 restart/session retention, cancellation/continuation, built-in encrypted relay pairing,
 continuation while minimized, reconnect and revocation. It does not pair or alter a real phone.
 The tab acceptance test exercises the current canonical placement/move/history/sidebar behavior.

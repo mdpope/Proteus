@@ -2,13 +2,14 @@
 // Resolve first; network/signature errors stop rather than starting a build.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import {spawn,execFileSync} from 'node:child_process';
 import {DesktopReleaseFeed} from '../src/services/updates/desktop-release-feed.js';
 import {verifyRelease,extractRelease} from '../src/services/updates/desktop-releases.js';
 import packages from '../desktop/updates/update-package.cjs';
-import {ensurePrivateHome} from '../src/shared/private-paths.cjs';
+import {ensurePrivateHome,privateTemporaryDirectory} from '../src/shared/private-paths.cjs';
 
 export async function findPublishedWindows({version,sourceCommit,channel='stable',feed=new DesktopReleaseFeed(),verify=verifyRelease}){
  if(!/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(version||'')||!/^[a-f0-9]{40,64}$/.test(sourceCommit||''))throw Error('Specify the exact version and source commit.');
@@ -18,8 +19,17 @@ export async function findPublishedWindows({version,sourceCommit,channel='stable
  if(matches.length>1)throw Error('Multiple builds match this source; choose an exact signed release before proceeding.');
  return matches[0]||null;
 }
+export function releaseTestTemp(parent=os.tmpdir()){
+ if(!path.isAbsolute(parent))throw Error('Choose an absolute --test-temp directory.');
+ const root=fs.realpathSync(parent);
+ for(let folder=root;;folder=path.dirname(folder)){
+  if(fs.existsSync(path.join(folder,'.git')))throw Error('Release test fixtures require a temporary directory outside every Git checkout. Choose --test-temp on this builder.');
+  if(folder===path.dirname(folder))break;
+ }
+ return privateTemporaryDirectory(path.join(root,'proteus-release-tests-'));
+}
 export async function buildWindowsDistribution(argv){
- const {values}=parseArgs({args:argv,options:{'source-commit':{type:'string'},output:{type:'string'},channel:{type:'string',default:'stable'},'build-if-missing':{type:'boolean'},key:{type:'string'},'npm-cli':{type:'string'},'dependencies-ready':{type:'boolean'}}});
+ const {values}=parseArgs({args:argv,options:{'source-commit':{type:'string'},output:{type:'string'},channel:{type:'string',default:'stable'},'build-if-missing':{type:'boolean'},key:{type:'string'},'npm-cli':{type:'string'},'test-temp':{type:'string'},'dependencies-ready':{type:'boolean'}}});
  if(values.key)throw Error('Builders cannot sign. Return accepted unsigned payloads to Build Mac.');
  if(process.platform!=='win32'||process.arch!=='x64')throw Error('Run native distribution on the designated Windows x64 build machine.');
  const root=fs.realpathSync(fileURLToPath(new URL('..',import.meta.url))),metadata=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
@@ -37,17 +47,19 @@ export async function buildWindowsDistribution(argv){
  const receiptFile=path.join(output,'distribution.json'),receipt={schemaVersion:1,sourceCommit,version:metadata.version,channel:values.channel,startedAt:new Date().toISOString(),resolution:'build-required',buildStarted:true,checks:[]};
  const record=(phase,extra={})=>{Object.assign(receipt,{phase,...extra});packages.atomic(receiptFile,receipt);};
  const env={...process.env,PROTEUS_PACKAGE_OUTPUT:path.join(output,'package'),PROTEUS_RELEASE_SOURCE_COMMIT:sourceCommit};
- const run=async(label,file,args)=>{
+ const run=async(label,file,args,environment=env)=>{
   record(label);const log=path.join(output,label+'.log'),fd=fs.openSync(log,'wx',0o600);
-  try{await new Promise((resolve,reject)=>{const child=spawn(file,args,{cwd:root,env,windowsHide:true,shell:false,stdio:['ignore',fd,fd]});child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(Error(label+' failed with exit '+code+'; see '+log)));});receipt.checks.push({name:label,passed:true,log});}
+  try{await new Promise((resolve,reject)=>{const child=spawn(file,args,{cwd:root,env:environment,windowsHide:true,shell:false,stdio:['ignore',fd,fd]});child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(Error(label+' failed with exit '+code+'; see '+log)));});receipt.checks.push({name:label,passed:true,log});}
   finally{fs.closeSync(fd);}
  };
+ let testTemp;
  try{
+  testTemp=releaseTestTemp(values['test-temp']);
   const npmCmd=values['npm-cli']||path.join(path.dirname(execFileSync(path.join(process.env.SystemRoot,'System32','where.exe'),['npm.cmd'],{encoding:'utf8',windowsHide:true}).trim().split(/\r?\n/)[0]),'node_modules','npm','bin','npm-cli.js');
   if(!path.isAbsolute(npmCmd)||!fs.statSync(npmCmd).isFile())throw Error('A local Node/npm build toolchain is required on the designated builder.');
   if(!values['dependencies-ready'])await run('dependencies',process.execPath,[npmCmd,'ci']);
   await run('electron-runtime',process.execPath,['scripts/prepare-electron.mjs']);
-  await run('source-tests',process.execPath,['--test','--test-timeout=120000','--test-concurrency=4',...fs.readdirSync(path.join(root,'test')).filter(name=>name.endsWith('.test.js')).sort().map(name=>'test/'+name)]);
+  await run('source-tests',process.execPath,['--test','--test-timeout=120000','--test-concurrency=4',...fs.readdirSync(path.join(root,'test')).filter(name=>name.endsWith('.test.js')).sort().map(name=>'test/'+name)],{...env,TEMP:testTemp,TMP:testTemp,TMPDIR:testTemp});
   await run('static-checks',process.execPath,[npmCmd,'run','check']);
   await run('package',process.execPath,[npmCmd,'run','package:windows']);
   const bundle=path.join(output,'package','win-unpacked'),candidate=packages.inspectPackage(bundle),names=fs.readdirSync(path.dirname(bundle));
@@ -74,5 +86,6 @@ export async function buildWindowsDistribution(argv){
   receipt.artifacts.sourceCompanion={file:companion,sha256:packages.fileDigest(companion),bytes:fs.statSync(companion).size};
   fs.rmSync(extracted,{recursive:true});record('complete',{completedAt:new Date().toISOString(),published:false,installed:false});return receipt;
  }catch(error){record('failed',{error:error.message});throw error;}
+ finally{if(testTemp)fs.rmSync(testTemp,{recursive:true,force:true,maxRetries:3});}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){try{console.log(JSON.stringify(await buildWindowsDistribution(process.argv.slice(2)),null,2));}catch(error){console.error(error.message);process.exitCode=1;}}

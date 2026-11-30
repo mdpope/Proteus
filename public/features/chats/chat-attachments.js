@@ -107,10 +107,23 @@ export function mountAttachmentPicker({key,host,textarea,provider,mediaTypes={},
   const canAttach=()=>Boolean(provider())||accepted().length>0;
   host.classList.add('chat-attachment-picker');host.dataset.attachmentKey=key;
   screenshotDestinations.set(host,{key,maxFiles,ready:()=>canAttach()&&!!textarea&&!textarea.disabled&&textarea.getClientRects().length>0});
-  const render=()=>{const items=selectedAttachments(key);host.innerHTML=`<div class="attachment-strip">${items.map((item,index)=>`<div class="attachment-chip"${item.unavailable?' data-unavailable title="Remove this attachment or attach it again."':''}><button type="button" data-attach-preview="${index}" ${item.url&&!item.unavailable?'':'disabled'}>${item.url?`<img src="${item.url}" alt="">`:'▤'} <span>${escape(item.file.name)}<small>${sizeLabel(item.file.size)}${item.unavailable?' · Unavailable':''}</small></span></button><button type="button" data-attach-remove="${index}" aria-label="Remove ${escape(item.file.name)}">×</button></div>`).join('')}</div><div class="attachment-controls"><button type="button" class="subtle attachment-add" data-attach-add aria-label="Attach files" title="Attach files" ${canAttach()?'':'disabled'}><span aria-hidden="true">＋</span></button><input type="file" multiple hidden></div>`;
-    const input=host.querySelector('input[type=file]');input.accept='';host.querySelector('[data-attach-add]').onclick=()=>input.click();input.onchange=()=>{add([...input.files]);input.value='';};
-    host.querySelectorAll('[data-attach-preview]').forEach(button=>button.onclick=()=>{const item=selectedAttachments(key)[Number(button.dataset.attachPreview)];if(item?.url)showPreview(selectedAttachments(key),item);});
-    host.querySelectorAll('[data-attach-remove]').forEach(button=>button.onclick=()=>{const list=selectedAttachments(key),[item]=list.splice(Number(button.dataset.attachRemove),1);if(item?.url)URL.revokeObjectURL(item.url);render();onChange();});
+  const strip=document.createElement('div');
+  strip.className='attachment-strip';
+  host.innerHTML=`<div class="attachment-controls"><button type="button" class="subtle attachment-add" data-attach-add aria-label="Attach files" title="Attach files" ><span aria-hidden="true">＋</span></button><input type="file" multiple hidden></div>`;
+  if(host.closest('.composer')?.contains(textarea)){
+    (textarea.closest('label')||textarea).before(strip);
+  }else{
+    host.prepend(strip);
+  }
+  const input=host.querySelector('input[type=file]'),button=host.querySelector('[data-attach-add]');
+  button.onclick=()=>input.click();
+  input.onchange=()=>{add([...input.files]);input.value='';};
+  const render=()=>{
+    const items=selectedAttachments(key);
+    button.disabled=!canAttach();
+    strip.innerHTML=`${items.map((item,index)=>`<div class="attachment-chip"${item.unavailable?' data-unavailable title="Remove this attachment or attach it again."':''}><button type="button" data-attach-preview="${index}" ${item.url&&!item.unavailable?'':'disabled'}>${item.url?`<img src="${item.url}" alt="">`:'▤'} <span>${escape(item.file.name)}<small>${sizeLabel(item.file.size)}${item.unavailable?' · Unavailable':''}</small></span></button><button type="button" data-attach-remove="${index}" aria-label="Remove ${escape(item.file.name)}">×</button></div>`).join('')}`;
+    strip.querySelectorAll('[data-attach-preview]').forEach(button=>button.onclick=()=>{const item=selectedAttachments(key)[Number(button.dataset.attachPreview)];if(item?.url)showPreview(selectedAttachments(key),item);});
+    strip.querySelectorAll('[data-attach-remove]').forEach(button=>button.onclick=()=>{const list=selectedAttachments(key),[item]=list.splice(Number(button.dataset.attachRemove),1);if(item?.url)URL.revokeObjectURL(item.url);render();onChange();});
   };
   const add=files=>{if(appendDraftAttachments(key,files,maxFiles)<files.length)notify('This reply accepts up to '+maxFiles+' attachments.');};
   const composer=host.closest('.composer,form');

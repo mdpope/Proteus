@@ -1,3 +1,20 @@
+## Nov 27 — 0.2.48 in development
+
+- Chat composers show adjustable settings for the selected model. The controls blend into the composer, with one combined menu on iPhone. Selected files and workspace references sit above the message on desktop and web.
+
+- Each desktop window restores its own sidebar pin. Quitting with a window minimized also preserves its last visible bounds and maximized state. Chat card menus open at the pointer and use the same icons as tab menus. A card’s actions button and Shift+F10 also open the menu.
+- New browser tabs requested in chat default to its current project. Explicit destinations remain available. Project names are unique within a workspace across desktop, web, iPhone and iPad.
+- iOS and iPadOS workspace names open Projects. Project names restore the last project tab. New Project and Life sheets follow theme changes, and chat composers use a larger multiline editor and compact model controls. Press Send to submit.
+
+- Review a prepared update's browser-history conflicts from the update chat. Preserve both keeps the ordered Back and Forward histories in the original project and selects the reviewed visit, even after Back. An incomplete history leaves the decision open.
+- Approved builders can move pinned source and packages over a dedicated binary connection at the speed of the link. Existing peers use the paced paired connection. A designated Windows builder can work from a verified checkout without GitHub credentials.
+- Install the native Codex and Claude runtimes from provider settings on Intel and Apple silicon Macs. Proteus verifies the download, vendor signature, architecture and startup.
+- Keep linked and adjacent Incognito tabs together until the final tab closes. Open the Page menu and change scale or site version on private tabs.
+- Open All Chats on iPhone and iPad, use compact controls with full touch targets, and find related settings together in Engine Room.
+- Reduce repeated browser profile and session lookups when many tabs are open.
+- Closing the selected tab on desktop, iOS, or the web opens the next tab to its right. At the end of a strip it opens the tab on the left.
+- On iPhone and iPad, reuse unchanged chat caches, tab history and recovery data. Closing tabs and refreshing a project now write the parts of the tab journal that changed.
+
 ## Nov 22
 
 - Start shared project or workspace Follow from either paired desktop. The window that turns it on leads, and either computer can turn it off.

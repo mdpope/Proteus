@@ -6,6 +6,10 @@ instead of copying a feature-specific variation. Platform differences must prese
 
 ## Containers and resource views
 
+- A browser tab opened by an ordinary agent chat belongs to its current project by default, including when a different window has focus. Explicit placement takes precedence. Display placement preserves the chat’s execution and access scope.
+- Each desktop window stores its sidebar pin state with its session. On iPhone and iPad, selecting a workspace opens its Projects page. Selecting a project restores its previous tab when available.
+- Project creation, renaming and moves into a workspace compare names after trimming, Unicode NFC normalization and case-insensitive comparison. An existing project keeps its ID and content when another project receives a naming error.
+
 - A resource type (scratch, reminder, browser, document, terminal) is independent of placement.
   A root tab stays at the root; project, workspace, chat and feature tabs stay in their container.
   Never infer placement from resource type, its associated project or the last sidebar selection.
@@ -18,6 +22,8 @@ instead of copying a feature-specific variation. Platform differences must prese
   session, permission boundary, draft, history and retry identity. Project association is metadata.
 
 ## Tab strips
+
+- Closing the selected tab opens the next visible tab to its right in the same strip. At the right edge, open the nearest visible tab on the left. If the strip is empty, show its parent or overview. Closing a background tab preserves the current selection. Use the displayed order after reordering, including when another client closes several tabs.
 
 - Ordinary creation appends to the end of the initiating container's strip. Explicit Add left/right,
   drag reorder and owner-supplied link placement are intentional exceptions, not new defaults.
@@ -80,8 +86,10 @@ instead of copying a feature-specific variation. Platform differences must prese
 
 Offline/error/loading pages must retain owner selection and global navigation. Compact reminder
 details support an edge swipe back to Items without closing the resource or committing edits.
-Keep upload progress inside the solid composer surface above its editing controls; budget its
-height when the keyboard is visible instead of overlaying conversation text.
+Place selected files, workspace references and upload progress above the message editor. Reserve
+their height inside the composer when the keyboard is visible. Keep Attach and Send in the footer.
+Model controls use the executing computer’s catalog and show adjustable choices for the selected
+model. Their resting backgrounds blend into the composer. Compact layouts use one options menu.
 
 ## Review and verification
 

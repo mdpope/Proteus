@@ -6,7 +6,7 @@ export async function exerciseWebDesignParity({page,origin,app,workspaceId,proje
  await page.locator('[data-starting-folder]').waitFor();await page.locator('.main').evaluate(node=>node.scrollTop=0);
  assert.equal(await page.locator('[data-workspace-home]').count(),0);
  assert.deepEqual(await page.locator('.workspace-fixed-tabs button').allTextContents(),['Projects','Chats','Tabs','Scratches','Reminders','Configuration']);
- assert.equal(await page.locator('.workspace-fixed-tabs button svg').count(),4);
+ assert.deepEqual(await page.locator('.workspace-fixed-tabs button').evaluateAll(buttons=>buttons.map(button=>button.querySelectorAll('svg').length)),[1,1,1,1,1,1]);
  assert.equal(await page.locator('.workspace-fixed-tabs [data-workspace-close]').count(),0);
  await page.screenshot({path:'/private/tmp/proteus-web-parity-configuration.png'});
  await page.goto(origin+'/engine-room?tab=sources');await page.locator('[data-source-host]').waitFor();
@@ -38,7 +38,7 @@ export async function exerciseWebDesignParity({page,origin,app,workspaceId,proje
  await page.goto(`${origin}/remote?view=workspaces&host=${host}&workspace=${workspaceId}&project=${projectId}&chat=${chatId}`);await page.locator('#remote-composer').waitFor();
  await workspace.locator(':scope > .web-group-heading [data-expand]').click();await project.locator('[data-expand]').click();
  await page.waitForFunction(()=>document.querySelector('.web-tree-item.active'));assert.equal(await project.locator('.web-tree-item.active').evaluate(node=>getComputedStyle(node).backgroundColor),'rgb(59, 72, 51)');
- const chatGeometry=await page.evaluate(()=>{const form=document.querySelector('#remote-composer').getBoundingClientRect();return{title:getComputedStyle(document.querySelector('.remote-chat-title h1')).fontSize,controls:[...document.querySelectorAll('#remote-composer select,#remote-composer button[type=submit]')].filter(node=>node.getClientRects().length).every(node=>{const box=node.getBoundingClientRect();return box.top>=form.top&&box.bottom<=form.bottom&&box.bottom<=innerHeight;}),help:getComputedStyle(document.querySelector('[data-preview-permission-help]')).backgroundColor};});assert.deepEqual(chatGeometry,{title:'29px',controls:true,help:'rgba(0, 0, 0, 0)'});assert.match(await page.locator('.remote-project-breadcrumb').textContent(),/General/);
+ const chatGeometry=await page.evaluate(()=>{const form=document.querySelector('#remote-composer').getBoundingClientRect();return{title:getComputedStyle(document.querySelector('.remote-chat-title h1')).fontSize,controls:[...document.querySelectorAll('#remote-composer select,#remote-composer button[type=submit]')].filter(node=>node.getClientRects().length).every(node=>{const box=node.getBoundingClientRect();return box.top>=form.top&&box.bottom<=form.bottom&&box.bottom<=innerHeight;}),help:getComputedStyle(document.querySelector('[data-preview-permission-help]')).backgroundColor};});assert.deepEqual(chatGeometry,{title:'27px',controls:true,help:'rgba(0, 0, 0, 0)'});assert.match(await page.locator('.remote-project-breadcrumb').textContent(),/General/);
  await page.screenshot({path:'/private/tmp/proteus-web-parity-project-chat.png'});
  assert.equal(JSON.stringify(scope()),before);assert.equal(JSON.stringify(app.engine.getRun(chatId).events),events);
 }

@@ -70,10 +70,11 @@ import Combine
         open(row)
         _ = workbench(selected)
     }
-    func close(_ id: String) {
+    func close(_ id: String, selecting successor: String? = nil) {
+        let next = successor ?? NativeContentTabProjection.successor(afterClosing: id, in: tabs.map { $0["id"].string.isEmpty ? "new" : $0["id"].string }) ?? "master"
         tabs.removeAll { ($0["id"].string.isEmpty ? "new" : $0["id"].string) == id }
         // Keep an unsaved draft when its tab is closed; a later explicit open can recover it.
-        if selected == id { selected = "master" }
+        if selected == id { selected = next }
     }
     func saved(_ row: JSON, replacing oldID: String) {
         let id = row["id"].string

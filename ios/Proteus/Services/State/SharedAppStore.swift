@@ -42,7 +42,19 @@ let nativeFixtureRelayOrigin = ""
     func profileName(_ id: String) -> String { browserProfiles.first { $0["id"].string == id }?["name"].string ?? "Unavailable profile" }
     static func persistentProfileStoreID(account: String, id: String) -> UUID { let bytes = Array(SHA256.hash(data: Data((account + "\0" + id).utf8)).prefix(16)); return UUID(uuid: (bytes[0],bytes[1],bytes[2],bytes[3],bytes[4],bytes[5],bytes[6],bytes[7],bytes[8],bytes[9],bytes[10],bytes[11],bytes[12],bytes[13],bytes[14],bytes[15])) }
 
-    @Published var browserTabs: [BrowserDescriptor] = [] { didSet { if oldValue.filter({ !$0.incognito }) != browserTabs.filter({ !$0.incognito }) { saveBrowsers(); contentTabsChanged() } } }
+    @Published var browserTabs: [BrowserDescriptor] = [] { didSet {
+        let previous = oldValue.filter { !$0.incognito }, current = browserTabs.filter { !$0.incognito }
+        if previous != current {
+            if !appliedWorkspaceTabProjections.isEmpty {
+                let previousByScope = Dictionary(grouping: previous, by: \.scope)
+                let currentByScope = Dictionary(grouping: current, by: \.scope)
+                for scope in appliedWorkspaceTabProjections.keys where previousByScope[scope] != currentByScope[scope] {
+                    appliedWorkspaceTabProjections[scope] = nil
+                }
+            }
+            saveBrowsers(); contentTabsChanged()
+        }
+    } }
     @Published private(set) var currentTeamOwner: String?
     @Published var selectedBrowser: String?
     @Published var selectedMainBrowser: String?
@@ -140,7 +152,7 @@ let nativeFixtureRelayOrigin = ""
         let result = domainContext?.objectForKeyedSubscript("tldts")?.invokeMethod("getDomain", withArguments: [host, ["allowPrivateDomains": true]])
         return result?.isString == true ? result?.toString() : host
     }
-    private func pageScaleKey(_ tab: BrowserDescriptor, url: URL) -> String? { Self.pageScaleDomain(url).map { (tab.incognito ? "incognito:" + tab.id : account + "|" + tab.profileId) + "|" + $0 } }
+    private func pageScaleKey(_ tab: BrowserDescriptor, url: URL) -> String? { Self.pageScaleDomain(url).map { (tab.incognito ? tab.privateStoreKey : account + "|" + tab.profileId) + "|" + $0 } }
     func pageScale(_ tab: BrowserDescriptor) -> Int { guard let url = tab.url.flatMap(URL.init(string:)), let key = pageScaleKey(tab, url: url) else { return 100 }; return pageScales[key] ?? 100 }
     func applyPageScale(_ id: String, url: URL) { guard let tab = browserTabs.first(where: { $0.id == id }), let key = pageScaleKey(tab, url: url) else { return }; browserViews[id]?.pageZoom = CGFloat(pageScales[key] ?? 100) / 100 }
     func adjustPageScale(_ id: String, delta: Int) {
@@ -182,13 +194,23 @@ let nativeFixtureRelayOrigin = ""
     private var contentHosts: [String: String] = [:]
     private var contentSnapshots: [String: JSON] = [:]
     private var contentSnapshotRevision = 0
+    private struct WorkspaceTabProjection: Equatable {
+        let documents: [NativeDocumentDescriptor]
+        let order: [String]
+        let owner: String?
+    }
+    private var appliedWorkspaceTabProjections: [String: WorkspaceTabProjection] = [:]
     private var tabCacheSlots = NativeTabCacheSlots()
     private var tabCacheReadError: RemoteError?
 
     private func setContentSnapshot(_ value: JSON?, in scope: String) {
         guard contentSnapshots[scope] != value else { return }
+        appliedWorkspaceTabProjections[scope] = nil
         contentSnapshots[scope] = value
         contentSnapshotRevision &+= 1
+    }
+    private func workspaceTabProjection(_ scope: String) -> WorkspaceTabProjection {
+        WorkspaceTabProjection(documents: documents(in: scope), order: chatChildOrder[scope] ?? [], owner: contentHosts[scope])
     }
     // Temporary, bounded reconciliation evidence contains no URLs, titles, text or keys.
     // This lets a guided device check distinguish a live owner read from a saved cache.
@@ -415,6 +437,8 @@ let nativeFixtureRelayOrigin = ""
         var documents: JSON = .null
         var contentSnapshots: [String: JSON] = [:]
         var ownerSnapshotReference: JSON = .null
+        var journalFields: [String: JSON] = [:]
+        var tabKey: String?
         var tabCacheError: RemoteError?
         var documentTabs: [NativeDocumentDescriptor] = []
         var conflicts: [NativeBrowserNavigationConflict] = []
@@ -466,8 +490,12 @@ let nativeFixtureRelayOrigin = ""
             guard let bytes = try? JSONEncoder().encode(value) else { return nil }
             return try? JSONDecoder().decode(type, from: bytes)
         }
-        if let documents = try? read("document-tabs.enc", aad: "proteus-mobile-document-tabs-v1") {
+        do {
+            let stored = try read("document-tabs.enc", aad: "proteus-mobile-document-tabs-v1")
+            let (documents, fields) = try NativeTabCacheSlots.loadJournal(stored, root: root, key: key)
             result.documents = documents
+            result.journalFields = fields
+            result.tabKey = key
             let reference = documents["ownerSnapshots"]
             if reference == .null {
                 result.contentSnapshots = documents["contentSnapshots"].object
@@ -482,6 +510,11 @@ let nativeFixtureRelayOrigin = ""
             }
             result.documentTabs = Array((decode(documents["tabs"], as: [NativeDocumentDescriptor].self) ?? []).prefix(100))
             result.conflicts = decode(documents["browserConflicts"], as: [NativeBrowserNavigationConflict].self) ?? []
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile && !FileManager.default.fileExists(atPath: root.appendingPathComponent("document-tabs.enc").path) {
+            // A new installation has no tab journal yet.
+        } catch {
+            result.tabCacheError = RemoteError(message: "Local tab synchronization data could not be read: " + error.localizedDescription)
+            result.error = result.tabCacheError?.message
         }
         if let history = try? read("browser-history.enc", aad: "proteus-mobile-history-v1") {
             result.legacyVisits = history["outbox"].array
@@ -507,7 +540,10 @@ let nativeFixtureRelayOrigin = ""
     private func applyStartupCaches(_ caches: StartupCaches) {
         UserDefaults.standard.removeObject(forKey: "proteus.download-history")
         error = caches.error
-        tabCacheSlots = NativeTabCacheSlots(reference: caches.ownerSnapshotReference)
+        // Inline legacy journals migrate on their first save. Reuse the verified
+        // parts of a version 2 journal immediately after a restart.
+        let journal = caches.journalFields.isEmpty ? nil : caches.documents.object.filter { $0.key != "ownerSnapshots" }
+        tabCacheSlots = NativeTabCacheSlots(reference: caches.ownerSnapshotReference, fields: caches.journalFields, journal: journal, key: caches.tabKey)
         tabCacheReadError = caches.tabCacheError
         applyDocumentTabCache(caches)
         historyCache = caches.history
@@ -697,31 +733,44 @@ let nativeFixtureRelayOrigin = ""
             if prior.allSatisfy({ currentIDs.contains($0["id"].string) }), current.map({ $0["id"] }) != prior.map({ $0["id"] }) { operations.append(.object(["action": .string("reorder"), "ids": .array(current.map { $0["id"] })])) }
             guard !operations.isEmpty else { continue }
             let pending = contentPending[scope] ?? []
-            contentPending[scope] = pending + operations.filter { !pending.contains($0) }; saveDocumentTabs()
+            let newOperations = operations.filter { !pending.contains($0) }
+            if !newOperations.isEmpty {
+                contentPending[scope] = pending + newOperations
+                saveDocumentTabs()
+            }
             Task { await flushContentTabs(scope) }
         }
     }
     func contentTabSnapshot(in scope: String) -> JSON { contentSnapshots[scope] ?? .null }
     func applyContentTabs(_ response: JSON, scope: String, afterReadingRevision: Int? = nil) {
         let cachedRevision = contentSnapshots[scope]?["revision"].int ?? -1
+        let organizational = Self.isOrganizationalScope(scope)
         // A serialized owner read may replace an older cache incarnation, but
         // never a newer snapshot applied while that read was in flight.
         guard response["revision"].int >= cachedRevision || afterReadingRevision == cachedRevision else { return }
-        if Self.isOrganizationalScope(scope), let config = contentSync[scope] {
+        if organizational, let config = contentSync[scope] {
             NativeWorkspaceNavigation.adoptOwnerChats(response["tabs"].array, navigationKey: config.kind + "-navigation:" + config.id, remote: config.remote)
         }
         let cachedBrowsers = tabs(in: scope).filter { !$0.incognito }
-        let cachedIDs = cachedBrowsers.map { $0.contentTabId ?? $0.id }
-        let ownerIDs = response["tabs"].array.filter { $0["type"].string == "browser" && $0["setup"] == .null }.map { $0["id"].string }
-        if contentSnapshots[scope] == response && localContentTabs(scope) == response["tabs"].array,
-           cachedIDs.count == Set(cachedIDs).count, Set(cachedIDs) == Set(ownerIDs) { return }
-        guard response["revision"].int >= cachedRevision || afterReadingRevision == cachedRevision else { return }
+        if contentSnapshots[scope] == response {
+            if organizational, contentPending[scope] == nil, contentRequests[scope] == nil,
+               let previous = appliedWorkspaceTabProjections[scope], previous == workspaceTabProjection(scope),
+               workspaceContentDescriptors[scope] == response["tabs"].array,
+               !browserTabs.contains(where: { $0.persist && profileAvailable($0.profileId) && !isBrowserLoaded($0.id) }) { return }
+            if !organizational {
+                let cachedIDs = cachedBrowsers.map { $0.contentTabId ?? $0.id }
+                let ownerIDs = response["tabs"].array.filter { $0["type"].string == "browser" && $0["setup"] == .null }.map { $0["id"].string }
+                if localContentTabs(scope) == response["tabs"].array,
+                   cachedIDs.count == Set(cachedIDs).count, Set(cachedIDs) == Set(ownerIDs) { return }
+            }
+        }
         applyingContent = true; defer { applyingContent = false }
-        if Self.isOrganizationalScope(scope) { workspaceContentDescriptors[scope] = response["tabs"].array }
+        if organizational { workspaceContentDescriptors[scope] = response["tabs"].array }
         var seen = Set<String>()
         let incoming = response["tabs"].array.filter { !$0["id"].string.isEmpty && seen.insert($0["id"].string).inserted }
         let ids = Set(incoming.filter { $0["type"].string == "browser" && $0["setup"] == .null }.map { $0["id"].string })
-        let existingBrowsers = tabs(in: scope).filter { !$0.incognito }
+        let existingBrowsers = cachedBrowsers
+        var retainedLocalPage = false
         let existingByOwnerID = Dictionary(existingBrowsers.map { ($0.contentTabId ?? $0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let privateLocal = Set(existingBrowsers.filter { $0.url != nil && Self.safeURL($0.url ?? "") == nil }.map(\.id))
         let pendingNavigationIDs = Set((contentPending[scope] ?? []).filter { $0["action"].string.hasPrefix("browser-") }.map { $0["tabId"].string })
@@ -751,7 +800,7 @@ let nativeFixtureRelayOrigin = ""
             let existing = existingByOwnerID[tab["id"].string]
             // Keep a live login flow local while retaining its full URLs in browsing history.
             // Retain that live view exactly once rather than appending a restored copy on refresh.
-            if let existing, keepsLocalPage(existing, owner: tab) { nextBrowsers.append(existing); continue }
+            if let existing, keepsLocalPage(existing, owner: tab) { retainedLocalPage = true; nextBrowsers.append(existing); continue }
             let localID = existing?.id ?? ("sync:" + SHA256.hash(data: Data((scope + "\0" + tab["id"].string).utf8)).map { String(format: "%02x", $0) }.joined())
             let favicon = tab["favicon"].string
             if (browserViews[localID]?.url == nil || browserViews[localID]?.url?.absoluteString == tab["url"].string),
@@ -769,6 +818,7 @@ let nativeFixtureRelayOrigin = ""
             // profile change, explicit unload or close still follows the normal lifecycle.
             let preservesLocalNavigation = tab["url"].string.isEmpty && existing?.url?.isEmpty == false
                 && existing?.profileId == profile
+            if preservesLocalNavigation { retainedLocalPage = true }
             let address = preservesLocalNavigation ? existing?.url : (tab["url"].string.isEmpty ? nil : tab["url"].string)
             let pageTitle = currentView.flatMap { view -> String? in
                 guard !view.isLoading, view.url?.absoluteString == address,
@@ -799,9 +849,15 @@ let nativeFixtureRelayOrigin = ""
         for entry in privatePositions { nextBrowsers.insert(entry.element, at: min(entry.offset, nextBrowsers.count)) }
         // Publish one coherent list so a selected child never temporarily disappears.
         if browserTabs != nextBrowsers { browserTabs = nextBrowsers }
-        for old in existingBrowsers where !nextBrowsers.contains(where: { $0.id == old.id }) {
-            unload(old.id, force: true); unloadedBrowsers.remove(old.id)
-            let replacement = nextBrowsers.first { ($0.contentTabId ?? $0.id) == (old.contentTabId ?? old.id) }?.id
+        let currentIDs = Set(nextBrowsers.map(\.id))
+        let scopeBrowsers = tabs(in: scope)
+        let localByOwner = Dictionary(scopeBrowsers.map { ($0.contentTabId ?? $0.id, $0.id) }, uniquingKeysWith: { first, _ in first })
+        let oldOrder = existingBrowsers.filter { !$0.hidden }.map(\.id)
+        for old in existingBrowsers where !currentIDs.contains(old.id) {
+            if ids.contains(old.contentTabId ?? old.id) { unload(old.id, force: true) }
+            unloadedBrowsers.remove(old.id)
+            guard scopedSelection[scope] == old.id || selectedBrowser == old.id || selectedMainBrowser == old.id else { continue }
+            let replacement = localByOwner[old.contentTabId ?? old.id] ?? NativeContentTabProjection.successor(afterClosing: old.id, in: oldOrder, survives: currentIDs.contains)
             if scopedSelection[scope] == old.id { scopedSelection[scope] = replacement }
             if selectedBrowser == old.id { selectedBrowser = replacement }
             if selectedMainBrowser == old.id { selectedMainBrowser = replacement }
@@ -811,10 +867,16 @@ let nativeFixtureRelayOrigin = ""
         for old in documents(in: scope) where old.previewSource == nil && !docIDs.contains(old.id) { documentContents.removeValue(forKey: scope + ":" + old.id); documentSessions.removeValue(forKey: scope + ":" + old.id) }
         documentTabs.removeAll { $0.chatKey == scope && $0.previewSource == nil }
         for tab in incoming where tab["type"].string == "document" { documentTabs.append(NativeDocumentDescriptor(id: tab["documentId"].string, chatKey: scope, title: tab["title"].string, mediaType: tab["mediaType"].string, customTitle: tab["customTitle"].string.isEmpty ? nil : tab["customTitle"].string, sourceChatID: tab["chatId"].string.isEmpty ? nil : tab["chatId"].string)) }
-        chatChildOrder[scope] = incoming.map { tab in tab["type"].string == "document" ? tab["documentId"].string : (tabs(in: scope).first { ($0.contentTabId ?? $0.id) == tab["id"].string }?.id ?? tab["id"].string) }
+        chatChildOrder[scope] = incoming.map { tab in tab["type"].string == "document" ? tab["documentId"].string : (localByOwner[tab["id"].string] ?? tab["id"].string) }
         setContentSnapshot(response, in: scope)
-        if Self.isOrganizationalScope(scope), let config = contentSync[scope] {
+        if organizational, let config = contentSync[scope] {
             NativeWorkspaceNavigation.adoptOwnerChats(incoming, navigationKey: config.kind + "-navigation:" + config.id, remote: config.remote)
+        }
+        // Local navigation may settle without another descriptor change. Only a
+        // complete adoption is reusable on the next unchanged owner read.
+        if organizational {
+            appliedWorkspaceTabProjections[scope] = retainedLocalPage || contentPending[scope] != nil || contentRequests[scope] != nil
+                ? nil : workspaceTabProjection(scope)
         }
         saveDocumentTabs(); saveBrowsers()
     }
@@ -1031,13 +1093,14 @@ let nativeFixtureRelayOrigin = ""
             if contentPending[scope] == nil {
                 // Membership is already authoritative. Do not leave obsolete tabs on
                 // screen while optional Back/Forward history pages wait or disconnect.
+                response = Self.retainingCompleteHistories(in: response, from: contentSnapshots[scope])
                 applyContentTabs(response, scope: scope, afterReadingRevision: readRevision)
                 guard contentSnapshots[scope]?["revision"] == response["revision"] else { return }
                 contentReadAt[scope] = Date(); recordContentRead(response, scope: scope); recordContentAttempt(scope, phase: "received")
                 let complete = try await completeNavigationLists(response, remote: remote, kind: kind, scopeID: id)
                 guard remote.connection?.hostId == host, remote.connected, contentHosts[scope] == host,
                       contentPending[scope] == nil, contentSnapshots[scope]?["revision"] == response["revision"] else { return }
-                applyContentTabs(complete, scope: scope)
+                if complete != response { applyContentTabs(complete, scope: scope) }
             }
         } catch { recordContentAttempt(scope, phase: "failed", error: error) }
     }
@@ -1093,6 +1156,35 @@ let nativeFixtureRelayOrigin = ""
         }
         result["tabs"] = .array(tabs); return .object(result)
     }
+    // The membership response can contain only a window of the current history.
+    // Keep a verified complete copy instead of writing the window and then
+    // writing the same full list again on the next polling pass.
+    static func retainingCompleteHistories(in response: JSON, from prior: JSON?) -> JSON {
+        guard let prior else { return response }
+        var tabs = response["tabs"].array
+        var previous: [String: JSON]?
+        var changed = false
+        for i in tabs.indices where tabs[i]["type"].string == "browser" {
+            let tab = tabs[i], window = tab["history"], entries = window["entries"].array
+            let total = window["total"].int, start = window["offset"].int
+            guard !entries.isEmpty, total > entries.count, start >= 0, start <= total - entries.count else { continue }
+            if previous == nil { previous = Dictionary(prior["tabs"].array.map { ($0["id"].string, $0) }, uniquingKeysWith: { first, _ in first }) }
+            guard let old = previous?[tab["id"].string], old["type"] == tab["type"], old["profileId"] == tab["profileId"], old["url"] == tab["url"] else { continue }
+            let full = old["history"], history = full["entries"].array
+            guard full["offset"].int == 0, history.count == total, Self.matchesNavigationSnapshot(full, window),
+                  history.indices.contains(full["index"].int), history[full["index"].int]["id"] == window["currentEntryId"],
+                  history[start..<(start + entries.count)].elementsEqual(entries) else { continue }
+            var row = tab.object
+            row["history"] = full
+            tabs[i] = .object(row)
+            changed = true
+        }
+        guard changed else { return response }
+        var value = response.object
+        value["tabs"] = .array(tabs)
+        return .object(value)
+    }
+
     static func matchesNavigationSnapshot(_ page: JSON, _ window: JSON) -> Bool {
         page["revision"] == window["revision"] && page["currentEntryId"] == window["currentEntryId"]
     }
@@ -1379,6 +1471,7 @@ let nativeFixtureRelayOrigin = ""
     private var documentCacheURL: URL { sharedCacheRoot.appendingPathComponent("document-tabs.enc") }
     private func applyDocumentTabCache(_ caches: StartupCaches) {
         let payload = caches.documents
+        appliedWorkspaceTabProjections.removeAll()
         documentTabs = caches.documentTabs
         browserConflicts = caches.conflicts
         contentSnapshots = caches.contentSnapshots; contentPending = payload["contentPending"].object.mapValues { $0.array }; contentRequests = payload["contentRequests"].object; contentHosts = payload["contentHosts"].object.mapValues { $0.string }
@@ -1470,7 +1563,8 @@ let nativeFixtureRelayOrigin = ""
         let previewTabs = Set(documents(in: chatKey).compactMap(\.previewTabID))
         let available = tabs(in: chatKey).filter { !$0.hidden && !previewTabs.contains($0.contentTabId ?? $0.id) }.map(\.id) + documentIDs
         let saved = chatChildOrder[chatKey] ?? []
-        return saved.filter { available.contains($0) } + available.filter { !saved.contains($0) }
+        let availableIDs = Set(available), savedIDs = Set(saved)
+        return saved.filter(availableIDs.contains) + available.filter { !savedIDs.contains($0) }
     }
     func moveChatChild(_ id: String, before targetID: String, in chatKey: String, documentIDs: [String]) {
         guard id != targetID else { return }
@@ -1535,7 +1629,17 @@ let nativeFixtureRelayOrigin = ""
     func rememberDocumentSession(_ session: NativeDocumentSession, for documentID: String, in chatKey: String) { documentSessions[chatKey + ":" + documentID] = session }
     func rememberDocument(_ tab: NativeDocumentDescriptor, content: String) { if let index = documentTabs.firstIndex(where: { $0.id == tab.id && $0.chatKey == tab.chatKey }) { documentTabs[index] = tab } else { documentTabs.append(tab) }; documentContents[tab.chatKey + ":" + tab.id] = content; chatSelectedChildren[tab.chatKey] = tab.id; saveDocumentTabs(); contentTabsChanged() }
     func renameDocument(_ id: String, title: String, in chatKey: String) { guard let index = documentTabs.firstIndex(where: { $0.id == id && $0.chatKey == chatKey }) else { return }; let tab = documentTabs[index]; documentTabs[index] = NativeDocumentDescriptor(id: tab.id, chatKey: tab.chatKey, title: String(title.prefix(200)), mediaType: tab.mediaType, parentID: tab.parentID, relativePath: tab.relativePath, customTitle: String(title.prefix(200)), previewSource: tab.previewSource, previewTabID: tab.previewTabID, previewVersion: tab.previewVersion, sourceChatID: tab.sourceChatID); saveDocumentTabs(); contentTabsChanged() }
-    func closeDocument(_ id: String, in chatKey: String) { recordContentClose("document:" + id, scope: chatKey); documentTabs.removeAll { $0.id == id && $0.chatKey == chatKey }; documentContents.removeValue(forKey: chatKey + ":" + id); documentSessions.removeValue(forKey: chatKey + ":" + id); if chatSelectedChildren[chatKey] == id { chatSelectedChildren[chatKey] = "chat" }; saveDocumentTabs(); contentTabsChanged() }
+    func closeDocument(_ id: String, in chatKey: String) {
+        if chatSelectedChildren[chatKey] == id {
+            let order = orderedChatChildren(in: chatKey, documentIDs: documents(in: chatKey).map(\.id))
+            chatSelectedChildren[chatKey] = NativeContentTabProjection.successor(afterClosing: id, in: order) ?? "chat"
+        }
+        recordContentClose("document:" + id, scope: chatKey)
+        documentTabs.removeAll { $0.id == id && $0.chatKey == chatKey }
+        documentContents.removeValue(forKey: chatKey + ":" + id)
+        documentSessions.removeValue(forKey: chatKey + ":" + id)
+        saveDocumentTabs(); contentTabsChanged()
+    }
     func removeChatWorkspace(hostID: String, chatID: String) {
         let key = "chat:\(hostID):\(chatID)"
         // Browser pages may contain independent work. Keep their descriptors and live pages in main tabs.
@@ -1876,12 +1980,21 @@ let nativeFixtureRelayOrigin = ""
         guard let tab = browserTabs.first(where: { $0.id == id }), tab.url?.isEmpty != false else { return }
         if open(nil, scope: tab.scope, afterSourceID: id, incognito: true) != nil { close(id) }
     }
-    @discardableResult func open(_ url: URL?, title: String = "New tab", scope: String = "team", profileId: String = "default", afterSourceID: String? = nil, beforeSourceID: String? = nil, background: Bool = false, incognito: Bool = false) -> String? {
+    @discardableResult func open(_ url: URL?, title: String = "New tab", scope: String = "team", profileId: String = "default", afterSourceID: String? = nil, beforeSourceID: String? = nil, background: Bool = false, incognito: Bool = false, privateSourceID: String? = nil) -> String? {
         guard ownerProjectResets[scope] == nil else { error = "Wait for this project to restore from its computer before opening a new tab."; return nil }
         guard profileAvailable(profileId) else { error = "Sign in and refresh browser profiles before opening this profile."; return nil }
         let previousSelection = selected(in: scope)
         var tab = BrowserDescriptor(id: UUID().uuidString, title: title, url: nil, scope: scope, profileId: profileId)
         tab.incognito = incognito
+        if let privateSourceID {
+            guard incognito, let source = browserTabs.first(where: { $0.id == privateSourceID && $0.incognito && $0.scope == scope }) else {
+                error = "The originating Incognito tab has closed."
+                return nil
+            }
+            tab.incognitoSessionID = source.incognitoSessionID ?? source.id
+        } else if incognito {
+            tab.incognitoSessionID = tab.id
+        }
         let scopeParts = scope.split(separator: ":", maxSplits: 2).map(String.init)
         if scopeParts.count == 3, UUID(uuidString: scopeParts[1]) != nil { tab.ownerHostId = scopeParts[1] }
         tab.openedAt = ISO8601DateFormatter().string(from: Date()); tab.lastTouchedAt = tab.openedAt; tab.lastActivityAt = tab.openedAt
@@ -2380,6 +2493,11 @@ let nativeFixtureRelayOrigin = ""
     func closeIncognitoBrowsers() { for tab in browserTabs.filter(\.incognito) { close(tab.id) } }
     func close(_ id: String) {
         guard let tab = browserTabs.first(where: { $0.id == id }) else { return }
+        let neighbor = selected(in: tab.scope) == id ? NativeContentTabProjection.successor(afterClosing: id, in: tabs(in: tab.scope).filter { !$0.hidden }.map(\.id)) : nil
+        if chatSelectedChildren[tab.scope] == id {
+            let order = orderedChatChildren(in: tab.scope, documentIDs: documents(in: tab.scope).map(\.id))
+            selectChatChild(NativeContentTabProjection.successor(afterClosing: id, in: order) ?? "chat", for: tab.scope)
+        }
         if !tab.incognito {
             let scope = tab.scope == "team" ? "team:" + (tab.ownerHostId ?? currentTeamOwner ?? "") : tab.scope == "main" ? "main:" + (tab.ownerHostId ?? "") : tab.scope
             recordContentClose(tab.contentTabId ?? id, scope: scope)
@@ -2388,18 +2506,23 @@ let nativeFixtureRelayOrigin = ""
         unload(id, force: true)
         if tab.incognito {
             browserClipboard.close(id)
-            let store = profileStores.removeValue(forKey: "incognito:" + id)
-            store?.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { }
-            pageScales = pageScales.filter { !$0.key.hasPrefix("incognito:" + id + "|") }
+            if !browserTabs.contains(where: { $0.id != id && $0.incognito && $0.privateStoreKey == tab.privateStoreKey }) {
+                let store = profileStores.removeValue(forKey: tab.privateStoreKey)
+                store?.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { }
+                pageScales = pageScales.filter { !$0.key.hasPrefix(tab.privateStoreKey + "|") }
+            }
         }
         previewCaptureTasks.removeValue(forKey: id)?.cancel(); browserArchiveTasks.removeValue(forKey: id)?.cancel()
         unloadedBrowsers.remove(id); browserTouched.removeValue(forKey: id); browserTabs.removeAll { $0.id == id }
         lastBrowserPreview[id] = nil; pendingBrowserPreviews[id] = nil; browserFavicons[id] = nil; faviconAttempts[id] = nil; browserOperations[id] = nil; originalBrowserLoads[id] = nil; explicitBrowserNavigations.remove(id); serverRedirectedBrowsers.remove(id); nativeTraversals[id] = nil; insertionOrigins[id] = nil
         for scope in chatChildOrder.keys { chatChildOrder[scope]?.removeAll { $0 == id } }
         if selected(in: tab.scope) == id {
-            if tab.scope == "main" { selectedMainBrowser = tabs(in: tab.scope).last?.id }
-            else if tab.scope == "team" { selectedBrowser = tabs(in: tab.scope).last?.id }
-            else { scopedSelection[tab.scope] = tabs(in: tab.scope).last?.id }
+            if tab.scope == "main" { selectedMainBrowser = neighbor }
+            else if tab.scope == "team" {
+                selectedBrowser = neighbor
+                if let host = currentTeamOwner { scopedSelection["team:" + host] = neighbor }
+            } else { scopedSelection[tab.scope] = neighbor }
+            saveBrowsers()
         }
     }
     func unload(_ id: String, force: Bool = false) {
@@ -2462,7 +2585,7 @@ let nativeFixtureRelayOrigin = ""
             return placeholder
         }
         guard profileAvailable(tab.profileId) else { configuration.websiteDataStore = .nonPersistent(); return WKWebView(frame: .zero, configuration: configuration) }
-        let storeKey = tab.incognito ? "incognito:" + tab.id : account + ":" + tab.profileId
+        let storeKey = tab.incognito ? tab.privateStoreKey : account + ":" + tab.profileId
         if profileStores[storeKey] == nil { profileStores[storeKey] = tab.incognito ? .nonPersistent() : tab.profileId == "default" ? .default() : WKWebsiteDataStore(forIdentifier: Self.persistentProfileStoreID(account: account, id: tab.profileId)) }
         configuration.websiteDataStore = profileStores[storeKey]!
         // Safari-like media policy. Without inline playback, iPhone WebKit plays any

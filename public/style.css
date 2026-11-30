@@ -253,3 +253,6 @@ html,body{height:100%;overflow:hidden}#app{height:100dvh;min-height:0;overflow:h
 /* Destination pickers: workspace headings read as headings, destinations as an indented list. */
 select optgroup{color:var(--proteus-accent,#c2e8a0);font-weight:700;font-size:13px;font-style:normal;letter-spacing:.01em}
 select optgroup option{color:var(--proteus-ink,#edf2ec);font-weight:400;padding-left:18px}
+
+.engine-nav-heading { color: var(--muted); font-size: .73rem; font-weight: 600; padding: .5rem .5rem .15rem; }
+.engine-nav-group { display: grid; min-width: 0; }

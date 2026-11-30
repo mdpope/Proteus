@@ -100,7 +100,7 @@ struct LifeHTTPError:Error{let status:Int;let message:String}
         super.init()
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--synthetic-life") {
-            credential=LifeCredential(origin:"https://synthetic-life.invalid",clientID:"synthetic",accessToken:"synthetic",refreshToken:"synthetic",expiresAt:Date().addingTimeInterval(3600),accountID:"synthetic-life-account",workspaceID:"1")
+            credential=LifeCredential(origin:"https://synthetic-life.invalid",clientID:"synthetic",accessToken:"synthetic",refreshToken:"synthetic",expiresAt:Date().addingTimeInterval(3600),accountID:"synthetic-life-account",workspaceID:"1",appAuthorized:ProcessInfo.processInfo.arguments.contains("--synthetic-browser-profiles"))
             profile = .object(LifeUITestProtocol.identity);connected=true
         }
         #endif

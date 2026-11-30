@@ -137,6 +137,13 @@ for(const platform of ['darwin','linux','win32'])test(platform+' signed catalog 
  const requests=[],feed=new DesktopReleaseFeed({fetch:async(url,args)=>{requests.push(url);assert.equal(args.credentials,'omit');return url.endsWith('.json')?Response.json({schemaVersion:1,releases:[signed]}):new Response(bytes);}});
  const catalog=await feed.releases({platform,arch:process.arch}),release=verifyRelease(catalog[0],{...options,platform});await feed.downloadRelease(release,path.join(root,'download'));
  assert.equal(requests[0],windowsReleaseOrigin+'/downloads/proteus/stable/'+platform+'-'+process.arch+'.json');
+ if(platform==='darwin'){
+  assert.throws(()=>stageDesktopRelease(input,output,{keys},{requireMacImage:true}),/first-install image/);
+  assert.equal(fs.existsSync(output),false);
+  const image=path.join(input,'Proteus-'+value.version+'-mac-'+(value.arch==='x64'?'intel':'arm64')+'.dmg');
+  fs.mkdirSync(image);assert.throws(()=>stageDesktopRelease(input,output,{keys}),/regular Mac disk image/);
+  fs.rmdirSync(image);assert.equal(fs.existsSync(output),false);
+ }
  const staged=stageDesktopRelease(input,output,{keys});assert.ok(staged.files.some(file=>file.path.endsWith(platform+'-'+process.arch+'.json')));assert.equal(staged.files.some(file=>file.path.includes('private-receipt')),false);
  assert.throws(()=>stageDesktopRelease(input,output,{keys}),/exists/);
 });
@@ -213,6 +220,31 @@ test('subset publication preserves signed prior platform bytes and marks them pe
  const plan=desktopPublicationPlan(output,receipt);assert.deepEqual(plan.retired.map(row=>row.id),['obsolete']);
  retireDesktopPublications(output,receipt,plan.planDigest);assert.deepEqual(plan.retained,['synthetic-darwin','synthetic-linux','synthetic-win32']);
  for(const retained of receipt.retainedReleases)assert.ok(fs.existsSync(path.join(output,'downloads/proteus/releases',retained.updateRelease.releaseId)));
+});
+
+test('a stable architecture download and its retained preview keep independent signed catalogs through retirement',t=>{
+ const {root,inputs}=distributionInputs(t),stable=inputs[0],preview=path.join(root,'prior-preview');
+ fs.cpSync(stable,preview,{recursive:true});
+ const manifest=path.join(preview,'release.json'),release=JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(manifest)).payload,'base64url'));
+ release.id='synthetic-darwin-preview';release.channel='preview';release.version='1.2.2';
+ release.artifact.path='/downloads/proteus/releases/'+release.id+'/'+release.artifact.filename;
+ const signed=envelope(release);fs.writeFileSync(manifest,JSON.stringify(signed));
+ const output=path.join(root,'two-channels'),receipt=stageDesktopDistribution([stable],output,{keys},{retainedInputs:[preview]});
+ const base=path.join(output,'downloads/proteus'),catalogName='darwin-'+process.arch+'.json';
+ const catalog=JSON.parse(fs.readFileSync(path.join(base,'preview',catalogName)));
+ assert.deepEqual(catalog.releases,[signed]);
+ assert.equal(verifyRelease(signed,{keys,platform:'darwin',arch:process.arch,channel:'preview'}).id,release.id);
+ const stableId=receipt.releases[0].updateRelease.releaseId;
+ const page=fs.readFileSync(path.join(base,'mac',process.arch,'index.html'),'utf8');
+ assert.ok(page.includes('/'+stableId+'/release.json'));assert.ok(!page.includes('/'+release.id+'/'));
+ assert.deepEqual(desktopPublicationPlan(output,receipt).retained,[stableId,release.id].sort());
+
+ // Model an independently published preview which an older stable-only receipt omitted.
+ const current=JSON.parse(fs.readFileSync(path.join(base,'current.json')));current.pendingTargets=[];
+ fs.writeFileSync(path.join(base,'current.json'),JSON.stringify(current));
+ const incomplete={...receipt,retainedReleases:[],files:receipt.files.filter(row=>!row.path.endsWith('/current.json')&&!row.path.includes('/preview/'))};
+ assert.throws(()=>desktopPublicationPlan(output,incomplete),/Retain the release advertised by preview/);
+ assert.ok(fs.existsSync(path.join(base,'releases',release.id,'release.json')));
 });
 
 test('retained platform inputs cannot bypass signature, expiry, target or version checks',t=>{

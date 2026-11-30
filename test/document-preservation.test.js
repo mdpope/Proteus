@@ -15,7 +15,7 @@ const documentId='a'.repeat(64),id='document:'+documentId;
 const document={id,type:'document',documentId,title:'Synthetic document',chatId:'origin-chat',associationChatId:'origin-chat',mediaType:'text/markdown'};
 const stale={id,type:'document',documentId,title:document.title,mediaType:document.mediaType};
 function fixture(t){
- const home=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-document-preservation-'));
+ const home=privateTemporaryDirectory(path.join(fs.realpathSync(os.tmpdir()),'proteus-document-preservation-'));
  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
  const contentTabs=new ContentTabs(home),scope={scope:'project',id:'project'};
  contentTabs.mutate({...scope,expectedRevision:0,operations:[{action:'open',tab:document},{action:'close',id:'closed-document'}]});

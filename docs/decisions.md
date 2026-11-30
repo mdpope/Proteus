@@ -1,3 +1,13 @@
+## 2026-11-27 — Controller and native-builder responsibilities
+
+The controller freezes an exact private commit. An explicitly enabled builder receives that source and returns native results over the existing encrypted connection. Both endpoints bind a ticket to the release, commit, bytes, hash, peer and direction. Builders retain their ordinary tool and folder permissions. The controller reviews returned changes in an isolated checkout and signs and publishes accepted platform artifacts. Installed consumers use the signed catalog.
+
+A prepared update owns the identities and histories needed to resolve navigation conflicts. A controller can submit a human-approved choice for the same signed update it originated when the target has granted that access. The target checks the job, window, scope, revision and conflict digest. URLs and the recovery records stay on the target.
+
+Preserving both histories binds the reviewed visit and all queued browser actions for its tab to the owner's decision. The owner verifies those entries in the copy before releasing them. Replaying later actions from that branch on the saved tab could change the history the user chose to keep. Other tabs and pending metadata retain their original operations.
+
+Related Incognito tabs share a memory-only partition. A new session or duplicate starts fresh, and the last tab releases the partition. The bundled Electron runtime supports extensions only in persistent partitions.
+
 ## 2026-11-22 — Shared resource headers and separate Claude authentication
 
 File and chat headers use the page background. On files, the path, title and metadata occupy

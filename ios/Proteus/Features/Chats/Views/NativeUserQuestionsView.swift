@@ -12,7 +12,7 @@ struct NativeUserQuestionCard: View {
     var chatID: String
     var focusRequest: UUID? = nil
     var focusChanged: (Bool) -> Void = { _ in }
-    @FocusState private var answerFocused: Bool
+    @State private var answerFocused = false
     let submit: (String, String, [String: JSON]) async throws -> Void
     @State private var answer = ""
     @State private var busy = false
@@ -37,13 +37,12 @@ struct NativeUserQuestionCard: View {
                 ForEach(question.choices, id: \.self) { choice in Button { send(choice) } label: { VStack(alignment: .leading, spacing: 3) { Text(choice); if let description = question.choiceDescriptions[choice] { Text(description).font(.caption).foregroundStyle(.secondary) } } }.buttonStyle(.bordered).disabled(busy) }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Your answer").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    TextField("", text: $answer, axis: .vertical).textFieldStyle(.plain).lineLimit(2...6)
-                        .focused($answerFocused)
-                        .modifier(ChatReturnKey(text: $answer, submit: { send(answer) })).disabled(busy)
-                        .padding(10).frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
-                        .background(NativeTheme.background, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(NativeTheme.line))
-                        .accessibilityLabel("Your answer").accessibilityIdentifier("question-answer-" + question.id)
+                    NativeGrowingReplyEditor(text: $answer, placeholder: "", isFocused: answerFocused,
+                        minimumHeight: 68, maximumHeight: 144, focusChanged: { answerFocused = $0 },
+                        accessibilityID: "question-answer-" + question.id, accessibilityName: "Your answer")
+                        .disabled(busy)
+                        .background(NativePalette.shared.color("input"), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(NativeTheme.line).allowsHitTesting(false))
                 }
                 ForEach(files) { file in HStack { Text(file.name).font(.caption); Spacer(); Button("Remove", systemImage: "xmark") { shared.draftAttachments[key]?.removeAll { $0.id == file.id }; removeAttachmentRecord(store: store, draftKey: key + "-attachments", id: file.id) }.disabled(busy) } }
                 ForEach(missingFiles, id: \.self) { file in
@@ -87,7 +86,7 @@ struct NativeUserQuestionCard: View {
         .onChange(of: answerFocused) { _, focused in focusChanged(focused) }
         .onDisappear { if answerFocused { focusChanged(false) } }
         .onChange(of: answer) { _, value in
-            var saved = store.draft(key).object; saved["answer"] = .string(value); store.setDraft(key, .object(saved))
+            var saved = store.draft(key).object; saved["answer"] = .string(value); store.setDraft(key, .object(saved), notifyObservers: false)
             #if DEBUG
             // Deliver a layout-changing owner update during each fixture edit,
             // rather than before XCTest has finished waiting for initial idle.
@@ -131,7 +130,7 @@ struct NativeUserQuestionCard: View {
     }
     private var sendButton: some View {
         Button("Send answer") { send(answer) }.buttonStyle(.bordered)
-            .disabled(busy || !missingFiles.isEmpty || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty)
+            .disabled(busy || !missingFiles.isEmpty || !nativeDraftHasText(answer) && files.isEmpty)
             .accessibilityIdentifier("question-send-" + question.id)
     }
     private func add(_ bytes: Data, name: String, mediaType: String, createdAt: String? = nil, modifiedAt: String? = nil) throws {
@@ -153,7 +152,7 @@ struct NativeUserQuestionCard: View {
     }
     private func send(_ value: String) {
         guard !busy, missingFiles.isEmpty, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
-        submitted = value; answer = value
+        submitted = value; answer = value; answerFocused = false
         if !files.isEmpty && store.draft(key)["attempt"] == .null { confirm = true }
         else { Task { await deliver(value) } }
     }

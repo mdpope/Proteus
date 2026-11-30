@@ -98,10 +98,13 @@ final class NativeBrowserNavigationTests: XCTestCase {
         let scope = "workspace:11111111-1111-4111-8111-111111111111:private-fixture"
         let first = try XCTUnwrap(shared.open(nil, scope: scope, incognito: true))
         let second = try XCTUnwrap(shared.open(nil, scope: scope, afterSourceID: first, incognito: true))
+        let linked = try XCTUnwrap(shared.open(nil, scope: scope, beforeSourceID: first, incognito: true, privateSourceID: first))
+        let linkedTab = try XCTUnwrap(shared.browserTabs.first { $0.id == linked })
         let one = shared.webView(try XCTUnwrap(shared.browserTabs.first { $0.id == first }))
         let two = shared.webView(try XCTUnwrap(shared.browserTabs.first { $0.id == second }))
         let store = one.configuration.websiteDataStore
         XCTAssertFalse(store.isPersistent); XCTAssertFalse(two.configuration.websiteDataStore.isPersistent)
+        XCTAssertTrue(store === shared.webView(linkedTab).configuration.websiteDataStore)
         XCTAssertFalse(store === two.configuration.websiteDataStore)
         let cookie = try XCTUnwrap(HTTPCookie(properties: [.domain: "private-marker.invalid", .path: "/", .name: "private", .value: "one", .secure: "TRUE"]))
         await store.httpCookieStore.setCookie(cookie)
@@ -113,11 +116,14 @@ final class NativeBrowserNavigationTests: XCTestCase {
         XCTAssertTrue(shared.historyOutbox.isEmpty); XCTAssertTrue(shared.contentPending[scope]?.isEmpty != false)
         XCTAssertNil(shared.browserPreviewKey(first)); XCTAssertNil(shared.adjacentPageImage(first, back: true))
         shared.applyContentTabs(.object(["revision": .number(1), "tabs": .array([])]), scope: scope)
-        XCTAssertEqual(shared.browserTabs.map(\.id), [first, second])
+        XCTAssertEqual(shared.browserTabs.map(\.id), [linked, first, second])
         shared.persistBrowser(first, enabled: true)
         XCTAssertFalse(try XCTUnwrap(shared.browserTabs.first { $0.id == first }).persist)
         shared.close(first)
         XCTAssertFalse(shared.browserTabs.contains { $0.id == first }); XCTAssertFalse(shared.isBrowserLoaded(first))
+        let siblingCookies = await store.httpCookieStore.allCookies()
+        XCTAssertEqual(siblingCookies.count, 1)
+        shared.close(linked)
         for _ in 0..<50 { if await store.httpCookieStore.allCookies().isEmpty { break }; try await Task.sleep(for: .milliseconds(20)) }
         let remainingCookies = await store.httpCookieStore.allCookies(); XCTAssertTrue(remainingCookies.isEmpty)
         shared.persistForBackground(); XCTAssertNil(shared.flushCachedState())
@@ -365,9 +371,15 @@ final class NativeNov11Tests: XCTestCase {
     }
     @MainActor func testConnectionHoldDefersBackgroundDisconnectUntilReleased() {
         let store = RemoteStore(connection: nil, cacheRoot: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), legacyCredentials: false)
-        let release = store.holdConnection()
+        store.connected = true
+        let first = store.holdConnection()
+        let last = store.holdConnection()
         store.activity(false)
-        release(); release() // Releasing twice is harmless.
+        XCTAssertTrue(store.connected)
+        first(); first()
+        XCTAssertTrue(store.connected)
+        last()
+        XCTAssertFalse(store.connected)
     }
     func testHumanTimeFormatsInstantsAndKeepsInvalidText() {
         XCTAssertFalse(NativeHumanTime.text("2026-11-11T19:10:05.583Z").contains("T19:10"))

@@ -19,7 +19,7 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
     let records: [NativeContentTab]
     @Binding var selected: String
     let selectRecord: (String) -> Void
-    let closeRecord: (String) -> Void
+    let closeRecord: (String, String) -> Void
     var addRecord: (() -> Void)? = nil
     @ViewBuilder let master: () -> Master
     @ViewBuilder let detail: (String) -> Detail
@@ -92,7 +92,10 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
         .task(id: storageKey) { restore(); syncOverview() }
         .onChange(of: children) { old, current in
             if areaActive {
-                if old.contains(where: { $0.id == selected && $0.kind == "browser" }), !current.contains(where: { $0.id == selected }) { choose("master") }
+                if old.contains(where: { $0.id == selected }), !current.contains(where: { $0.id == selected }) {
+                    let available = Set(current.map(\.id))
+                    choose(NativeContentTabProjection.successor(afterClosing: selected, in: old.map(\.id), survives: available.contains) ?? "master")
+                }
                 reconcileOrder(current.map(\.id))
             }
             syncOverview()
@@ -147,10 +150,11 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
     }
     private func close(_ id: String) {
         guard !pinnedRecordIDs.contains(id) else { return }
+        let neighbor = NativeContentTabProjection.successor(afterClosing: id, in: children.map(\.id))
         if browsers.contains(where: { $0.id == id }) { shared.close(id) }
         else if documents.contains(where: { $0["tabID"].string == id }) { documents.removeAll { $0["tabID"].string == id } }
-        else { closeRecord(id) }
-        order.removeAll { $0 == id }; if selected == id { choose("master") }; save()
+        else { closeRecord(id, neighbor ?? "master"); return }
+        order.removeAll { $0 == id }; if selected == id { choose(neighbor ?? "master") }; save()
     }
     private func addBrowser(profile: String = "default", incognito: Bool = false) { if let id = shared.open(nil, scope: scope, profileId: profile, afterSourceID: selected, incognito: incognito) { selected = id } }
     private func reconcileOrder(_ ids: [String]) {

@@ -7,6 +7,22 @@ export function placeTabAfter(tabs, id, sourceId) {
   tabs.splice(tabs.indexOf(source) + 1, 0, tab);
   return true;
 }
+// A successful placement makes its navigation reachable without selecting the
+// moved resource or changing either container's remembered child.
+export function revealTabDestination(tabs,destination) {
+  const place=destination?.type==='workspace'?destination:tabs.find(tab=>tab.id===destination?.parentId);
+  if(place?.type!=='workspace')return;
+  place.hidden=false;place.navigationClosed=false;
+  if(!place.projectId)return;
+  const host=place.hostId||'local';
+  let root=tabs.find(tab=>tab.type==='workspace'&&!tab.projectId&&tab.workspaceId===place.workspaceId&&(tab.hostId||'local')===host);
+  if(!root){
+    root={id:'workspace:'+host+':'+place.workspaceId,type:'workspace',workspaceId:place.workspaceId,label:place.workspaceName||'Workspace',workspacePage:'projects'};
+    if(host!=='local')Object.assign(root,{hostId:host,hostName:place.hostName});
+    tabs.push(root);
+  }
+  root.hidden=false;root.navigationClosed=false;
+}
 export function destinationSections(tabs,{excludeId,runs=[],catalog,workspaces=[]}={}){
  const recent=tab=>Math.max(0,...[tab.lastTouchedAt,tab.info?.lastTouchedAt,runs.find(run=>run.id===(tab.runId||tab.id))?.updatedAt,tab.openedAt,...(tab.type==='workspace'?tabs.filter(child=>child.parentId===tab.id).flatMap(child=>[child.lastTouchedAt,child.info?.lastTouchedAt]):[])].map(value=>Date.parse(value)||0));
  const eligible=tabs.filter(tab=>tab.id!==excludeId&&['workspace','run','remote-run'].includes(tab.type));

@@ -221,8 +221,48 @@ test('two desktops isolate catalogs, runs and authorization across encrypted res
 for(const name of ['Alpha','Beta']){const h=path.join(home,name),cwd=path.join(h,'workspace');fs.mkdirSync(cwd,{recursive:true});fs.writeFileSync(path.join(cwd,'AGENTS.md'),'# '+name+' instructions');atomicJSON(path.join(h,'settings.json'),{schemaVersion:1,provider:'rehearsal',model:'',timezone:'UTC',workspace:{cwd,additionalDirectories:[]},skillDirectories:[],mcpServers:{}});const app=await startServer({home:h,port:0,timers:false});apps.push(app);await app.remote.configure({enabled:true,mode:'external',label:name,relayURL:url,publicURL:url,relayToken:token});await until(()=>app.remote.status==='online');await peers.pair((await app.remote.pairing()).code,name);}
 const [a,b]=apps.map(app=>app.remote.config.hostId);assert.deepEqual(peers.list().map(p=>p.label),['Alpha','Beta']);const stored=fs.readFileSync(peers.file);assert.ok(!stored.includes(Buffer.from('Alpha')));assertPrivate(peers.file,0o600);assert.ok(!JSON.stringify(peers.list()).includes('deviceId'));assert.ok(!JSON.stringify(peers.list()).includes('key'));
 await assert.rejects(peers.request(a,'chat.start',{prompt:'must not run'}),/Reconnecting/);await peers.connect(a);await peers.connect(b);const sa=(await peers.request(a,'sync')).state,sb=(await peers.request(b,'sync')).state;assert.ok(sa.context.workspaces[0].cwd.includes('Alpha'));assert.ok(sb.context.workspaces[0].cwd.includes('Beta'));assert.ok(!JSON.stringify(sa.context).includes('/Beta/'));
+// Existing pairing authorizes each direction. Only the pinned release bytes use the binary channel.
+const {ReleaseTransfers,prepareTransfer,transferRoot}=await import('../src/services/updates/release-transfer.js');
+const releaseStore=new ReleaseTransfers(transferRoot(apps[1].home)),deviceId=apps[0].remote.config.devices[0].id;
+const payload=Buffer.alloc(530000,8),releaseFile=path.join(home,'release.bin');fs.writeFileSync(releaseFile,payload);
+for(const send of [true,false]){
+ const pin={transferId:crypto.randomUUID(),version:'0.2.48',sourceCommit:'a'.repeat(40),kind:send?'source-bundle':'native-package',bytes:payload.length,sha256:(await import('node:crypto')).createHash('sha256').update(payload).digest('hex')};
+ await prepareTransfer(releaseStore.root,pin,{direction:send?'send':'receive',peer:a,file:send?releaseFile:undefined});
+ await prepareTransfer(transferRoot(apps[0].home),pin,{direction:send?'receive':'send',peer:deviceId,file:send?undefined:releaseFile});
+ const remote=args=>peers.request(a,'release.artifact',args);
+ await assert.rejects(remote({action:'status',transferId:pin.transferId}),/Enable release package transfers/);
+ apps[0].remote.setReleaseAccess(deviceId,true);
+ const actions = [];
+ const control = args => { actions.push(args.action); return remote(args); };
+ const transfer = () => releaseStore.exchange(a, pin.transferId, control, () => peers.releaseConnection(a));
+ const status = () => remote({action:'status', transferId:pin.transferId});
+ assert.equal((await status()).transport, 'release.bulk.v1');
+ if (send) {
+   const receiver = apps[0].remote.releaseTransfers(), command = receiver.command.bind(receiver);
+   const hook = t.mock.method(receiver, 'command', async (...args) => {
+     const result = await command(...args);
+     if (args[3] && args[1].action === 'write') apps[0].remote.setReleaseAccess(deviceId, false);
+     return result;
+   });
+   await assert.rejects(transfer());
+   hook.mock.restore();
+   await assert.rejects(status(), /Enable release package transfers/);
+   assert.ok(Array.isArray(await peers.request(a, 'runs.list', {offset:0, limit:1})));
+   await until(() => receiver.bulkSessions.size === 0);
+   apps[0].remote.setReleaseAccess(deviceId, true);
+   const partial = await status();
+   assert.ok(partial.offset > 0 && partial.offset < pin.bytes);
+   assert.equal(partial.verified, false);
+ }
+ const result = await transfer();
+ assert.equal(result.sha256, pin.sha256);
+ assert.equal(result.verified, true);
+ assert.ok(actions.includes('open-bulk'));
+ assert.ok(!actions.includes('read') && !actions.includes('write'), 'Interactive RPC carries no artifact chunks.');
+ apps[0].remote.setReleaseAccess(deviceId,false);
+}
 const inventory=await peers.request(a,'integrations.list');assert.ok(Array.isArray(inventory.configurations));assert.ok(Array.isArray(inventory.consumers));await assert.rejects(peers.request(a,'integrations.check',{id:'unselected'}),/Unsupported desktop peer command/);await assert.rejects(peers.request(a,'integrations.recover',{id:'unselected'}),/Unsupported desktop peer command/);
-const workspaceId=sa.context.defaultWorkspaceId,deviceId=apps[0].remote.config.devices[0].id;
+const workspaceId=sa.context.defaultWorkspaceId;
 await assert.rejects(peers.request(a,'files.roots',{workspaceId}),/Workspace file viewing/i);
 apps[0].remote.setWorkspaceFileAccess(deviceId,[workspaceId]);
 const files=await peers.request(a,'files.roots',{workspaceId});

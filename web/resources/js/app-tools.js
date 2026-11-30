@@ -87,7 +87,20 @@ async function renderBrowser(){
     if(!document.querySelector('#browser-home'))return;
     document.querySelector('#browser-open [name=engine]').value=state.preferences.searchEngine;
     document.querySelector('#browser-links').innerHTML=listLinks(state.links);bindDeleteLinks(document.querySelector('#browser-links'));
-    const search=document.querySelector('#history-search').value,target=document.querySelector('#browser-history');try{const result=await defaultMacRequest('browser.history.query',{query:search,limit:100});if(document.querySelector('#history-search')?.value!==search)return;target.innerHTML=(result.items||[]).map(item=>`<p>${externalLink(item.url,item.title)} <small>${e(localDateTime(item.visitedAt))}</small></p>`).join('')||'<p>No matching history.</p>';}catch(error){target.textContent=error.message;}
+    await renderBrowserHistory();
+}
+let browserHistoryRead = 0;
+async function renderBrowserHistory() {
+    const target = document.querySelector('#browser-history'), input = document.querySelector('#history-search');
+    if (!target || !input) return;
+    const request = ++browserHistoryRead, query = input.value;
+    try {
+        const result = await defaultMacRequest('browser.history.query', {query, limit: 100});
+        if (request !== browserHistoryRead || input.value !== query) return;
+        target.innerHTML = (result.items || []).map(item => `<p>${externalLink(item.url, item.title)} <small>${e(localDateTime(item.visitedAt))}</small></p>`).join('') || '<p>No matching history.</p>';
+    } catch (error) {
+        if (request === browserHistoryRead) target.textContent = error.message;
+    }
 }
 function openWebBrowser(event){
     event.preventDefault();const values=Object.fromEntries(new FormData(event.target)),q=values.query.trim();let url;
@@ -162,12 +175,19 @@ if(document.querySelector('#team-tools,#browser-home,#engine-room')){
         navigateEngine();
     });
     window.addEventListener('popstate',()=>{if(document.querySelector('#engine-room')){engineTab=engineTabFromURL();navigateEngine();}});
-    document.querySelector('#history-search')?.addEventListener('input',renderBrowser);
+    document.querySelector('#history-search')?.addEventListener('input',renderBrowserHistory);
     document.querySelector('#browser-open')?.addEventListener('submit',openWebBrowser);
     const address=document.querySelector('#browser-open [name=query]');if(address){bindWebRecents(address);address.focus({preventScroll:true});}
     document.querySelector('#browser-save-link')?.addEventListener('submit',action(async event=>{await appRequest('/links','POST',Object.fromEntries(new FormData(event.target)));event.target.reset();await reload();}));
     document.addEventListener('proteus:default-status',event=>{const target=document.querySelector('#default-mac-status');if(target){target.textContent=event.detail.message;target.title=computerDescription(event.detail);}if(engineTab==='resources'&&event.detail.status!=='connected'){const resource=document.querySelector('#resource-data');if(resource)resource.textContent=event.detail.message;}});
-    document.addEventListener('proteus:default-connected',()=>{if(['resources','integrations','history','logs'].includes(engineTab))void renderEngine();});
+    document.addEventListener('proteus:default-connected',()=>{
+        if (address) {
+            void renderBrowserHistory();
+            // The focused list queried before the encrypted connection was ready.
+            if (address.getAttribute('aria-expanded') === 'true') address.dispatchEvent(new Event('input'));
+        }
+        if(['resources','integrations','history','logs'].includes(engineTab))void renderEngine();
+    });
     document.addEventListener('proteus:usage',event=>{usage=event.detail;if(engineTab==='usage')void renderEngine();});
     void reload().catch(error=>notice(error.message));
 }

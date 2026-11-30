@@ -12,16 +12,16 @@ import {validateProvenance} from '../desktop/updates/build-provenance.cjs';
 const roots=['.github/','desktop/','public/','src/','schemas/','templates/','relay/','scripts/','native/','ios/','web/','test/','docs/'];
 const top=new Set(['package.json','package-lock.json','README.md','AGENTS.md','CHANGELOG.md','.gitignore']);
 const digest=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const allowed=file=>typeof file==='string'&&!path.posix.isAbsolute(file)&&!file.includes('\\')&&!file.split('/').some(part=>!part||part==='..'||part==='.')&&(top.has(file)||roots.some(prefix=>file.startsWith(prefix)))&&!/(^|\/)\.env(?!\.example$)/.test(file)&&!/(^|\/)(vendor|node_modules|storage|DerivedData|xcuserdata)(\/|$)/.test(file);
+export const allowedSourceFile=file=>typeof file==='string'&&!path.posix.isAbsolute(file)&&!file.includes('\\')&&!file.split('/').some(part=>!part||part==='..'||part==='.')&&(top.has(file)||roots.some(prefix=>file.startsWith(prefix)))&&!/(^|\/)\.env(?!\.example$)/.test(file)&&!/(^|\/)(vendor|node_modules|storage|DerivedData|xcuserdata)(\/|$)/.test(file);
 function sourceFile(root,file){
- if(!allowed(file))throw Error('Unsupported source entry: '+file);
+ if(!allowedSourceFile(file))throw Error('Unsupported source entry: '+file);
  const source=path.join(root,file);
  if(!fs.lstatSync(source).isFile()||path.relative(fs.realpathSync(source),source)!=='')throw Error('Unsupported source entry: '+file);
  return source;
 }
 export function sourceFiles(root,{provenance}={}){
  root=fs.realpathSync(root);
- const candidates=execFileSync('git',['ls-files','-z','--cached','--others','--exclude-standard'],{cwd:root,encoding:'utf8'}).split('\0').filter(allowed);
+ const candidates=execFileSync('git',['ls-files','-z','--cached','--others','--exclude-standard'],{cwd:root,encoding:'utf8'}).split('\0').filter(allowedSourceFile);
  const files=new Set(candidates.filter(file=>fs.existsSync(path.join(root,file)))),generated=[];
  if(provenance){
   validateProvenance(provenance);

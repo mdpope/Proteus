@@ -12,8 +12,8 @@ const workspace = path.join(home, 'workspace'); fs.mkdirSync(workspace);
 const screenshot = process.env.PROTEUS_SCREENSHOT || path.join(os.tmpdir(), 'proteus-linux-desktop.png');
 fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ schemaVersion: 1, provider: 'codex', model: '', timezone: 'UTC', workspace: { cwd: workspace, additionalDirectories: [] }, skillDirectories: [], mcpServers: {} }));
 const executablePath = process.argv[2] ? path.resolve(process.argv[2]) : undefined;
-const until = async (fn, label) => {
-  const end = Date.now() + 120_000;
+const until = async (fn, label, timeout = 120_000) => {
+  const end = Date.now() + timeout;
   while (!await fn()) { if (Date.now() > end) throw new Error('Timed out: ' + label); await new Promise(r => setTimeout(r, 200)); }
 };
 let app, client;
@@ -48,15 +48,27 @@ try {
   if (model.controls.reasoningEfforts.includes('low')) await setup.locator('select[id$="-model-effort"]').selectOption('low');
   await setup.locator('textarea[id$="-prompt"]').fill('Synthetic Linux acceptance test in this disposable workspace. Use a shell command to write exactly LINUX_TOOL_OK to linux-tool.txt, read it back, then reply LINUX_FILE_OK. Do not use network access or inspect files outside this workspace.');
   await setup.locator('[data-chat-setup-submit]').click();
-  let approvals = 0;
+  const approvalRequests = new Set();
   await until(async () => {
     const [run] = await state(); if (!run) return false;
-    if (run.status === 'awaiting_input') { assert.equal(run.pending.type, 'permission'); await page.locator('#approve').click(); approvals++; }
+    if (run.events.some(event => event.data?.permission?.decision === 'deny')) {
+      throw new Error('The file-test permission request was denied.');
+    }
+    if (run.status === 'awaiting_input') {
+      assert.equal(run.pending.type, 'permission');
+      if (!approvalRequests.has(run.pending.id)) {
+        approvalRequests.add(run.pending.id);
+        console.log('Review the file-test permission request in the disposable Proteus window.');
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    if (run.status === 'cancelled') throw new Error('The live file test was cancelled.');
     if (run.status === 'failed') throw new Error('Codex turn failed: ' + JSON.stringify(run.events.filter(e => e.role === 'system')));
     return run.status === 'completed';
-  }, 'Codex file tool and approval UI');
+  }, 'Codex file tool and human review', 60 * 60_000);
   assert.equal(fs.readFileSync(path.join(workspace, 'linux-tool.txt'), 'utf8').trim(), 'LINUX_TOOL_OK');
   const [first] = await state(); assert.ok(first.session); assert.ok(first.usage.observed);
+  const approvals = first.events.filter(event => event.data?.permission?.automatic === false && event.data.permission.decision !== 'deny').length;
   assert.ok(first.events.some(e => e.role === 'assistant' && e.text.includes('LINUX_FILE_OK')));
   checks.push('real Codex shell/file execution, streamed result and observed usage');
   if (approvals) checks.push('native approval accepted through desktop UI');
@@ -124,7 +136,7 @@ try {
   await app.evaluate(({ app }, deviceId) => process.mainModule.require(app.getAppPath() + '/desktop/main.cjs').getService().remote.revoke(deviceId), device.id);
   await until(() => client.failure === 'revoked', 'device revocation'); checks.push('Linux tray activation and device revocation');
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ passed: true, executable: executablePath ? 'packaged' : 'development', model: model.id, approvals, checks, screenshot }));
+  console.log(JSON.stringify({ passed: true, executable: executablePath ? 'packaged' : 'development', model: model.id, approvals, approvalRequests: approvalRequests.size, checks, screenshot }));
 } finally {
   client?.close(); if (app) await app.close(); fs.rmSync(home, { recursive: true, force: true });
 }

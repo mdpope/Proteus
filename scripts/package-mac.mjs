@@ -22,7 +22,9 @@ const appleReview=process.env.PROTEUS_APPLE_REVIEW==='1';
 if(appleReview&&desktopPreview)throw new Error('Choose Apple review or design preview, not both.');
 const appBundleId=desktopPreview?'org.proteusapp.proteus.design-preview':appleReview?'org.proteusapp.review.proteus.desktop':'org.proteusapp.proteus.desktop';
 const appName=desktopPreview?'Proteus Design Preview':'Proteus';
+const distribution = process.env.PROTEUS_MAC_DISTRIBUTION === '1';
 const signingIdentity = process.env.PROTEUS_MAC_SIGN_IDENTITY || '-';
+if(distribution&&(unsigned||signingIdentity==='-'))throw Error('Distribution requires an existing Developer ID Application identity.');
 const includeScreenshotShare = !unsigned && signingIdentity !== '-';
 if (process.platform !== 'darwin') throw new Error('Build the Mac application on macOS.');
 if (!unsigned) {
@@ -47,7 +49,7 @@ for (const size of [16, 32, 128, 256, 512]) for (const scale of [1, 2]) {
 const icon = path.join(output.directory, 'Proteus.icns');
 execFileSync('iconutil', ['-c', 'icns', iconset, '-o', icon]);
 await import('./build-terminal.mjs');
-const buildInputPaths=['package.json','package-lock.json','scripts/package-mac.mjs','scripts/apple-session.py','scripts/desktop-build.mjs','scripts/desktop-package-output.mjs','scripts/build-cache-lock.mjs','scripts/build-terminal.mjs','scripts/prepare-pty.mjs','scripts/prepare-extensions.mjs','ios/Proteus/Assets.xcassets/AppIcon.appiconset/AppIcon.png',...screenshotShareInputs];
+const buildInputPaths=['package.json','package-lock.json','scripts/package-mac.mjs','scripts/mac-distribution.mjs','scripts/apple-session.py','scripts/desktop-build.mjs','scripts/desktop-package-output.mjs','scripts/build-cache-lock.mjs','scripts/build-terminal.mjs','scripts/prepare-pty.mjs','scripts/prepare-extensions.mjs','ios/Proteus/Assets.xcassets/AppIcon.appiconset/AppIcon.png',...screenshotShareInputs];
 const {runtimeFiles,buildInputs,verifySource,verifyCopied}=createDesktopSnapshot(root,buildInputPaths);
 const dirty=Boolean(execFileSync('git',['status','--porcelain','--',...Object.keys(runtimeFiles),...buildInputPaths],{cwd:root,encoding:'utf8'}).trim());
 const sourceIdentity=createProvenance({runtimeFiles,buildInputs,gitHead,dirty,appBundleId});
@@ -86,6 +88,7 @@ for (const directory of bundles) {
   const bundle = path.join(directory, appName+'.app');
   // Packager can warn and continue after a signing failure. Never publish a
   // successful receipt or rotate a verified cache generation for that output.
+  if(distribution){const {hardenMacPackage}=await import('./mac-distribution.mjs');await hardenMacPackage(bundle,signingIdentity);}
   if(!unsigned)execFileSync('codesign', ['--verify', '--deep', '--strict', bundle], {stdio:'pipe'});
   verifySource();verifyCopied(path.join(bundle,'Contents/Resources/app'));
   const sourceMetadata=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));

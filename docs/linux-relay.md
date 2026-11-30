@@ -26,6 +26,10 @@ Provider execution, workspace access and approvals remain on that host. The rela
 does not expose a general HTTP command API or an MCP server. An adapter is needed
 to expose its operations as Codex tools.
 
+## Release builds
+
+The regular protocol budgets 32 MB of encrypted traffic per client and 128 MB across a host per ten seconds. Dedicated release transfers use separate binary WebSockets on this relay. The owner admits a single prepared artifact after checking the pairing's release permission. A short-lived, one-use ticket lets the paired controller join. Artifact data uses a fresh end-to-end encryption key and its own connection. Senders respond to TCP backpressure and receivers verify the pinned length and SHA-256. The relay bounds frames, buffers and simultaneous channels. No per-second release bandwidth setting is required.
+
 ## Pair Linux as a client of an existing host
 
 1. On the destination host, open **Remote access → Create pairing code**. An

@@ -15,6 +15,54 @@ const port=await new Promise(resolve=>{const server=net.createServer();server.li
 const origin=`http://127.0.0.1:${port}`,relayToken=secret(),relay=await startRelay({port:0,token:relayToken,allowedClientOrigins:[origin]}),relayURL=`ws://127.0.0.1:${relay.port}`;
 const db=path.join(home,'test.sqlite');fs.writeFileSync(db,'',{mode:0o600});const env={...process.env,APP_ENV:'testing',APP_DEBUG:'false',APP_URL:origin,APP_KEY:'base64:'+randomBytes(32).toString('base64'),DB_CONNECTION:'sqlite',DB_DATABASE:db,DB_URL:'',LARAVEL_STORAGE_PATH:storage,CACHE_STORE:'array',SESSION_DRIVER:'file',QUEUE_CONNECTION:'sync',MAIL_MAILER:'array',PROTEUS_BROWSER_RELAY_URL:relayURL};
 let php,browser,page,phpOutput='';const apps=[],errors=[],httpBodies=[],frames=[];
+async function exerciseOwnerBrowserHistory(page, owner, origin) {
+ const historyPage = await page.context().newPage();
+ try {
+  const host = owner.remote.config.hostId;
+  const now = Date.now();
+  await owner.browserHistory.record({events:Array.from({length:24}, (_, i) => ({
+   eventId:'web-recent-'+i, url:'https://example.test/recent-'+i, title:'Recent '+i,
+   sourceHostId:host, visitedAt:new Date(now - (24-i)*1000).toISOString()
+  }))});
+  await page.evaluate(async hostId => {
+   const result = await fetch('/app-api/preferences',{method:'PUT',headers:{
+    'Content-Type':'application/json','Accept':'application/json','X-CSRF-TOKEN':document.querySelector('meta[name=csrf-token]').content,
+    'X-Proteus-Account':document.body.dataset.browserAccount
+   },body:JSON.stringify({defaultMacId:hostId})});
+   if (!result.ok) throw Error('Could not select the fixture history owner.');
+  },host);
+  await historyPage.goto(origin+'/browser-home');
+  const latest = historyPage.locator('#browser-history a[href="https://example.test/recent-23"]');
+  await latest.waitFor();
+  assert.match(await latest.innerText(),/Recent 23/);
+  const address = historyPage.locator('#browser-open [name=query]');
+  await address.press('Escape');
+  await address.click();
+  const panel = historyPage.locator('.browser-recents');
+  await panel.getByRole('option').first().waitFor();
+  assert.equal(await panel.getByRole('option').count(),20);
+  assert.match(await panel.getByRole('option').first().innerText(),/Recent 23/);
+  assert.ok(await panel.evaluate(el=>el.scrollHeight>el.clientHeight));
+  for (const width of [1440,390]) {
+   await historyPage.setViewportSize({width,height:844});
+   assert.ok(await historyPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+   const button = await historyPage.locator('#browser-open button').boundingBox();
+   assert.ok(button.y+button.height<=(await panel.boundingBox()).y+1);
+  }
+  await address.press('Escape');
+  assert.equal(await panel.isVisible(),false);
+  const url = 'https://example.test/from-web-history-test';
+  await historyPage.context().route(url,route=>route.fulfill({contentType:'text/html',body:'Recorded synthetic visit'}));
+  await address.fill(url);
+  const opened = historyPage.context().waitForEvent('page');
+  await historyPage.locator('#browser-open button').click();
+  const popup = await opened;
+  await popup.getByText('Recorded synthetic visit').waitFor();
+  await popup.close();
+  await historyPage.locator('#browser-history a[href="https://example.test/from-web-history-test"]').waitFor();
+  assert.equal((await owner.browserHistory.query({query:'from-web-history-test'})).items[0]?.url,url);
+ } finally { await historyPage.close(); }
+}
 async function run(){try{
  execFileSync('php',['artisan','migrate','--force','--no-interaction'],{cwd:path.join(root,'web'),env,stdio:'pipe'});
  const seed=path.join(home,'seed.php');fs.writeFileSync(seed,`<?php\nrequire $argv[1].'/vendor/autoload.php';$app=require $argv[1].'/bootstrap/app.php';$app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap();$workspace=App\\Models\\Workspace::factory()->create();$user=App\\Models\\User::factory()->create(['name'=>'Remote test owner','email'=>'remote@example.test','password'=>'Synthetic-test-password-1','current_workspace_id'=>$workspace->id,'two_factor_confirmed_at'=>now(),'two_factor_secret'=>encrypt('JBSWY3DPEHPK3PXP'),'two_factor_recovery_codes'=>encrypt(json_encode(['synthetic-recovery-code','second-synthetic-login-code']))]);App\\Models\\Membership::create(['workspace_id'=>$workspace->id,'user_id'=>$user->id,'role'=>'owner']);`);
@@ -35,6 +83,12 @@ async function run(){try{
  const expiredInvite=await apps[0].remote.pairing(),expiredCapsule=JSON.parse(Buffer.from(new URL(expiredInvite.code).searchParams.get('data'),'base64url'));expiredCapsule.expiresAt='2000-01-01T00:00:00Z';const expiredCode='proteus://pair?data='+Buffer.from(JSON.stringify(expiredCapsule)).toString('base64url');await page.locator('#remote-pair-panel').evaluate(node=>node.open=true);await page.locator('#remote-pair-code').fill(expiredCode);await page.locator('#remote-pair-form button').click();await page.getByText('Pairing expired or is invalid. Generate a fresh code on the computer.',{exact:true}).waitFor();assert.equal(await page.locator('#remote-pair-code').inputValue(),expiredCode);
  apps[0].liveBrowser=new LiveBrowser({list:()=>[{id:'synthetic-tab',title:'Synthetic live page',agentControlling:true}],current:()=>true,capture:async()=>({revision:1,width:800,height:600,image:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='})});
  await pair(0,'Studio Desktop',true);apps[0].remote.setBrowserAccess(apps[0].remote.config.devices[0].id,true);
+ if(process.env.PROTEUS_TEST_BROWSER_HISTORY_ONLY==='1'){
+  await exerciseOwnerBrowserHistory(page,apps[0],origin);
+  assert.deepEqual(errors,[]);
+  console.log('PASS authenticated browser history, twenty recent visits, mobile layout and recorded popup');
+  return;
+ }
  if(process.env.PROTEUS_TEST_MNEMOSYNE_ONLY==='1'){
   for(const [index,owner]of apps.entries()){
    const pipelineRoot=path.join(home,'mnemosyne-'+index);fs.mkdirSync(pipelineRoot);owner.omi.getSettings=()=>({...owner.omi.defaults,pipelineRoot,workerPath:path.join(pipelineRoot,'missing-worker'),configPath:path.join(pipelineRoot,'missing-config'),automationRoot:path.join(pipelineRoot,'automations'),workflowRoot:path.join(pipelineRoot,'policy')});owner.omi.launchdProbe=async()=>({state:index?'unloaded':'loaded'});
@@ -97,6 +151,7 @@ async function run(){try{
  apps[0].remote.setDocumentAccess(apps[0].remote.config.devices[0].id,true);
  assert.match(await page.locator('#web-provider-usage').innerText(),/Choose a Default computer/);
  await page.evaluate(async hostId=>{const response=await fetch('/app-api/preferences',{method:'PUT',headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-TOKEN':document.querySelector('meta[name=csrf-token]').content,'X-Proteus-Account':document.body.dataset.browserAccount},body:JSON.stringify({defaultMacId:hostId})});if(!response.ok)throw new Error('Default preference failed');},apps[0].remote.config.hostId);await page.reload();
+ await exerciseOwnerBrowserHistory(page,apps[0],origin);
  await page.locator('#web-provider-usage').waitFor();await page.waitForFunction(()=>document.querySelector('#web-provider-usage').textContent.includes('70%'));
  assert.equal(await page.locator('#provider-usage-rows .provider-usage-row').count(),3);
  assert.doesNotMatch(await page.locator('#web-provider-usage').innerText(),/Studio Desktop/);
@@ -129,7 +184,7 @@ async function run(){try{
  await page.locator('#remote-composer [name=prompt]').fill('Synthetic navigation draft');await page.locator('[data-shell-nav=team]').click();await page.locator('#team-tools').waitFor();await page.locator('#shell-add-menu summary').click();await page.locator('[data-shell-create=chat]').click();await page.locator('#remote-composer').waitFor();assert.equal(await page.locator('#remote-composer [name=prompt]').inputValue(),'Synthetic navigation draft');assert.ok(!(await page.evaluate(()=>JSON.stringify({...sessionStorage}))).includes('Synthetic navigation draft'));
  const newSurface=page.locator('.remote-new-chat .new-chat-composer');assert.ok(await newSurface.count());
  await page.locator('#remote-attachment-picker').setInputFiles([1,2,3,4].map(i=>({name:'layout-'+i+'.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lKkAAAAASUVORK5CYII=','base64')})));
- for(const width of [1440,580]){await page.setViewportSize({width,height:1000});const measured=await newSurface.evaluate(surface=>{const footer=surface.querySelector('.remote-composer-primary'),f=footer.getBoundingClientRect(),a=surface.querySelector('#remote-attach').getBoundingClientRect(),b=surface.querySelector('button[type=submit]').getBoundingClientRect(),t=surface.querySelector('textarea').getBoundingClientRect();return {inside:b.right<=f.right+1&&b.left>=f.left,spread:Math.abs(a.top+a.height/2-b.top-b.height/2),editor:t.height};});assert.ok(measured.inside&&measured.spread<3&&measured.editor>=160,JSON.stringify(measured));}
+ for(const width of [1440,580]){await page.setViewportSize({width,height:1000});const measured=await newSurface.evaluate(surface=>{const footer=surface.querySelector('.remote-composer-primary'),f=footer.getBoundingClientRect(),a=surface.querySelector('#remote-attach').getBoundingClientRect(),b=surface.querySelector('button[type=submit]').getBoundingClientRect(),t=surface.querySelector('textarea').getBoundingClientRect();return {inside:b.right<=f.right+1&&b.left>=f.left,spread:Math.abs(a.top+a.height/2-b.top-b.height/2),editor:t.height,aboveEditor:surface.querySelector('.remote-attachment-strip').getBoundingClientRect().bottom<=t.top+1};});assert.ok(measured.inside&&measured.aboveEditor&&measured.spread<3&&measured.editor>=160,JSON.stringify(measured));}
  await page.screenshot({path:path.join(os.tmpdir(),'proteus-web-newchat-attachments.png')});await page.setViewportSize({width:1440,height:1000});await page.evaluate(()=>{for(let attempt=0;attempt<300&&document.querySelector('[data-attachment-remove]');attempt++)document.querySelector('[data-attachment-remove]').click();if(document.querySelector('[data-attachment-remove]'))throw Error('Attachment removal did not settle');});
  await page.locator('#remote-composer .remote-composer-setup summary').click();await page.locator('#remote-composer [name=name]').fill('Personal test');await page.locator('#remote-composer [name=prompt]').fill('Personal synthetic confidential prompt');await page.locator('#remote-composer button[type=submit]').click();await page.locator(':is(#remote-answer:visible, .user-question-card form)').waitFor();
  await page.setViewportSize({width:1840,height:1180});
@@ -185,8 +240,8 @@ async function run(){try{
  const readingBefore=await page.locator('.remote-messages').evaluate(pane=>{pane.scrollTop=620;const first=[...pane.querySelectorAll('[data-event-anchor]')].find(node=>node.getBoundingClientRect().bottom>pane.getBoundingClientRect().top);return {key:first.dataset.eventAnchor,offset:first.getBoundingClientRect().top-pane.getBoundingClientRect().top};});
  namedRun.events.splice(1,0,{id:'synthetic-insert-above',role:'assistant',text:'Inserted above the reading position.',at:new Date().toISOString()});apps[0].engine.persist(namedRun);apps[0].remote.changed();await page.getByText('Inserted above the reading position.',{exact:true}).waitFor();
  const readingAfter=await page.locator('.remote-messages').evaluate(pane=>{const first=[...pane.querySelectorAll('[data-event-anchor]')].find(node=>node.getBoundingClientRect().bottom>pane.getBoundingClientRect().top);return {key:first.dataset.eventAnchor,offset:first.getBoundingClientRect().top-pane.getBoundingClientRect().top};});assert.equal(readingAfter.key,readingBefore.key);assert.ok(Math.abs(readingAfter.offset-readingBefore.offset)<5,JSON.stringify({readingBefore,readingAfter}));assert.equal(await page.locator('#remote-composer [name=prompt]').inputValue(),'Synthetic draft retained during refresh');assert.equal(await page.locator('.remote-chat-details').evaluate(node=>node.open),false);
- const chatLayout=()=>page.evaluate(()=>{const rect=selector=>document.querySelector(selector).getBoundingClientRect(),attach=rect('#remote-attach'),model=rect(getComputedStyle(document.querySelector('#remote-composer .model-options')).display==='none'?'#remote-composer [name=model]':'#remote-composer .model-options'),send=rect('#remote-composer button[type=submit]');return{bodyScroll:document.body.scrollHeight,documentScroll:document.documentElement.scrollHeight,viewport:innerHeight,paneScroll:document.querySelector('.remote-messages').scrollHeight,paneClient:document.querySelector('.remote-messages').clientHeight,headerTop:Math.round(rect('.remote-chat-title').top),composerBottom:Math.round(rect('#remote-composer').bottom),tabGap:Math.round(rect('.remote-inner-tabs').top-rect('.shell-tabbar').bottom),tabLeftGap:Math.round(rect('.remote-inner-tabs').left-rect('.shell-workspace').left),attachRight:attach.right,modelLeft:model.left,modelRight:model.right,sendLeft:send.left,actionRowSpread:Math.max(attach.top+attach.height/2,model.top+model.height/2,send.top+send.height/2)-Math.min(attach.top+attach.height/2,model.top+model.height/2,send.top+send.height/2),lifecycleBackground:getComputedStyle(document.querySelector('#remote-chat-archive')).backgroundColor};});
- const layout=await chatLayout();assert.ok(layout.paneScroll>layout.paneClient*4,JSON.stringify(layout));assert.ok(layout.documentScroll<layout.viewport+250,JSON.stringify(layout));assert.ok(layout.headerTop>=0&&layout.composerBottom<=layout.viewport,JSON.stringify(layout));assert.ok(Math.abs(layout.tabGap)<=2&&Math.abs(layout.tabLeftGap)<=2,JSON.stringify(layout));assert.ok(layout.attachRight<layout.modelLeft&&layout.modelRight<layout.sendLeft&&layout.actionRowSpread<8,JSON.stringify(layout));assert.equal(layout.lifecycleBackground,'rgba(0, 0, 0, 0)');await page.screenshot({path:path.join(home,'proteus-web-0.2.1-chat.png')});
+ const chatLayout=()=>page.evaluate(()=>{const rect=selector=>document.querySelector(selector).getBoundingClientRect(),attach=rect('#remote-attach'),model=[...document.querySelectorAll('#remote-composer .model-options,#remote-composer [name=model]')].find(node=>node.getClientRects().length)?.getBoundingClientRect(),send=rect('#remote-composer button[type=submit]');return{bodyScroll:document.body.scrollHeight,documentScroll:document.documentElement.scrollHeight,viewport:innerHeight,paneScroll:document.querySelector('.remote-messages').scrollHeight,paneClient:document.querySelector('.remote-messages').clientHeight,headerTop:Math.round(rect('.remote-chat-title').top),composerBottom:Math.round(rect('#remote-composer').bottom),tabGap:Math.round(rect('.remote-inner-tabs').top-rect('.shell-tabbar').bottom),tabLeftGap:Math.round(rect('.remote-inner-tabs').left-rect('.shell-workspace').left),attachRight:attach.right,modelVisible:!!model,modelLeft:model?.left??send.left,modelRight:model?.right??attach.right,sendLeft:send.left,actionRowSpread:Math.max(...[attach,model,send].filter(Boolean).map(box=>box.top+box.height/2))-Math.min(...[attach,model,send].filter(Boolean).map(box=>box.top+box.height/2)),lifecycleBackground:getComputedStyle(document.querySelector('#remote-chat-archive')).backgroundColor};});
+ const layout=await chatLayout();assert.equal(layout.modelVisible,namedRun.schedule.provider!=='rehearsal');assert.ok(layout.paneScroll>layout.paneClient*4,JSON.stringify(layout));assert.ok(layout.documentScroll<layout.viewport+250,JSON.stringify(layout));assert.ok(layout.headerTop>=0&&layout.composerBottom<=layout.viewport,JSON.stringify(layout));assert.ok(Math.abs(layout.tabGap)<=2&&Math.abs(layout.tabLeftGap)<=2,JSON.stringify(layout));assert.ok(layout.attachRight<layout.modelLeft&&layout.modelRight<layout.sendLeft&&layout.actionRowSpread<8,JSON.stringify(layout));assert.equal(layout.lifecycleBackground,'rgba(0, 0, 0, 0)');await page.screenshot({path:path.join(home,'proteus-web-0.2.1-chat.png')});
  await page.setViewportSize({width:390,height:844});await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{window.scrollTo(0,0);resolve();}))));const mobileLayout=await chatLayout();assert.ok(mobileLayout.headerTop>=0&&mobileLayout.composerBottom<=mobileLayout.viewport,JSON.stringify(mobileLayout));assert.ok(Math.abs(mobileLayout.tabGap)<=2&&Math.abs(mobileLayout.tabLeftGap)<=2,JSON.stringify(mobileLayout));assert.ok(mobileLayout.attachRight<mobileLayout.modelLeft&&mobileLayout.modelRight<mobileLayout.sendLeft&&mobileLayout.actionRowSpread<8,JSON.stringify(mobileLayout));await page.screenshot({path:path.join(home,'proteus-web-0.2.1-chat-mobile.png')});
  await page.setViewportSize({width:390,height:500});await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await page.locator('#remote-composer [name=prompt]').focus();await page.locator('#remote-composer').evaluate(form=>form.scrollIntoView({block:'end'}));const keyboardLayout=await page.evaluate(()=>({viewport:innerHeight,textareaTop:document.querySelector('#remote-composer [name=prompt]').getBoundingClientRect().top,composerBottom:document.querySelector('#remote-composer').getBoundingClientRect().bottom}));assert.ok(keyboardLayout.textareaTop>=0&&keyboardLayout.composerBottom<=keyboardLayout.viewport+1,JSON.stringify(keyboardLayout));
  await page.setViewportSize({width:390,height:844});await page.getByRole('link',{name:'Proteus Home'}).click();await page.locator('.sidebar [data-shell-nav=home]').waitFor({state:'visible'});await page.locator(namedSelector).click();await page.locator('#remote-composer [name=prompt]').waitFor();await page.setViewportSize({width:1440,height:1000});
@@ -250,13 +305,14 @@ async function run(){try{
  await page.locator('[data-shell-nav=chats]').click();await page.locator('#chat-index-rows').waitFor();await page.locator(`#chat-index-rows [data-run="${run.id}"]`).waitFor({state:'detached'});
  assert.equal(await page.getByRole('switch',{name:'Show Archived'}).count(),1);await page.locator('#chat-index-show-archived').check();await page.locator(`#chat-index-rows [data-run="${run.id}"]`).waitFor();
  assert.equal(await page.locator(`#chat-index-rows [data-run="${run.id}"]`).getAttribute('data-lifecycle'),'true');await page.locator(`#chat-index-rows [data-run="${run.id}"]`).focus();await page.keyboard.press('Shift+F10');assert.equal(await page.locator('#chat-index-menu').isHidden(),false);await page.getByRole('menuitem',{name:'Unarchive chat'}).waitFor();await page.keyboard.press('Escape');assert.equal(await page.locator('#chat-index-menu').isHidden(),true);
- await page.locator(`#chat-index-rows [data-run="${run.id}"]`).click({button:'right'});apps[0].remote.changed();await page.waitForTimeout(500);assert.equal(await page.locator('#chat-index-menu').isHidden(),false);await page.getByRole('menuitem',{name:'Unarchive chat'}).click();await page.locator(`#chat-index-rows [data-run="${run.id}"]`).waitFor();
+ await page.locator(`#chat-index-rows [data-run="${run.id}"]`).click({button:'right'});apps[0].remote.changed();await page.waitForTimeout(500);assert.equal(await page.locator('#chat-index-menu').isHidden(),false);assert.equal(await page.locator('#chat-index-menu button:visible').count(),await page.locator('#chat-index-menu button:visible svg.menu-icon').count());await page.getByRole('menuitem',{name:'Unarchive chat'}).click();await page.locator(`#chat-index-rows [data-run="${run.id}"]`).waitFor();
  await page.locator('#chat-index-show-archived').uncheck();await page.locator(`#chat-index-rows [data-run="${run.id}"]`).click();page.once('dialog',dialog=>dialog.accept());await page.locator('#remote-chat-delete').click();await page.locator('#chat-index-rows').waitFor();assert.equal(await page.locator(`#chat-index-rows [data-run="${run.id}"]`).count(),0);assert.equal(await page.locator(`[data-shell-chat="${run.id}"]`).count(),0);
  await page.locator('#shell-add-menu summary').click();await page.locator('[data-shell-create=chat]').click();await page.locator('#remote-composer [data-provider-route]').selectOption('copilot');await page.locator('#remote-composer [name=model]').selectOption('synthetic');
  await page.locator('#remote-composer [name=prompt]').fill('Retain draft across context choices');
  assert.equal(await page.locator('#remote-composer [name=contextTier]').isVisible(),false);
  await page.locator('#remote-composer [name=model]').selectOption('synthetic-flexible');
  await page.locator('#remote-composer [name=contextTier]').waitFor({state:'visible'});
+ assert.equal(await page.locator('#remote-composer [name=model]').evaluate(select=>getComputedStyle(select).backgroundColor),'rgba(0, 0, 0, 0)');
  await page.locator('#remote-composer [name=contextTier]').selectOption('long_context');
  await page.locator('#remote-composer [name=model]').selectOption('synthetic');
  await page.locator('#remote-composer [name=contextTier]').waitFor({state:'hidden'});

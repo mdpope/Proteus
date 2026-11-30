@@ -20,7 +20,15 @@ export async function exerciseChatIndex(page,apps){
  await page.locator('#remote-composer [name=prompt]').fill('Synthetic main tab draft');
  await page.locator('[data-shell-nav=chats]').click();await tab.locator('a').click();assert.equal(await page.locator('#remote-composer [name=prompt]').inputValue(),'Synthetic main tab draft');
  await page.screenshot({path:path.join(os.tmpdir(),'proteus-web-main-chat-tab.png'),fullPage:true});
- await tab.locator('button').click();await page.locator('#chat-index-rows').waitFor();assert.equal(await tab.count(),0);
+ const neighbor=await tab.evaluate(active=>{
+  const visible=[...active.parentElement.querySelectorAll('.shell-tab[data-order-index]')];
+  const i=visible.indexOf(active),next=visible[i+1]||visible[i-1];
+  return next?.dataset.shellChat?{id:next.dataset.shellChat,host:next.dataset.shellChatHost}:null;
+ });
+ await tab.locator('button').click();await tab.waitFor({state:'detached'});
+ if(neighbor)await page.locator(`[data-shell-chat="${neighbor.id}"][data-shell-chat-host="${neighbor.host}"] a[aria-current=page]`).waitFor();
+ await page.locator('[data-shell-nav=chats]').click();
+ await page.locator('#chat-index-rows').waitFor();
  await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.screenshot({path:path.join(os.tmpdir(),'proteus-web-chat-index-mobile.png'),fullPage:true});
  await page.setViewportSize({width:1440,height:1000});
 }

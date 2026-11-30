@@ -14,6 +14,13 @@ test('turn controls follow advertised choices and clear incompatible options onl
  for(const contextTiers of [undefined,[],[{id:'default'}],[{id:'default',promptTokens:200000}]])assert.equal(modelControlVisible({contextTiers},'contextTier','default'),false);
  const controls={reasoningEfforts:['high'],contextTiers:[{id:'default'},{id:'long_context'}],serviceTiers:[{id:'fast'}]};
  assert.equal(modelControlVisible(controls,'contextTier','default'),true);
+ for(const [key,saved] of [['reasoningEffort','high'],['serviceTier','fast'],['contextTier','long_context']]){
+   assert.equal(modelControlVisible(controls,key,''),true);
+   assert.equal(modelControlVisible({reasoningSupported:false,contextTiers:[{id:'default',promptTokens:200000}],serviceTiers:[]},key,saved),false);
+ }
+ assert.equal(modelControlVisible({serviceTiers:[{id:'standard'}]},'serviceTier',''),false);
+ assert.equal(modelControlVisible({contextTiers:[{id:'default'}]},'serviceTier','fast'),false);
+
  assert.equal(modelControlVisible({},'contextTier','saved-future'),true,'saved options remain reviewable before a model change');
  assert.deepEqual(optionsForModelChange(controls,{reasoningEffort:'high',contextTier:'long_context',serviceTier:'fast'}),{reasoningEffort:'high',contextTier:'long_context',serviceTier:'fast'});
  assert.deepEqual(optionsForModelChange({contextTiers:[{id:'default'}]},{reasoningEffort:'high',contextTier:'long_context',serviceTier:'fast'}),{reasoningEffort:'',contextTier:'default',serviceTier:''});

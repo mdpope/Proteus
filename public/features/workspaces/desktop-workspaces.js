@@ -1,3 +1,5 @@
+import {availableProjectName} from '../../shared/navigation/project-names.js';
+import {revealTabDestination} from '../../shared/navigation/tab-placement.js';
 import {showMoveMenu,projectMoveGroups} from '../../shared/navigation/move-menu.js';
 import {previewEnabled,renderPreviewWorkspace,renderPreviewCollection,openPreviewChat,movePreviewChat,projectIcon} from '../../shared/navigation/desktop-preview.js';
 import {reconcileIndexedChat} from '../chats/chats-index.js';
@@ -57,12 +59,13 @@ export async function loadWorkspaceOwnerTabs(hostId,projectId){
  owner.projectTabs??={};owner.projectTabs[projectId]=result;return result;
 }
 export function openWorkspace(row,page){remember(row);page??=row.hostId&&row.hostId!=='local'?(catalogs.get(row.hostId)?.workspaceProjects?'projects':'chats'):previewEnabled(ui.state)?'projects':'chats';const id=key(row.hostId,row.id);const existing=ui.state.tabs.find(t=>t.id===id);const tab={id,type:'workspace',workspaceId:row.id,label:row.name,hostName:row.hostName||computerName(ui.state.data.hostName),...(row.hostId&&row.hostId!=='local'?{hostId:row.hostId}:{}),workspacePage:page,hidden:false,navigationClosed:false};if(existing)Object.assign(existing,tab);ui.openTab(tab);ui.state.tab=id;ui.render();}
-export function openRemoteProject(hostId,project,{select=true}={}){
+export function openRemoteProject(hostId,project,{select=true,reveal=select}={}){
  const owner=catalogs.get(hostId),workspace=owner?.context.workspaces.find(row=>row.id===project?.workspaceId);
  if(!project||!workspace||hostId==='local')throw Error('This project is unavailable on its owning computer.');
  const workspaceID=key(hostId,workspace.id);if(!ui.state.tabs.some(tab=>tab.id===workspaceID))ui.state.tabs.push({id:workspaceID,type:'workspace',workspaceId:workspace.id,hostId,hostName:owner.hostName,label:workspace.name,workspacePage:'projects'});
  const id=`project:${hostId}:${project.id}`,old=ui.state.tabs.find(tab=>tab.id===id),tab={...(old||{}),id,type:'workspace',hostId,hostName:owner.hostName,workspaceId:workspace.id,workspaceName:workspace.name,projectId:project.id,projectName:project.name,label:project.name,workspacePage:old?.workspacePage||'chats',hidden:false,navigationClosed:false};
  if(old)Object.assign(old,tab);else ui.state.tabs.push(tab);
+ if(reveal)revealTabDestination(ui.state.tabs,old||tab);
  if(select)ui.openTab(tab);return old||tab;
 }
 export function openWorkspaceChat(parent,row){if(previewEnabled(ui.state)&&!parent.hostId&&openPreviewChat({...row,workspaceId:parent.workspaceId,projectId:row.projectId||parent.projectId}))return;const runId=row.chatId||row.runId||row.id,hostId=parent.hostId;
@@ -177,7 +180,7 @@ async function updateRemoteProjects(owner,args){
 function remoteProjectDialog(owner,workspaceId,project){
  const expectedRevision=owner.workspaceProjects.revision;let busy=false;
  ui.showDialog(`<form data-dialog-submit><h2>${project?'Rename project':'New project'}</h2><p class="note">On ${esc(owner.hostName)}</p><label>Name<input id="peer-project-name" maxlength="200" value="${esc(project?.name||'')}"></label><button type="button" id="close-dialog">Cancel</button><button type="submit" id="dialog-submit">${project?'Rename':'Create project'}</button></form>`,async()=>{
-  if(busy)throw Error('Project update is already in progress.');const name=$('#peer-project-name').value.trim();if(!name)throw Error('Enter a project name.');busy=true;
+  if(busy)throw Error('Project update is already in progress.');const name=availableProjectName(owner.workspaceProjects,workspaceId,$('#peer-project-name').value,project?.id);busy=true;
   try{const before=new Set(owner.workspaceProjects.projects.map(row=>row.id)),next=await updateRemoteProjects(owner,{action:project?'rename':'create',workspaceId,...(project?{projectId:project.id}:{}),name,expectedRevision});const created=project?next.projects.find(row=>row.id===project.id):next.projects.find(row=>row.workspaceId===workspaceId&&!before.has(row.id));if(created)openRemoteProject(owner.hostId,created);}
   finally{busy=false;}
  });
@@ -251,6 +254,7 @@ async function moveRemoteProjectChat(row,owner){
   try{
    const result=await projectMutation(owner.hostId,'chat.move',{id:runId,workspaceId:project.workspaceId,projectId:project.id,expectedUpdatedAt:run.updatedAt,expectedRevision:catalog.revision});
    owner.workspaceProjects=result.memberships?result:await request(owner.hostId,'projects.get');
+   openRemoteProject(owner.hostId,project,{select:false,reveal:true});
    const membership=owner.workspaceProjects.memberships?.[runId]||result;
    reconcileIndexedChat({...row,...membership,hostId:owner.hostId,chatId:runId,local:false});
    if(selected&&selected.id===ui.state.tab)ui.restoreMoveSource(sourceParent,fallback);

@@ -91,8 +91,7 @@ Apple development identity when building on the designated Mac to retain a stabl
 designated requirement across updates. Identity selection applies only to this package command;
 no certificate, provisioning profile or Xcode signing setting is changed. Ad-hoc builds can
 require renewed macOS file-access approval after code changes. The two GitHub Copilot runtime binaries keep their
-verified GitHub Developer ID signatures. The default requires no Apple development certificate and neither mode changes signing on another Mac. It is not a notarized distributable release. Developer ID signing,
-notarization, automatic updates and login-item installation remain in the backlog.
+verified GitHub Developer ID signatures. The default requires no Apple development certificate and neither mode changes signing on another Mac. Use the named-release distribution mode below for notarized first installs.
 
 Run state remains in the same Proteus application-data directory. The package contains app code
 and production dependencies, including the Copilot runtime, not user chats, credentials, or
@@ -130,3 +129,9 @@ The host completes provider/engine shutdown, ends event streams and closes remai
 sockets before waiting for the listener to finish. An unfinished client request cannot retain the
 runner lock indefinitely. Regression tests cover partial headers/body, idle keep-alive sockets,
 connection/lock cleanup and starting a new host with the same disposable application directory.
+
+## Nov 27 first-install release
+
+On the designated Mac, build the clean source at the selected commit with `PROTEUS_MAC_DISTRIBUTION=1`, `PROTEUS_MAC_SIGN_IDENTITY` set to the existing compatible Developer ID Application certificate, and a distinct private `PROTEUS_PACKAGE_OUTPUT` per architecture. Use the correct Node architecture and locked dependencies. Distribution mode preserves the vendor-signed Copilot runtime, retains embedded entitlements, applies the hardened runtime and verifies the Developer ID and secure timestamp. Run the packaged acceptance test for the exact resulting application.
+
+On the signing Mac, `node scripts/mac-distribution.mjs --app ABS_PROTEUS_APP --image UNUSED_DMG --identity DEVELOPER_ID --profile NOTARY_PROFILE` uses the configured Keychain profile. It notarizes and staples the app and image, checks Gatekeeper, and verifies the mounted app and Applications shortcut. Use that accepted app for the update archive and record both hashes. The installed application's existing signing team determines compatibility for upgrades. Run the guided Codex and Claude setup on a clean Intel profile, then qualify an actual subscription-backed chat on hardware. Ordinary end users need neither Node nor Homebrew to install the app or these providers.

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "2026-11-27",
+  "name": "Nov 27",
+  "version": "0.2.48",
+  "status": "open",
+  "openedOn": "2026-11-27",
+  "plan": "docs/2026-11-27-release-plan.md",
+  "implementation": "docs/releases/2026-11-27/implementation.md",
+  "rollout": "docs/releases/2026-11-27/rollout.md",
+  "closeout": "docs/releases/2026-11-27/closeout.md",
+  "sourceCommit": "4be086e2010e25e7672d9752a204f8143ceb67e9",
+  "ios": {
+    "sourceCommit": "72753e0788417a6699d7b015caf33f01de17eb3f",
+    "build": "2611.27.5"
+  }
+}

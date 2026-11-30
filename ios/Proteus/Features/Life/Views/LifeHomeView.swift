@@ -99,7 +99,7 @@ struct LifeHomeView: View {
                     }
                 }
                 Section("Service parameters (JSON)") {
-                    TextEditor(text: $parameters).font(.system(.body, design: .monospaced)).frame(minHeight: 120).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextEditor(text: $parameters).scrollContentBackground(.hidden).font(.system(.body, design: .monospaced)).frame(minHeight: 120).textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
                 if let error = errors[serviceHost] { Section { Text(error) } }
                 Button("Run service") { Task {
@@ -111,7 +111,7 @@ struct LifeHomeView: View {
                         await command(serviceHost, entities: targetIDs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }, domain: String(parts[0]), service: String(parts[1]), data: data)
                     } catch { errors[serviceHost] = error.localizedDescription }
                 }}.disabled(busy || selectedService.isEmpty)
-            }.navigationTitle("Home Assistant service")
+            }.nativeEditorSurface().navigationTitle("Home Assistant service")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showService = false } } }
         }
     }

@@ -101,11 +101,46 @@ final class NativeTabCacheSlots: @unchecked Sendable {
     private var slot: Int?
     private var reference: JSON
     private var savedRevision: Int?
+    private var savedJournal: [String: JSON]?
+    private var savedKey: String?
+    private var fields: [String: JSON]
+    private static let fieldNames: Set<String> = ["tabs", "browserConflicts", "legacyContentReview", "contentPending", "contentRequests", "contentHosts", "selected", "order"]
+    private static let inlineLimit = 64 * 1024
 
-    init(reference: JSON = .null) {
+    init(reference: JSON = .null, fields: [String: JSON] = [:], journal: [String: JSON]? = nil, key: String? = nil) {
         self.reference = reference
+        self.fields = fields
+        self.savedJournal = journal
+        self.savedKey = key
         slot = reference == .null ? nil : reference["slot"].int
         savedRevision = reference == .null ? nil : 0
+    }
+
+    private nonisolated static func fieldURL(_ field: String, _ reference: JSON, root: URL) -> URL {
+        root.appendingPathComponent("document-tab-field-" + field + "-" + String(reference["slot"].int) + ".enc")
+    }
+
+    private nonisolated static func fieldAAD(_ field: String, _ reference: JSON) -> String {
+        "proteus-mobile-tab-field-v1:" + field + ":" + reference["token"].string
+    }
+
+    /// Version 1 stored everything inline. Version 2 binds the large values to
+    /// this journal. The old reader rejects the unfamiliar snapshot reference.
+    nonisolated static func loadJournal(_ stored: JSON, root: URL, key: String) throws -> (document: JSON, fields: [String: JSON]) {
+        let index = stored["ownerSnapshots"]
+        guard index["format"] != .null else { return (stored, [:]) }
+        guard index["format"] == .number(2), case .object(let fields) = index["fields"], !fields.isEmpty,
+              index.object["snapshot"] != nil else { throw RemoteError(message: "Unrecognized tab journal format.") }
+        var document = stored.object
+        for (field, ref) in fields {
+            guard fieldNames.contains(field), document[field] == nil,
+                  [.number(0), .number(1)].contains(ref["slot"]), UUID(uuidString: ref["token"].string) != nil
+            else { throw RemoteError(message: "Invalid tab journal field reference.") }
+            let data = try Data(contentsOf: fieldURL(field, ref, root: root))
+            document[field] = try RemoteCrypto.open(String(decoding: data, as: UTF8.self), key: key, aad: fieldAAD(field, ref))
+        }
+        document["ownerSnapshots"] = index["snapshot"]
+        return (.object(document), fields)
     }
 
     private nonisolated static func url(_ slot: Int, root: URL) -> URL {
@@ -128,9 +163,11 @@ final class NativeTabCacheSlots: @unchecked Sendable {
     }
 
     func persist(journal: [String: JSON], snapshots: [String: JSON], revision: Int, at journalURL: URL, key: String, write: NativeSharedCacheWriter.WriteFile) throws {
+        let sameKey = savedKey == key
+        if sameKey, savedRevision == revision, savedJournal == journal { return }
         let root = journalURL.deletingLastPathComponent()
         var nextSlot = slot, nextReference = reference
-        if revision != savedRevision {
+        if revision != savedRevision || !sameKey {
             if snapshots.isEmpty { nextSlot = nil; nextReference = .null }
             else {
                 let target = slot == 0 ? 1 : 0
@@ -142,7 +179,23 @@ final class NativeTabCacheSlots: @unchecked Sendable {
             }
         }
         var payload = journal
-        payload["ownerSnapshots"] = nextReference
+        var nextFields: [String: JSON] = [:]
+        for (field, value) in journal where Self.fieldNames.contains(field) {
+            if sameKey, savedJournal?[field] == value {
+                if let ref = fields[field] { nextFields[field] = ref; payload.removeValue(forKey: field) }
+                continue
+            }
+            let bytes = try JSONEncoder().encode(value)
+            guard bytes.count > Self.inlineLimit else { continue }
+            let target = fields[field]?["slot"] == .number(0) ? 1 : 0
+            let ref = JSON.object(["slot": .number(Double(target)), "token": .string(UUID().uuidString)])
+            let sealed = try RemoteCrypto.sealEncoded(bytes, key: key, aad: Self.fieldAAD(field, ref))
+            try write(Data(sealed.utf8), Self.fieldURL(field, ref, root: root))
+            nextFields[field] = ref
+            payload.removeValue(forKey: field)
+        }
+        payload["ownerSnapshots"] = nextFields.isEmpty ? nextReference
+            : .object(["format": .number(2), "snapshot": nextReference, "fields": .object(nextFields)])
         let encoded = try Data(RemoteCrypto.seal(.object(payload), key: key, aad: "proteus-mobile-document-tabs-v1").utf8)
         do { try write(encoded, journalURL) }
         catch {
@@ -151,8 +204,14 @@ final class NativeTabCacheSlots: @unchecked Sendable {
             guard (try? Data(contentsOf: journalURL)) == encoded else { throw error }
         }
         if let slot, slot != nextSlot { try? FileManager.default.removeItem(at: Self.url(slot, root: root)) }
+        for (field, ref) in fields where ref != nextFields[field] {
+            try? FileManager.default.removeItem(at: Self.fieldURL(field, ref, root: root))
+        }
         slot = nextSlot
         reference = nextReference
+        fields = nextFields
+        savedJournal = journal
+        savedKey = key
         savedRevision = revision
     }
 }

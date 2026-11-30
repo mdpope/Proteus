@@ -8,10 +8,13 @@ struct NativeOperationFilterButton: View {
     var body: some View {
         Button(action: action) {
             Text(title).font(.caption).lineLimit(1).fixedSize()
-                .padding(.horizontal, 10).padding(.vertical, 7).frame(minHeight: 44)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(selected ? NativeTheme.accent.opacity(0.18) : Color.secondary.opacity(0.09),
+                            in: RoundedRectangle(cornerRadius: 5))
+                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(selected ? NativeTheme.accent : Color.secondary.opacity(0.35)) }
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .background(selected ? NativeTheme.accent.opacity(0.18) : Color.secondary.opacity(0.12), in: Capsule())
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

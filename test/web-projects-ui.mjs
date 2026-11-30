@@ -44,11 +44,19 @@ try{
  const app=apps[0],catalog=()=>app.workspaceProjects.get(app.engine),workspaceId=app.context.get().defaultWorkspaceId;
  const initial=catalog().defaultProjectIds[workspaceId];
  assert.equal(await page.locator('[data-project="'+initial+'"] [data-project-delete]').count(),0);
- await page.locator('[data-project-create]').click();await page.locator('dialog input').fill('Web project');await page.locator('dialog button').filter({hasText:'Save'}).click();
+ await page.locator('[data-project-create]').click();
+ const duplicate=' '+catalog().projects.find(p=>p.id===initial).name.toUpperCase()+' ';
+ const input=page.locator('dialog input');
+ await input.fill(duplicate);await page.locator('dialog button').filter({hasText:'Save'}).click();
+ await page.locator('dialog [role=alert]').filter({hasText:'already exists'}).waitFor();
+ assert.equal(await input.inputValue(),duplicate);
+ await input.fill('Web project');await page.locator('dialog button').filter({hasText:'Save'}).click();
  await until(()=>catalog().projects.some(p=>p.name==='Web project'));const created=catalog().projects.find(p=>p.name==='Web project');
  await page.locator('[data-project="'+created.id+'"] [data-project-default]').click();await until(()=>catalog().defaultProjectIds[workspaceId]===created.id);await page.locator('[data-project="'+created.id+'"] [data-project-rename]:enabled').waitFor();
  await page.locator('[data-project="'+created.id+'"]').press('Alt+Shift+ArrowUp');await until(()=>catalog().projects.filter(p=>p.workspaceId===workspaceId)[0].id===created.id);
- await page.locator('[data-project="'+created.id+'"] [data-project-open]').click();await page.getByLabel('Project filter locked').waitFor();assert.equal(await page.getByLabel('Project filter locked').inputValue(),'Web project');
+ await page.locator('[data-project="'+created.id+'"] [data-project-open]').click();const projectFilter=page.locator('#chat-index-project');
+ await projectFilter.waitFor({state:'attached'});assert.equal(await projectFilter.isDisabled(),true);
+ assert.equal(await projectFilter.locator('option:checked').textContent(),'Web project');
  await page.locator('.remote-inner-add summary').click();await page.locator('[data-workspace-new=browser]').click();await page.locator('[data-workspace-browser]').waitFor();const browserTab=app.contentTabs.get('project',created.id).tabs.find(t=>t.type==='browser');assert.ok(browserTab);await page.locator('[data-workspace-page-button=tabs]').click();await page.locator('[data-managed-tab="'+browserTab.id+'"]').waitFor();await page.locator('[data-managed-tab="'+browserTab.id+'"] [data-action=hide]').click();await until(()=>app.contentTabs.get('project',created.id).tabs.find(t=>t.id===browserTab.id)?.hidden===true);await page.locator('[data-workspace-page-button=chats]').click();
  // Browser, terminal and viewer descriptors move through the same owner API without recreation.
  const docFile=path.join(home,'Synthetic-project-document.md');fs.writeFileSync(docFile,'# Original project document');

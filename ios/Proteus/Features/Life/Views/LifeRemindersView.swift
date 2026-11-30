@@ -48,7 +48,7 @@ private struct LifeReminderWorkspaceView: View {
     var body: some View {
         NativeFeatureWorkspace(title: "Reminders", symbol: "checklist", namespace: "reminders:" + life.accountIdentity,
             records: workspace.tabIDs.map { id in NativeContentTab(id: id, title: workspace.row(id)["title"].string.isEmpty ? "New reminder" : workspace.row(id)["title"].string, kind: "reminder", hostID: nil) },
-            selected: $workspace.selected, selectRecord: { workspace.selected = $0 }, closeRecord: workspace.close, addRecord: { workspace.openAll() }) {
+            selected: $workspace.selected, selectRecord: { workspace.selected = $0 }, closeRecord: { workspace.close($0, selecting: $1) }, addRecord: { workspace.openAll() }) {
                 VStack(spacing: 0) {
                     if !targetError.isEmpty { Text(targetError).foregroundStyle(.red).padding() }
                     LifeReminderOverviewView(open: workspace.openResource, browse: { workspace.openAll(listID: $0) })
@@ -401,7 +401,7 @@ struct LifeReminderEditor: View {
     private var currentRecord: JSON { draft.savedRecord == .null ? record : draft.savedRecord }
     private var reminderScopes: LifeReminderScopes { LifeReminderScopes(destinations) }
     var body: some View {
-        Form {
+        NativeForm {
             Section {
                 HStack(alignment: .firstTextBaseline) { Text(currentRecord["id"].string.isEmpty ? "New reminder" : "Edit reminder").font(.title3.weight(.semibold)); Text(busy ? "Saving…" : hasEdits ? "Unsaved" : "Saved").font(.caption).foregroundStyle(.secondary) }
                 TextField("Title", text: $draft.title).font(.title3.weight(.medium))
@@ -436,14 +436,14 @@ struct LifeReminderEditor: View {
         .toolbar { Button("Close") { close() } }
         .sheet(isPresented: $choosingWorkspace) {
             NavigationStack {
-                List {
+                NativeList {
                     Button("No workspace") { draft.workspaceID = ""; choosingWorkspace = false }
                     ForEach(reminderScopes.workspaces.filter { workspaceSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(workspaceSearch) }, id: \.id) { row in
                         Button { draft.workspaceID = row.id; choosingWorkspace = false } label: {
                             HStack { Text(row.name); Spacer(); if row.id == draft.workspaceID { Image(systemName: "checkmark") } }
                         }
                     }
-                }.navigationTitle("Workspace").navigationBarTitleDisplayMode(.inline).searchable(text: $workspaceSearch)
+                }.nativeEditorSurface().navigationTitle("Workspace").navigationBarTitleDisplayMode(.inline).searchable(text: $workspaceSearch)
                     .refreshable { await destinations.refreshAll() }.task { await destinations.refreshAll() }
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { choosingWorkspace = false } } }
             }

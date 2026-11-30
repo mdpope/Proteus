@@ -200,7 +200,13 @@ struct TeamBrowserView: View {
                     .gesture(MagnifyGesture().onChanged { value in if NativeDesignPreview.enabled, value.magnification < 0.98 { phoneChrome.pinch(value.magnification) } }.onEnded { value in
                         let committed = value.magnification < 0.75
                         if NativeDesignPreview.enabled { phoneChrome.finishPinch(committed: committed) } else if committed { showOverview() }
-                    }) } else { NativeBrowser(tab: tab, pullToRefresh: featureChrome, onOverview: { showOverview() }, onChromeToggle: NativePhonePreview.enabled && !featureChrome ? { addressFocused = false; phoneChrome.toggleControls() } : nil, onChromeVisibility: NativePhonePreview.enabled && !featureChrome ? { hidden in if hidden { addressFocused = false }; phoneChrome.setControlsHidden(hidden) } : nil, onPinchChanged: NativeDesignPreview.enabled ? { phoneChrome.pinch($0) } : nil, onPinchEnded: NativeDesignPreview.enabled ? { phoneChrome.finishPinch(committed: $0) } : nil).id(tab.id) } }
+                    }) } else { NativeBrowser(tab: tab, pullToRefresh: featureChrome, onOverview: { showOverview() }, onChromeToggle: NativePhonePreview.enabled && !featureChrome ? {
+                        guard phoneAreaActive, phoneChrome.browserSurfaceScope == scope, selectedID == tab.id else { return }
+                        addressFocused = false; phoneChrome.toggleControls()
+                    } : nil, onChromeVisibility: NativePhonePreview.enabled && !featureChrome ? { hidden in
+                        guard phoneAreaActive, phoneChrome.browserSurfaceScope == scope, selectedID == tab.id else { return }
+                        if hidden { addressFocused = false }; phoneChrome.setControlsHidden(hidden)
+                    } : nil, onPinchChanged: NativeDesignPreview.enabled ? { phoneChrome.pinch($0) } : nil, onPinchEnded: NativeDesignPreview.enabled ? { phoneChrome.finishPinch(committed: $0) } : nil).id(tab.id) } }
                 else { home.simultaneousGesture(MagnificationGesture().onEnded { scale in if scale < 0.75 { showOverview() } }) }
             // WebKit's own edge swipe (Safari's page-image animation) handles pages in its
             // back/forward list where the page meets the screen edge. This content-edge swipe
@@ -457,7 +463,7 @@ struct TeamBrowserView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text(selectedTab?.incognito == true ? "Incognito" : "New Tab").font(.largeTitle.bold())
-                if selectedTab?.incognito == true { Label("This independent session is cleared when closed. Shared history is read-only here. No downloads or saved tab state.", systemImage: "eye.slash").font(.callout).foregroundStyle(.secondary) }
+                if selectedTab?.incognito == true { Label("This session is cleared when its last tab closes. Shared history is read-only here. No downloads or saved tab state.", systemImage: "eye.slash").font(.callout).foregroundStyle(.secondary) }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 130))], spacing: 12) {
                     ForEach(Array(homeActions.enumerated()), id: \.offset) { _, action in
                         Button { let old = selectedID; if action.replacesBlank, let old { shared.close(old) }; action.run() } label: { VStack(alignment: .leading, spacing: 10) { Image(systemName: action.symbol).font(.title2); Text(action.title).font(.subheadline.weight(.semibold)) }.frame(maxWidth: .infinity, minHeight: 70, alignment: .leading).padding(14).background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 12)) }.buttonStyle(.plain).disabled(!action.enabled).accessibilityIdentifier("new-tab-action-" + action.title)
@@ -720,7 +726,7 @@ struct NativeBrowser: UIViewRepresentable {
             let hostName = hostID.flatMap { destinations.remote(for: $0)?.displayName } ?? destinations.selectedLabel
             let sourceScope = source?.scope ?? "team", sourceProfile = source?.profileId ?? "default", sourceID = id
                 func open(in profile: String, background: Bool = false, incognito: Bool = false) {
-                    if let created = self.shared.open(url, title: url.host ?? "Browser", scope: sourceScope, profileId: profile, afterSourceID: sourceID, background: background, incognito: incognito || source?.incognito == true), let hostID { self.shared.assignBrowserOwner(created, host: hostID) }
+                    if let created = self.shared.open(url, title: url.host ?? "Browser", scope: sourceScope, profileId: profile, afterSourceID: sourceID, background: background, incognito: incognito || source?.incognito == true, privateSourceID: source?.incognito == true ? sourceID : nil), let hostID { self.shared.assignBrowserOwner(created, host: hostID) }
                 }
                 let profiles = self.shared.browserProfiles
                 var actions: [UIMenuElement] = [
@@ -785,7 +791,11 @@ struct NativeBrowser: UIViewRepresentable {
         func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { if shared.isIncognito(id) { download.cancel() } else { shared.receiveDownload(download) } }
         func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { if shared.isIncognito(id) { download.cancel() } else { shared.receiveDownload(download) } }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) { guard shared.isCurrentBrowserView(webView, id: id) else { decisionHandler(.cancel); return }; guard let url = navigationAction.request.url, ["http", "https", "about"].contains(url.scheme) else { decisionHandler(.cancel); return }; if shared.browserSavedPages[id] != nil && navigationAction.navigationType == .linkActivated { decisionHandler(.cancel); _ = shared.navigate(url, in: id); return }; if shared.browserSavedPages[id] == nil && navigationAction.targetFrame?.isMainFrame == true { shared.prepareBrowserLoad(url, in: id); if navigationAction.navigationType == .backForward { shared.prepareBrowserHistoryNavigation(url, in: id) } }; if navigationAction.shouldPerformDownload { decisionHandler(shared.isIncognito(id) ? .cancel : .download) } else { decisionHandler(.allow) } }
-        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { if let url = navigationAction.request.url, ["http", "https"].contains(url.scheme) { shared.open(url, title: url.host ?? "Browser", scope: shared.browserTabs.first(where: { $0.id == id })?.scope ?? "team", profileId: shared.browserTabs.first(where: { $0.id == id })?.profileId ?? "default", afterSourceID: id, incognito: shared.isIncognito(id)) }; return nil }
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { guard shared.isCurrentBrowserView(webView, id: id), let source = shared.browserTabs.first(where: { $0.id == id }),
+            let url = navigationAction.request.url, ["http", "https"].contains(url.scheme) else { return nil }
+            shared.open(url, title: url.host ?? "Browser", scope: source.scope, profileId: source.profileId,
+                        afterSourceID: id, incognito: source.incognito, privateSourceID: source.incognito ? id : nil)
+            return nil }
     }
 }
 
@@ -978,7 +988,7 @@ private struct NativeTeamDesignView: View {
             NativeFeatureWorkspace(title: "Team Tools", symbol: "list.bullet.rectangle", namespace: "team:" + life.accountIdentity, scopeOverride: "team", pinnedRecordIDs: ["Standup"],
                 records: [NativeContentTab(id: "Standup", title: "Standup", kind: "standup", hostID: nil)],
                 selected: Binding(get: { section == "Overview" ? "master" : section }, set: { section = $0 == "master" ? "Overview" : $0 }),
-                selectRecord: { section = $0 == "master" ? "Overview" : $0 }, closeRecord: { _ in }) {
+                selectRecord: { section = $0 == "master" ? "Overview" : $0 }, closeRecord: { _, _ in }) {
                     VStack(spacing: 0) {
                         heading
                         if docked && NativePadPreview.enabled { HStack(spacing: 0) { standupDock.frame(width: 290); Divider(); tools } }

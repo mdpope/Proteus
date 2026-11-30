@@ -34,7 +34,8 @@ function readPolicy(root){
  if(!fs.existsSync(file))throw Error('This installation is a release consumer. Configure the designated Windows builder once before requesting a source build.');
  if(!hasPrivatePermissions(file)||fs.statSync(file).size>16384)throw Error('Windows builder policy needs inspection.');
  const value=JSON.parse(fs.readFileSync(file,'utf8'));
- if(![1,2].includes(value.schemaVersion)||value.root!==root||value.repository!==repository||!['source','node','npmCli','git'].every(key=>typeof value[key]==='string'&&path.isAbsolute(value[key])))throw Error('Windows builder policy does not match this installation.');
+ const relayOnly=value.schemaVersion===3&&value.relayOnly===true;
+ if(![1,2,3].includes(value.schemaVersion)||value.root!==root||value.repository!==(relayOnly?null:repository)||!(relayOnly?['node','npmCli','git']:['source','node','npmCli','git']).every(key=>typeof value[key]==='string'&&path.isAbsolute(value[key])))throw Error('Windows builder policy does not match this installation.');
  const {publisherKey,...unsigned}=value;
  return {...unsigned,signingAuthority:'external'};
 }
@@ -42,14 +43,39 @@ function configureBuilder(root,value){
  if(process.platform!=='win32')throw Error('Configure the designated builder on Windows.');
  const home=fs.realpathSync(value.home),installation=fs.realpathSync(value.installation),expected=path.join(path.dirname(home),'Proteus Updates',digest(home+'\0'+installation).slice(0,24));
  if(root!==expected)throw Error('Builder configuration must bind the installed owner.');
- const selected=Object.fromEntries(['source','node','npmCli','git'].map(key=>[key,fs.realpathSync(value[key])]));
- if(!fs.statSync(selected.source).isDirectory()||!['node','npmCli','git'].every(key=>fs.statSync(selected[key]).isFile()))throw Error('Builder prerequisites must already exist.');
- const origin=execFileSync(selected.git,['-C',selected.source,'remote','get-url','origin'],{encoding:'utf8',windowsHide:true}).trim();
- if(origin!==repository)throw Error('Use the authorized Proteus repository and its existing local authentication route.');
+ const relayOnly=value.relayOnly===true;
+ const selected=Object.fromEntries((relayOnly?['node','npmCli','git']:['source','node','npmCli','git']).map(key=>[key,fs.realpathSync(value[key])]));
+ if(!relayOnly&&!fs.statSync(selected.source).isDirectory()||!['node','npmCli','git'].every(key=>fs.statSync(selected[key]).isFile()))throw Error('Builder prerequisites must already exist.');
+ const origin=relayOnly?null:execFileSync(selected.git,['-C',selected.source,'remote','get-url','origin'],{encoding:'utf8',windowsHide:true}).trim();
+ if(!relayOnly&&origin!==repository)throw Error('Use the authorized Proteus repository and its existing local authentication route.');
  ensurePrivateHome(root);const file=path.join(root,'windows-builder.json');
- const next={schemaVersion:2,root,home,installation,repository,signingAuthority:'external',...selected};
+ const next={schemaVersion:relayOnly?3:2,root,home,installation,repository:origin,...(relayOnly?{relayOnly:true}:{}),signingAuthority:'external',...selected};
  if(fs.existsSync(file)){const prior=readPolicy(root);if(JSON.stringify(prior)!==JSON.stringify(next))throw Error('An existing builder policy differs. Inspect it before reconfiguration.');return {configured:true,alreadyConfigured:true};}
- atomic(file,next);return {configured:true,repository,source:selected.source,artifacts:path.join(root,'builds')};
+ atomic(file,next);return {configured:true,repository:origin,source:selected.source,artifacts:path.join(root,'builds')};
+}
+function githubConnectionIssue(error){
+ const detail=String(error?.stderr||'');
+ if(error?.killed||error?.code==='ETIMEDOUT')return {code:'timeout',reason:'The repository did not respond within the connection check.'};
+ if(/could not resolve host|could not resolve proxy|name resolution|getaddrinfo/i.test(detail))return {code:'dns',reason:'The builder could not resolve its repository or proxy hostname.'};
+ if(/credential-manager.*(?:not a git command|not found)|cannot (?:run|spawn).*credential|credential.*no such file/i.test(detail))return {code:'helper',reason:'The configured Git credential helper is unavailable. Select the installed Git Credential Manager for this checkout.'};
+ if(/authentication failed|could not read Username|terminal prompts disabled|invalid username or token|repository not found|403|401/i.test(detail))return {code:'authentication',reason:'The configured account could not read the release repository. Verify its access and reconnect Git Credential Manager for this checkout.'};
+ return {code:'unreachable',reason:'The configured repository route could not read HEAD. Check connectivity or select a verified source ticket.'};
+}
+async function buildConnection(root,{sourceCommit}={},invoke=require('node:util').promisify(require('node:child_process').execFile)){
+ const policy=readPolicy(root);
+ if(sourceCommit!==undefined&&!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sourceCommit))throw Error('Choose the complete source commit.');
+ if(policy.relayOnly)return {route:'relay',configured:true};
+ const env={...buildEnvironment(policy),GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'Never'};
+ const git=async args=>(await invoke(policy.git,['-C',policy.source,...args],{env,timeout:15000,windowsHide:true,maxBuffer:4096})).stdout.trim();
+ let remote;
+ try{remote=await git(['remote','get-url','origin']);}catch{}
+ if(remote!==repository)return {route:'github',connected:false,reason:'The designated checkout no longer has the expected origin.'};
+ const localCommitAvailable=sourceCommit?await git(['cat-file','-e',sourceCommit+'^{commit}']).then(()=>true,()=>false):undefined;
+ try{
+  const head=await git(['ls-remote','--exit-code','origin','HEAD']);
+  if(!/^[a-f0-9]{40,64}\s+HEAD$/.test(head))throw Error();
+  return {route:'github',connected:true,repository,localCommitAvailable};
+ }catch(error){return {route:'github',connected:false,localCommitAvailable,...githubConnectionIssue(error)};}
 }
 function buildStatus(root){
  const configured=fs.existsSync(path.join(root,'windows-builder.json')),pointer=path.join(root,'build-current.json');
@@ -76,7 +102,10 @@ function cancelBuild(root,value){
 function startBuild(root,value,{launch=spawn,platform=process.platform}={}){
  if(platform!=='win32')throw Error('Source distribution builds require the designated Windows machine.');
  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value.operationId||'')||!/^[a-f0-9]{40,64}$/.test(value.sourceCommit||'')||!/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(value.version||'')||!['stable','preview'].includes(value.channel||'stable'))throw Error('Specify a stable build operation ID, exact source commit, version and channel.');
- const policy=readPolicy(root),directory=path.join(root,'builds',value.operationId),file=path.join(directory,'job.json'),request={sourceCommit:value.sourceCommit,version:value.version,channel:value.channel||'stable'},requestHash=digest(JSON.stringify(request));
+ if(value.transferId!==undefined&&(!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value.transferId)||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value.hostId)))throw Error('Bind the incoming source ticket to the paired device.');
+ const policy=readPolicy(root);
+ if(policy.relayOnly&&!value.transferId)throw Error('Choose a verified incoming source ticket for this build.');
+ const directory=path.join(root,'builds',value.operationId),file=path.join(directory,'job.json'),request={sourceCommit:value.sourceCommit,version:value.version,channel:value.channel||'stable',...(value.transferId?{transferId:value.transferId,hostId:value.hostId}:{})},requestHash=digest(JSON.stringify(request));
  if(fs.existsSync(file)){const prior=JSON.parse(fs.readFileSync(file,'utf8'));if(prior.requestHash!==requestHash)throw Error('This build operation already selected different source.');return {configured:true,job:prior,reconciled:true};}
  const existing=buildStatus(root);if(existing.job&&['running','attention','starting'].includes(existing.job.phase))throw Error('Finish or inspect the current Windows build before starting another.');
  fs.mkdirSync(directory,{recursive:true,mode:0o700});
@@ -91,4 +120,4 @@ function startBuild(root,value,{launch=spawn,platform=process.platform}={}){
  }finally{fs.closeSync(fd);}
  return buildStatus(root);
 }
-module.exports={configureBuilder,readPolicy,buildStatus,startBuild,cancelBuild,buildEnvironment,prepareBuildEnvironment,repository};
+module.exports={configureBuilder,readPolicy,githubConnectionIssue,buildConnection,buildStatus,startBuild,cancelBuild,buildEnvironment,prepareBuildEnvironment,repository};

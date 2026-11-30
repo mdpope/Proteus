@@ -140,7 +140,7 @@ struct LifeAccountView:View{
             if let error=life.error{Text(error).foregroundStyle(.orange)}
             if let notice=life.notice{Text(notice).foregroundStyle(.secondary)}
             Section{Text("Records and drafts stay in memory on this device. Sign-out clears them. Website credentials are saved in this device’s Keychain, independently of computer pairings.").font(.footnote).foregroundStyle(.secondary)}
-        }.background(NativeTheme.background).navigationTitle("Life account").toolbar{if life.signedIn{ToolbarItem(placement:.cancellationAction){Button("Done"){dismiss()}}}}
+        }.background(NativeTheme.background).nativeEditorSurface().navigationTitle("Life account").toolbar{if life.signedIn{ToolbarItem(placement:.cancellationAction){Button("Done"){dismiss()}}}}
     }
 }
 private struct LifeActionSheet:Identifiable{let id=UUID();let action:String;var input:[String:JSON]=[:]}
@@ -465,7 +465,7 @@ private struct LifeEvidenceView:View{
                 else if data.starts(with:Data("%PDF-".utf8)){LifePDF(data:data)}
                 else{ContentUnavailableView("Preview unavailable",systemImage:"doc",description:Text("This file type can be downloaded from the website. HTML and executable previews are disabled."));Link("Open evidence on website",destination:URL(string:life.website+"/attachments/"+item.id)!)}
             }else{ProgressView("Loading evidence…")}
-        }.background(NativeTheme.background).navigationTitle(item.name).navigationBarTitleDisplayMode(.inline).toolbar{ToolbarItem(placement:.cancellationAction){Button("Done"){dismiss()}}}
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(NativeTheme.background).nativeEditorSurface().navigationTitle(item.name).navigationBarTitleDisplayMode(.inline).toolbar{ToolbarItem(placement:.cancellationAction){Button("Done"){dismiss()}}}
             .task{do{let result=try await life.evidence(item.id);data=result.0;mime=result.1}catch{failure=life.display(error)}}
     }
 }

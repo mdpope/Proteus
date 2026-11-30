@@ -13,6 +13,7 @@ export const remoteTransportLimits=Object.freeze({
  hostWindowPackets:4096,
  hostWindowBytes:128_000_000,
 });
+export const releaseStream = Object.freeze({ capability: 'release.bulk.v1', chunkBytes: 384 * 1024, maxBytes: 4 * 1024 ** 3 });
 export function transportBudget({packets,bytes,windowMs=remoteTransportLimits.windowMs},now=()=>Date.now()){
  let start=now(),count=0,total=0;
  return size=>{const at=now();if(at-start>=windowMs){start=at;count=0;total=0;}count++;total+=size;return count<=packets&&total<=bytes;};

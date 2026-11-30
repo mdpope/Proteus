@@ -78,6 +78,10 @@ export class ContentTabs {
       if(!this.historyStore)return this.mutate(value);
       const {scope,id,operations}=value,current=await this.getAsync(scope,id,{historyLimit:value.historyLimit});
       if(!Array.isArray(operations)||operations.length>100)throw new Error('Choose at most 100 tab changes.');
+      if(value.navigationGuard){
+        const guard=value.navigationGuard,tab=current.tabs.find(item=>item.type==='browser'&&item.id===guard.tabId);
+        if(!tab||tab.history?.revision!==guard.revision||tab.history?.currentEntryId!==guard.entryId||current.revision!==value.expectedRevision)throw Error('The selected navigation changed. Review the current conflict again.');
+      }
       const navigation=operations.filter(op=>/^browser-(navigate|traverse|redirect)$/.test(op.action));
       if(navigation.length){
         if(operations.length!==1)throw new Error('Send each browser navigation separately from other tab changes.');

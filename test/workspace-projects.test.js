@@ -58,6 +58,25 @@ function fixture(t){
  return {root,home,cwd,library,settings,context,entry,cleanup};
 }
 
+test('workspace names are unique for create, rename and agent previews while legacy duplicates stay addressable',t=>{
+ const f=fixture(t),service=new WorkspaceProjects(f.home,f.context),engine={listRuns:()=>[]};
+ f.context.mutate(config=>config.workspaces.push({...structuredClone(config.workspaces[0]),id:'other',name:'Other'}),f.context.config().revision);
+ service.ensureProjects();
+ const create=(workspaceId,name)=>service.projects({action:'create',workspaceId,name,expectedRevision:service.read().revision},engine);
+ create('default','Café');
+ const original=service.read(),project=original.projects.find(row=>row.name==='Café');
+ assert.throws(()=>create('default','  CAFE\u0301 '),/name already exists/);
+ assert.throws(()=>service.agentCreate({workspaceId:'default',name:' café ',expectedProjectRevision:original.revision,operationId:randomUUID()},'synthetic-actor',{preview:true}),/name already exists/);
+ assert.equal(service.read().revision,original.revision);
+ create('other','CAFÉ');
+ const rename=name=>service.projects({action:'rename',projectId:project.id,name,expectedRevision:service.read().revision},engine);
+ rename('CAFÉ');assert.throws(()=>rename(' General '),/name already exists/);
+ const legacy=service.read();legacy.projects.push({...project,id:'legacy-duplicate',name:'Café'});service.write(legacy);
+ const ids=service.read().projects.map(row=>row.id);
+ assert.throws(()=>create('default','café'),/name already exists/);
+ rename('Renamed');assert.deepEqual(service.read().projects.map(row=>row.id),ids);
+});
+
 test('production catalog migration is additive, idempotent and preserves source execution context and durable files',async t=>{
  const f=fixture(t),before=f.context.capture();
  const run={id:'legacy',workspaceId:'default',providerSessionId:'same-session',pending:{requestId:'pending'},draft:{text:'unsent'},events:[{role:'user',text:'synthetic'}],schedule:{workspace:before.workspace,context:before}};
@@ -228,7 +247,11 @@ test('whole-project move retains sessions, approval origin, archived chats and r
  const catalog=service.read(),project=catalog.projects[0],snapshot=f.context.capture();const runs=[false,true].map((archived,i)=>({id:'move-'+i,projectId:project.id,workspaceId:project.workspaceId,providerSessionId:'native-'+i,archivedAt:archived?'2026-01-01T00:00:00Z':null,pending:{id:'approval-'+i},schedule:{provider:'codex',workspace:snapshot.workspace,context:structuredClone(snapshot)},events:[],draft:{text:'retain'}}));
  let writes=0;const engine={listRuns:()=>runs,getRun:id=>runs.find(r=>r.id===id),persist:()=>{writes++;}};
  const before=runs.map(r=>({session:r.providerSessionId,pending:structuredClone(r.pending),cwd:r.schedule.workspace.cwd,origin:r.schedule.context.workspaceId,archivedAt:r.archivedAt}));
- const value={action:'move-project',projectId:project.id,workspaceId:'destination',expectedRevision:catalog.revision};service.projects(value,engine);
+ const move={action:'move-project',projectId:project.id,workspaceId:'destination'};
+ assert.throws(()=>service.projects({...move,expectedRevision:catalog.revision},engine),/name already exists/);
+ assert.equal(service.read().revision,catalog.revision);assert.equal(writes,0);
+ service.projects({action:'rename',projectId:project.id,name:'Source project',expectedRevision:catalog.revision},engine);
+ const value={...move,expectedRevision:service.read().revision};service.projects(value,engine);
  assert.equal(service.read().projects.find(p=>p.id===project.id).workspaceId,'destination');assert.notEqual(service.read().defaultProjectIds.default,project.id);assert.equal(writes,2);
  for(const [i,run]of runs.entries()){assert.equal(run.workspaceId,'destination');assert.equal(run.projectId,project.id);assert.equal(run.schedule.context.followsWorkspace,false);assert.deepEqual({session:run.providerSessionId,pending:run.pending,cwd:run.schedule.workspace.cwd,origin:run.schedule.context.workspaceId,archivedAt:run.archivedAt},before[i]);}
  service.projects(value,engine);assert.equal(writes,2,'lost acknowledgments must not duplicate membership writes');assert.throws(()=>service.projects({...value,workspaceId:'default'},engine),/changed/);

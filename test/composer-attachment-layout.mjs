@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-// Exercise the real picker and composer, including replacing desktop strip nodes.
+// Exercise selected-file placement and footer stability in the real composers.
 export async function exerciseComposerAttachments(page,{input,textarea,composer,web=false}){
  const originalViewport=page.viewportSize()||await page.evaluate(()=>({width:innerWidth,height:innerHeight})),draft=await page.locator(textarea).inputValue();
  const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lKkAAAAASUVORK5CYII=','base64');
@@ -8,8 +8,8 @@ export async function exerciseComposerAttachments(page,{input,textarea,composer,
  const settle=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))));
  const geometry=()=>page.locator(composer).evaluate(node=>{
   const footer=node.querySelector('.composer-footer'),strip=node.querySelector('.attachment-strip,.remote-attachment-strip'),add=node.querySelector('.attachment-add,.remote-attach-button'),send=node.querySelector('.composer-actions button'),models=node.querySelector('.model-options');
-  const c=node.getBoundingClientRect(),f=footer.getBoundingClientRect(),a=add.getBoundingClientRect(),s=send.getBoundingClientRect(),t=strip.getBoundingClientRect(),m=models.getBoundingClientRect();
-  return {bottom:s.bottom,stripHeight:t.height,stripAbove:t.height===0||t.bottom<=Math.min(a.top,s.top)+1,aligned:Math.abs((a.top+a.bottom-s.top-s.bottom)/2)<12,inside:a.left>=c.left&&s.right<=c.right&&s.bottom<=innerHeight,overflow:footer.scrollWidth-footer.clientWidth,compactInside:m.width===0||m.right<=f.right+1,pane:node.closest('.chat-pane,.remote-chat-main')?.getBoundingClientRect().toJSON(),editor:node.querySelector('textarea').getBoundingClientRect().toJSON()};
+  const c=node.getBoundingClientRect(),f=footer.getBoundingClientRect(),a=add.getBoundingClientRect(),s=send.getBoundingClientRect(),t=strip.getBoundingClientRect(),m=models?.getBoundingClientRect();
+  return {bottom:s.bottom,stripHeight:t.height,stripAbove:t.height===0||t.bottom<=node.querySelector('textarea').getBoundingClientRect().top+1,aligned:Math.abs((a.top+a.bottom-s.top-s.bottom)/2)<12,inside:a.left>=c.left&&s.right<=c.right&&s.bottom<=innerHeight,overflow:footer.scrollWidth-footer.clientWidth,compactInside:!m?.width||m.right<=f.right+1,pane:node.closest('.chat-pane,.remote-chat-main')?.getBoundingClientRect().toJSON(),editor:node.querySelector('textarea').getBoundingClientRect().toJSON()};
  });
  for(const width of [1440,390]){
   await page.setViewportSize({width,height:900});

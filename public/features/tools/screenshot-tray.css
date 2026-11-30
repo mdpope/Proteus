@@ -1,5 +1,5 @@
 .screenshot-tray{position:fixed;z-index:25;right:16px;bottom:14px;display:grid;justify-items:end;gap:8px}
-.screenshot-tray[hidden],.screenshot-tray-panel[hidden]{display:none}
+.screenshot-tray[hidden],.screenshot-tray-panel[hidden],.screenshot-tray-toggle[hidden]{display:none}
 .screenshot-tray-panel{width:min(300px,calc(100vw - 32px));max-height:min(54vh,400px);overflow:auto;padding:12px;border:1px solid #9fbd88;border-radius:12px;background:#d6ecc4;color:#17231a;box-shadow:0 8px 30px #0005}
 .screenshot-tray-panel header,.screenshot-tray-item>div{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .screenshot-tray-panel header button{background:transparent;border-color:#9fbd88;color:inherit}
@@ -16,5 +16,3 @@
 .screenshot-tray-copy .proteus-file-icon{display:block;width:17px;height:17px;margin:0;color:currentColor}
 .screenshot-tray-toggle{box-shadow:0 3px 14px #0004}
 .screenshot-drop-active{outline:2px dashed var(--palette-accent,#c1e5a6);outline-offset:-2px}
-body[data-screenshot-tray-items] #workspace:has(#browser-area,#team-browser-area){right:120px}
-body[data-screenshot-tray-open] #workspace:has(#browser-area,#team-browser-area){right:330px}

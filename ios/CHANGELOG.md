@@ -1,3 +1,9 @@
+## Nov 27 — iPhone and iPad
+
+- Workspace names open Projects. Project names restore the last open project tab or open its overview. Expansion controls work independently.
+- Project editors retain the name and explain a naming conflict inside the sheet. New Project and Life editors follow the active palette.
+- New Chat has a larger multiline editor and compact provider and model controls. Return adds a line in new chats and replies. Press Send to submit.
+
 Nov 11 continuation: account-bound SQLite Reminder replica and recents; independent Scratchpad computer selectors and owner-specific workspace/project filters. Clean scratch contents remain transient, with protected unsent draft recovery.
 
 ## Nov 11 continuation — Life Ask (source only)

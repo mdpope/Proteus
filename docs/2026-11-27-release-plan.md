@@ -1,6 +1,6 @@
 # Nov 27 release plan
 
-Planning is open. The Nov 27 version will be reserved when implementation opens.
+Implementation is open for 0.2.48. See the [implementation record](releases/2026-11-27/implementation.md) and [rollout by target](releases/2026-11-27/rollout.md).
 
 ## N27-01 — Resolve a browser-history conflict from the update chat
 
@@ -19,7 +19,9 @@ The staged update runs its preservation checkpoint inside the currently installe
 - Qualify a separately signed repair session against the exact installed build and a disposable copy of the owner and renderer state. Preserve the app origin and window identities needed to read the existing outbox. Require an idle, clean shutdown and a verified cold recovery copy before any owner-side trial. Keep the installed application and staged job in place. Disable normal background work in the repair session.
 - Resolve only the verified project, window and tab identities. Bind the decision to the owner revision and pending operation identities. Save unloaded copies in the affected scope with their original profiles, verify durable owner records and exact selected destinations, and keep the original histories in recovery before retiring the matched pending request. If a copy fails or the conflict changes, keep the pending request available for review.
 - Verify a clean exit and reopen of the existing application before re-arming the same staged job. An absent or ambiguous conflict requires a read-only diagnosis. Leave the job prepared if the checkpoint finds another conflict or if either history cannot be recovered. Use normal updater handoff and post-restart verification.
-- Qualification with synthetic data against the installed synchronizer reproduced the saved outbox across restart, rejected stale review, and recovered from an interruption after the first copy without duplicating it. This used simulated copy storage. The packaged repair must still verify native tab placement and durable preservation across a real application restart.
+- The signed history fix preserved both complete histories, selected entries, profiles and project placement across a restart of the archived original app on generated data. A missing-entry test retained the unresolved request. A packaged retry after a lost acknowledgement and a cold restart verified the two durable copies. A disposable prepared job also verified that a separately launched full application cannot review a job belonging to the original installation. The remaining qualification covers a repair session supported by that owner and a verified local cold backup. [November 28 qualification](releases/2026-11-27/rollout.md)
+
+The work Mac's original signed 0.2.47 job subsequently completed using the installed app's notification flow and owner-local preservation checks. The owner verified the seven General histories in each set after restart. Acceptance of the separate repair session and paired update-chat flow remains open. [Installed outcome and verification limits](releases/2026-11-27/rollout.md#current-rollout)
 
 ### Acceptance
 
@@ -75,9 +77,28 @@ The current desktop implementation allocates a separate temporary partition for 
 
 Nov 22 closes at 0.2.47 with the following work deferred. Use the [Nov 22 rollout record](releases/2026-11-22/rollout.md) and [implementation evidence](releases/2026-11-22/implementation.md) as the baseline. Reuse a compatible signed package if it already meets a deferred installation's requirements.
 
-- Complete the work Mac installation after the General browser-history conflict is resolved through N27-01. On the Windows consumer, reconcile the existing handoff after the relay reconnects and establish whether it installed, rolled back, or needs recovery. Finish the Windows builder's own upgrade after its active work is idle. For each device, check the actual installed build, package health, recovery and navigation receipts before marking it deployed.
+- The work Mac and both Windows computers reached 0.2.47 and subsequently installed 0.2.48. On the Windows consumer, the standalone setup completed after one verified cold backup. The original supervised job records the earlier timeout and cancellation. [Current rollout receipts](releases/2026-11-27/rollout.md#current-rollout)
 - Complete live desktop preservation and performance checks. Verify full Back/Forward history, source selections, reading state, pairings, and desktop control where outstanding. Exercise Shared Follow and remote chat scroll stability on paired Macs and Windows, including independent controller navigation. Measure sustained scrolling and descriptor reads, profile the remaining main-thread stalls, and reconcile the held chat-control deliveries with owner review. Qualify terminal history, input receipts, PTY continuity, transcript access and long noisy workloads on Windows. Keep the original Windows interruption cause open until there is direct evidence.
 - Complete physical iPhone and iPad and authenticated web acceptance. Cover attachment and Photos flows across a folder approval and continuation, keyboard and overview transitions, preview zoom and dismissal, browser thumbnails and tab menus, strip positioning, Chats presentation, reconnect and push delivery. Verify the iPad's browser and document restoration, and Slack notification deduplication and routing to the recently used tab across senders. Verify automatic Live Browser Follow during a real Playwright run.
 - Review live file and folder references, owner and workspace folder approvals, remote Files and read-only Obsidian Bases, chat headers and cross-client drafts, schedule access reset, terminal grants and launch, and browser controls on the applicable targets. Repeat the mobile new-chat approval and attachment tests through the interaction that the earlier simulator runs could not reach. Qualify first-install Codex on Intel through N27-03 and complete live Intel Follow acceptance.
 - Run the scheduled digest unattended. Verify complete connector coverage, prior-day and backlog reconciliation, output propagation, and ordinary saved approvals. Check other affected schedules against their own workflow outputs. Complete the opt-in Claude sign-in and setup-token pilot on an authorized owner account.
 - Reconcile any still-held release maintenance in the owning tools. Verify current public download retention, owner recovery limits, and any remaining deployment test or cleanup evidence without discarding active recovery generations or unique records.
+
+## Controller, performance and interface scope requested at implementation
+
+Coordinate native builds from Build Mac. Allow explicitly designated paired machines to exchange pinned source snapshots, native packages and builder changes in both directions. Keep publication on the control machine. Preserve the private draft route and make Windows repository health independently observable. Keep release-only grants separate from ordinary pairing and general tool approval.
+
+Review all unit-test suites and their uncovered live behaviors. Measure browser memory, scrolling and repeated identity work with realistic tab counts. Add All Chats on iOS, align the compact controls with desktop, preserve accessible touch targets and organize Engine Room settings by task.
+
+The physical iPhone also lost the app navigation controls and project tab strip after the operator opened this release chat’s folder-approval notification. Cover a live notification route into the owning project, return to Files, switch tabs and open the drawer in the same session. Include the corrected iOS target in device acceptance.
+
+Close the active tab into the next visible sibling on desktop, iOS and web. At the right edge select the nearest left sibling. Exercise background closes, mixed resources, bulk removal and reordered project tabs.
+
+Reproduce the iPhone performance report by closing project tabs and entering Browser Profiles. Measure writes from the tab journal and remote chat caches, exercise cold recovery of real changes, and verify responsiveness on the affected phone after the guided update.
+
+
+### Browser and project navigation follow-up
+
+- Add image actions to the native browser context menu and keep link actions available for linked images.
+- Float the Mac Screenshots tray over the browser. Keep the webpage dimensions and the controls around the card available while the tray is open or collapsed.
+- When a resource moves into a project, reveal its owning workspace in the top strip. Preserve its live identity, existing project selection behavior and the user's location after cancellation or a failed move.

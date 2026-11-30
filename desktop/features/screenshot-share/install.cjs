@@ -1,6 +1,8 @@
 const {ScreenshotShare} = require('./bridge.cjs');
 
-function installScreenshotShare({windows, trusted, nativeImage, clipboard, showWindow, saveImage}) {
+const {ScreenshotTrayOverlay}=require('./tray-overlay.cjs');
+
+function installScreenshotShare({windows, trusted, nativeImage, clipboard, showWindow, saveImage, browser}) {
   const bridge = new ScreenshotShare({
     thumbnail(bytes) {
       const image=nativeImage.createFromBuffer(bytes);
@@ -13,8 +15,17 @@ function installScreenshotShare({windows, trusted, nativeImage, clipboard, showW
       windows.broadcast('proteus:screenshot-share-update',{items,received});
     },
   });
+  const overlay=new ScreenshotTrayOverlay({items:()=>bridge.list(),surface:parent=>{
+    const owner=[...windows.contexts.values()].find(context=>context.window===parent);
+    const tab=browser.tabs.get(owner?.browserFields?.active);
+    return tab&&!tab.websiteFullscreen&&!tab.videoPopout?tab.view:null;
+  }});
+  browser.options.onSurfaceChanged=parent=>overlay.sync(parent);
+  const close=bridge.close.bind(bridge);
+  bridge.close=()=>{delete browser.options.onSurfaceChanged;overlay.close();close();};
   windows.handle('proteus:screenshot-share', (event,value) => {
     trusted(event);
+    if(value?.action==='tray-layout'){overlay.layout(windows.current().window,value.layout);return;}
     if(value?.action==='list')return bridge.list();
     if(typeof value?.id!=='string')throw Error('Choose a screenshot.');
     if(value.action==='read')return bridge.get(value.id);

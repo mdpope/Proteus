@@ -37,54 +37,6 @@ func selectedPhotoData(_ provider: NSItemProvider) async throws -> Data {
     }
 }
 
-// SwiftUI multiline fields ignore submitLabel on the software keyboard. Recognize
-// a single inserted Return while preserving pasted multiline text and Shift+Return.
-enum NativeChatTextEdit {
-    static func isSingleReturn(before: String, after: String) -> Bool {
-        // Avoid computing a Character collection difference on every keyboard edit.
-        // A Return is one UTF-8 byte; autocorrection, deletion and pastes are not sends.
-        guard after.utf8.count == before.utf8.count + 1 else { return false }
-        var original = before.utf8.makeIterator(), edited = after.utf8.makeIterator()
-        while let byte = edited.next() {
-            let previous = original.next()
-            if byte == previous { continue }
-            guard byte == 10, edited.next() == previous else { return false }
-            while let remaining = original.next() {
-                guard edited.next() == remaining else { return false }
-            }
-            return edited.next() == nil
-        }
-        return false
-    }
-}
-
-struct ChatReturnKey: ViewModifier {
-    @Binding var text: String
-    let submit: () -> Void
-    @State private var shiftedReturnAt = Date.distantPast
-    @ViewBuilder func body(content: Content) -> some View {
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            content
-        } else {
-        content.submitLabel(.send).onSubmit(submit)
-            .onKeyPress(keys: [.return], phases: .down) { press in
-                if press.modifiers.contains(.shift) {
-                    shiftedReturnAt = Date(); return .ignored
-                }
-                submit(); return .handled
-            }
-            .onChange(of: text) { before, after in
-                guard NativeChatTextEdit.isSingleReturn(before: before, after: after) else { return }
-                if Date().timeIntervalSince(shiftedReturnAt) < 0.5 {
-                    shiftedReturnAt = .distantPast; return
-                }
-                text = before
-                submit()
-            }
-        }
-    }
-}
-
 /// N11-18: no file type or size limits. The owning computer checks its own free disk space and
 /// delivers files its provider cannot take inline as paged references.
 /// N11-19: human-readable times in the user's (device) time zone; unparseable values pass through.
@@ -182,6 +134,65 @@ struct ChatsView: View {
         }
     }
 }
+// Observe text at the editor and submission controls. The form's attachment,
+// provider and source sections stay outside the keystroke update path.
+@MainActor @Observable final class NativeNewChatDraft {
+    var text = "" {
+        didSet {
+            let nonblank = nativeDraftHasText(text)
+            if hasText != nonblank { hasText = nonblank }
+        }
+    }
+    private(set) var hasText = false
+    let sync = NativeSharedDraftText()
+    @ObservationIgnored var selection: NSRange?
+    private weak var store: RemoteStore?
+    private var key = ""
+    private var fields: [String: JSON] = [:]
+
+    func activate(store: RemoteStore, key: String, fields: [String: JSON]) {
+        self.store = store; self.key = key; self.fields = fields
+    }
+
+    func edit(_ value: String, fromOwner: Bool = false) {
+        guard text != value else { return }
+        text = value
+        if !fromOwner { sync.changed(value) }
+        persist(fields)
+    }
+
+    func persist(_ fields: [String: JSON]) {
+        self.fields = fields
+        store?.setDraft(key, record(fields), notifyObservers: false)
+    }
+
+    func record(_ fields: [String: JSON]) -> JSON {
+        var value = fields; value["prompt"] = .string(text)
+        return .object(value)
+    }
+
+    func complete() {
+        store?.setDraft(key, .null)
+        store = nil
+        sync.stop()
+    }
+}
+
+private struct NativeNewChatPromptContent<Content: View>: View {
+    let draft: NativeNewChatDraft
+    @ViewBuilder var content: (Binding<String>) -> Content
+    var body: some View {
+        let _ = draft.text
+        content(Binding(get: { draft.text }, set: { draft.edit($0) }))
+    }
+}
+
+private struct NativeNewChatSendControl<Content: View>: View {
+    let draft: NativeNewChatDraft
+    @ViewBuilder var content: (Bool) -> Content
+    var body: some View { content(draft.hasText) }
+}
+
 struct NewChatView: View {
     @Environment(RemoteStore.self) var store
     @EnvironmentObject var shared: SharedAppStore
@@ -190,12 +201,11 @@ struct NewChatView: View {
     var lockedWorkspaceID: String? = nil
     var lockedProjectID: String? = nil
     var draftKey = "new-chat"
-    @StateObject private var sharedText = NativeSharedDraftText()
+    @State private var promptDraft = NativeNewChatDraft()
     var onCancel: (() -> Void)? = nil
     var onStarted: (String) -> Void
     @State private var startIntent: JSON = .null
     @State private var name = ""
-    @State private var prompt = ""
     @State private var providerRoute = ""
     @State private var provider = "copilot"
     @State private var model = ""
@@ -210,7 +220,7 @@ struct NewChatView: View {
     @State private var sending = false
     @State private var startProgress: NativeUploadProgress?
     @State private var loading = true
-    @FocusState private var promptFocused: Bool
+    @State private var promptFocused = false
     @State private var photoPicker = false
     @State private var filePicker = false
     @State private var previewAttachment: NativeDraftAttachment?
@@ -237,14 +247,17 @@ struct NewChatView: View {
         if provider != "rehearsal" { Task { await store.loadModels(force: true, provider: provider) } }
     }) }
     private var providerName: String { nativeProviderName(provider) }
-    private func submitPrompt() {
-        guard !sending, !loading, (!prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || !workspaceReferences.isEmpty) else { return }
-        if attachments.isEmpty && workspaceReferences.isEmpty { start() } else { confirmAttachmentStart = true }
-    }
     private var promptField: some View {
-        TextField("What would you like to work on?", text: syncedPrompt, axis: .vertical)
-            .lineLimit(4...10).modifier(ChatReturnKey(text: syncedPrompt, submit: submitPrompt))
-            .focused($promptFocused).accessibilityIdentifier("chat-prompt")
+        NativeNewChatPromptContent(draft: promptDraft) { text in
+            NativeGrowingReplyEditor(text: text,
+                placeholder: "What would you like to work on?", isFocused: promptFocused,
+                minimumHeight: 136, maximumHeight: 260, focusChanged: { promptFocused = $0 },
+                accessibilityID: "chat-prompt",
+                selection: Binding(get: { promptDraft.selection }, set: { promptDraft.selection = $0 }),
+                attachLargeText: { addAttachment(Data($0.utf8), name: "Pasted text.txt", mediaType: "text/plain") })
+                .background(NativePalette.shared.color("input"), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(NativeTheme.line).allowsHitTesting(false))
+        }
     }
     var body: some View {
         NavigationStack {
@@ -252,6 +265,11 @@ struct NewChatView: View {
                 Section("Conversation") {
                     if !internet { TextField("Chat name (optional)", text: $name).accessibilityIdentifier("new-chat-name") }
                     promptField
+                    if !internet {
+                        ComposerModelPicker(model: $model, effort: $effort, contextTier: $contextTier, serviceTier: $serviceTier,
+                            provider: provider, catalogOverride: providerChoice?.catalog(store.providerStatuses[provider] ?? .null),
+                            providerChoices: providerChoices, providerRoute: providerRouteBinding)
+                    }
                 }
                 Section("Attachments") {
                     if store.stateValue("capabilities").array.contains(.string("chat.file-references.v1")) {
@@ -292,11 +310,6 @@ struct NewChatView: View {
                     if store.supportsProjects {
                         Picker("Project", selection: $project) { ForEach(store.projectCatalog.projects(in: workspace), id: \.self) { Text($0["name"].string).tag($0["id"].string) } }.disabled(lockedProjectID != nil).accessibilityIdentifier("new-chat-project")
                     }
-                    if !internet { Picker("Provider", selection: providerRouteBinding) { ForEach(providerChoices) { choice in Text(choice.label + (choice.available ? "" : " · unavailable")).tag(choice.id) } }.accessibilityIdentifier("chat-provider")
-                    if provider != "rehearsal" {
-                        ProviderModelPicker(model: $model, effort: $effort, contextTier: $contextTier, serviceTier: $serviceTier, provider: provider, catalogOverride: providerChoice?.catalog(store.providerStatuses[provider] ?? .null))
-                    }
-                }
                 }
                 if !internet && lockedWorkspaceID == nil { ContextSelection(selected: $selected, agent: $agent, includeDefaults: $includeDefaults, workspaceID: workspace) }
                 if let startProgress {
@@ -308,37 +321,94 @@ struct NewChatView: View {
                         }.accessibilityElement(children: .combine).accessibilityIdentifier("chat-start-upload-progress")
                     }
                 }
-                if internet { Section { LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) { ForEach(store.stateValue("providerStatuses").object.keys.sorted().filter { !["local-process", "rehearsal"].contains($0) }, id: \.self) { id in Button { searchWith(id) } label: { Text(nativeProviderName(id)).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity, minHeight: 44) }.buttonStyle(.bordered).accessibilityLabel("Search with " + nativeProviderName(id)).disabled((prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && workspaceReferences.isEmpty) || sending || !store.connected) } } } header: { Text("Search with") } }
+                if internet {
+                    Section("Search with") {
+                        NativeNewChatSendControl(draft: promptDraft) { hasText in
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+                                ForEach(store.stateValue("providerStatuses").object.keys.sorted().filter { !["local-process", "rehearsal"].contains($0) }, id: \.self) { id in
+                                    Button { searchWith(id) } label: { Text(nativeProviderName(id)).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity, minHeight: 44) }
+                                        .buttonStyle(.bordered).accessibilityLabel("Search with " + nativeProviderName(id))
+                                        .disabled((!hasText && attachments.isEmpty && workspaceReferences.isEmpty) || sending || !store.connected)
+                                }
+                            }
+                        }
+                    }
+                }
                 if startIntent != .null { Section { Text("Start awaiting confirmation. Retry uses the same request and saved choices.").font(.caption) } }; if let error = store.error { Section { Text(error).foregroundStyle(.orange) } }
-            }.scrollDismissesKeyboard(.interactively).disabled(loading || sending || startIntent != .null).accessibilityIdentifier("new-chat-form").navigationTitle(internet ? "Internet Search" : "New chat").toolbar {
+            }.scrollDismissesKeyboard(.interactively).disabled(loading || sending || startIntent != .null).accessibilityIdentifier("new-chat-form").navigationTitle(internet ? "Internet Search" : "New chat").navigationBarTitleDisplayMode(.inline).toolbar {
                 ToolbarItem(placement: .cancellationAction) { HStack { if NativePhonePreview.enabled && onCancel != nil && lockedWorkspaceID == nil { NativeSidebarButton() }; Button("Cancel") { if let onCancel { onCancel() } else { dismiss() } } } }
-                ToolbarItem(placement: .confirmationAction) { if !internet || startIntent != .null { Button { if startIntent != .null || attachments.isEmpty && workspaceReferences.isEmpty { start() } else { confirmAttachmentStart = true } } label: { if sending { ProgressView() } else { Image(systemName: "arrow.up").font(.system(size: 19, weight: .semibold)).frame(width: 36, height: 36).background(NativeTheme.accent).foregroundStyle(NativeTheme.background).clipShape(Circle()) } }.disabled(loading || sending || !store.connected || (startIntent == .null && ((prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && workspaceReferences.isEmpty) || workspace.isEmpty || (provider != "rehearsal" && model.isEmpty) || providerChoice?.available == false || !missingAttachments.isEmpty || (!attachments.isEmpty && (!attachmentsEnabled || hasUnsupportedAttachment))))).accessibilityLabel("Start chat").accessibilityIdentifier("start-chat") } }
-            }.onChange(of: workspace) { _, _ in if !loading { applyWorkspaceDefaults(); project = lockedProjectID ?? store.projectCatalog.defaultProject(in: workspace)?["id"].string ?? "" } }.onChange(of: draftValue) { _, value in if !loading { store.setDraft(draftKey, value) } }.onChange(of: prompt) { _, value in if !loading && !sending && value != sharedText.receivedText && nativeTextAttachmentRequired(value) { if addAttachment(Data(value.utf8), name: "Pasted text.txt", mediaType: "text/plain") { prompt = "[Attached: Pasted text.txt]" } } } .onChange(of: provider) { old, value in if !loading && old != value { model = ""; effort = ""; contextTier = "default"; serviceTier = "" }; if value != "rehearsal" { Task { await store.loadModels(provider: value) } } }.task { await store.refresh(); guard !Task.isCancelled else { return }; workspace = store.stateValue("context")["defaultWorkspaceId"].string; provider = store.stateValue("defaults")["provider"].string; model = store.stateValue("defaults")["model"].string; effort = store.stateValue("defaults")["reasoningEffort"].string; serviceTier = store.stateValue("defaults")["serviceTier"].string; contextTier = store.stateValue("defaults")["contextTier"].string.isEmpty ? "default" : store.stateValue("defaults")["contextTier"].string; applyWorkspaceDefaults(); if let saved = store.drafts[draftKey] { restore(saved) }; if let lockedWorkspaceID { workspace = lockedWorkspaceID; selected = []; agent = ""; includeDefaults = true }; project = lockedProjectID ?? (project.isEmpty ? store.projectCatalog.defaultProject(in: workspace)?["id"].string ?? "" : project); if provider != "rehearsal" { await store.loadModels(provider: provider) }; guard !Task.isCancelled else { return }; loading = false }
-            .onChange(of: prompt) { _, value in sharedText.changed(value) }
+                ToolbarItem(placement: .confirmationAction) { if !internet || startIntent != .null { startButton } }
+            }
+            .onChange(of: workspace) { _, _ in
+                if !loading { applyWorkspaceDefaults(); project = lockedProjectID ?? store.projectCatalog.defaultProject(in: workspace)?["id"].string ?? "" }
+            }
+            .onChange(of: draftFields) { _, value in if !loading { promptDraft.persist(value) } }
+            .task { await loadDraft() }
             .task(id: loading) {
                 guard !loading, lockedWorkspaceID != nil, draftKey.hasPrefix("chat-setup:") else { return }
                 let identity: [String: JSON] = ["kind": .string("setup"), "id": .string(String(draftKey.dropFirst(11))), "scope": .string(lockedProjectID == nil ? "workspace" : "project"), "scopeId": .string(lockedProjectID ?? lockedWorkspaceID ?? "")]
-                sharedText.activate(store: store, identity: identity, text: prompt) { value in if !sending && startIntent == .null { prompt = value } }
+                promptDraft.sync.activate(store: store, identity: identity, text: promptDraft.text) { value in
+                    if !sending && startIntent == .null { promptDraft.edit(value, fromOwner: true) }
+                }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { NativeDraftSyncStatus(sync: sharedText).padding(.horizontal) }
+            .safeAreaInset(edge: .bottom, spacing: 0) { NativeDraftSyncStatus(sync: promptDraft.sync).padding(.horizontal) }
             .sheet(isPresented: $photoPicker) { NativePhotoSelection(limit: NativeAttachmentBudget.maxFiles - attachments.count) { results in photoPicker = false; if !results.isEmpty { Task { await importPhotos(results) } } } }
             .fileImporter(isPresented: $filePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in if case .success(let urls) = result { for url in urls { if !importFile(url) { break } } } else if case .failure(let error) = result { store.error = error.localizedDescription } }
             .nativeAttachmentViewer(item: $previewAttachment) { item in AttachmentPreview(attachment: item, siblings: attachments) { previewAttachment = nil } }
             .sheet(isPresented: $confirmAttachmentStart) { AttachmentSendReview(attachments: attachments, providerName: providerName, hostName: store.displayName, references: workspaceReferences) { confirmAttachmentStart = false; start() } }
         }
+        .nativeEditorSurface()
+    }
+    private var startButton: some View {
+        let cannotStart = loading || sending || !store.connected
+        let hasAttachments = !attachments.isEmpty || !workspaceReferences.isEmpty
+        let validOptions = !workspace.isEmpty && (provider == "rehearsal" || !model.isEmpty) && providerChoice?.available != false
+        let validAttachments = missingAttachments.isEmpty && (attachments.isEmpty || attachmentsEnabled && !hasUnsupportedAttachment)
+        return NativeNewChatSendControl(draft: promptDraft) { hasText in
+            Button {
+                if startIntent != .null || !hasAttachments { start() } else { confirmAttachmentStart = true }
+            } label: {
+                if sending { ProgressView() }
+                else {
+                    Image(systemName: "arrow.up").font(.system(size: 19, weight: .semibold)).frame(width: 36, height: 36)
+                        .background(NativeTheme.accent, in: Circle()).foregroundStyle(NativeTheme.background)
+                }
+            }.disabled(cannotStart || (startIntent == .null && ((!hasText && !hasAttachments) || !validOptions || !validAttachments)))
+                .accessibilityLabel(startIntent == .null ? "Send" : "Retry sending")
+                .accessibilityIdentifier("start-chat")
+        }
+    }
+
+    private func loadDraft() async {
+        await store.refresh()
+        guard !Task.isCancelled else { return }
+        workspace = store.stateValue("context")["defaultWorkspaceId"].string
+        let defaults = store.stateValue("defaults")
+        provider = defaults["provider"].string; model = defaults["model"].string
+        effort = defaults["reasoningEffort"].string; serviceTier = defaults["serviceTier"].string
+        contextTier = defaults["contextTier"].string.isEmpty ? "default" : defaults["contextTier"].string
+        applyWorkspaceDefaults()
+        if let saved = store.drafts[draftKey] { restore(saved) }
+        if let lockedWorkspaceID { workspace = lockedWorkspaceID; selected = []; agent = ""; includeDefaults = true }
+        project = lockedProjectID ?? (project.isEmpty ? store.projectCatalog.defaultProject(in: workspace)?["id"].string ?? "" : project)
+        if provider != "rehearsal" { await store.loadModels(provider: provider) }
+        guard !Task.isCancelled else { return }
+        promptDraft.activate(store: store, key: draftKey, fields: draftFields)
+        loading = false
     }
     private func applyWorkspaceDefaults() {
         let defaults = store.stateValue("context")["workspaces"].array.first { $0["id"].string == workspace }?["defaults"] ?? .null
         selected = Set(defaults["selectedIds"].array.map(\.string)); agent = defaults["agentId"].string; includeDefaults = defaults["includeDefaults"] != .bool(false)
     }
-    private var syncedPrompt: Binding<String> { Binding(get: { prompt }, set: { value in sharedText.changed(value); prompt = value }) }
-    private var draftValue: JSON { .object(["startIntent": startIntent, "project": .string(project), "name": .string(name), "prompt": .string(prompt), "providerRoute": .string(providerRoute), "provider": .string(provider), "model": .string(model), "effort": .string(effort), "contextTier": .string(contextTier), "serviceTier": .string(serviceTier), "workspace": .string(workspace), "selected": .array(selected.sorted().map(JSON.string)), "agent": .string(agent), "includeDefaults": .bool(includeDefaults)]) }
-    private func restore(_ value: JSON) { providerRoute = value["providerRoute"].string; startIntent = value["startIntent"]; project = value["project"].string; name = value["name"].string; prompt = value["prompt"].string; provider = value["provider"].string; model = value["model"].string; effort = value["effort"].string; contextTier = value["contextTier"].string; serviceTier = value["serviceTier"].string; workspace = value["workspace"].string; selected = Set(value["selected"].array.map(\.string)); agent = value["agent"].string; includeDefaults = value["includeDefaults"] != .bool(false) }
+    private var draftFields: [String: JSON] { ["startIntent": startIntent, "project": .string(project), "name": .string(name), "providerRoute": .string(providerRoute), "provider": .string(provider), "model": .string(model), "effort": .string(effort), "contextTier": .string(contextTier), "serviceTier": .string(serviceTier), "workspace": .string(workspace), "selected": .array(selected.sorted().map(JSON.string)), "agent": .string(agent), "includeDefaults": .bool(includeDefaults)] }
+    private func restore(_ value: JSON) { providerRoute = value["providerRoute"].string; startIntent = value["startIntent"]; project = value["project"].string; name = value["name"].string; promptDraft.text = value["prompt"].string; provider = value["provider"].string; model = value["model"].string; effort = value["effort"].string; contextTier = value["contextTier"].string; serviceTier = value["serviceTier"].string; workspace = value["workspace"].string; selected = Set(value["selected"].array.map(\.string)); agent = value["agent"].string; includeDefaults = value["includeDefaults"] != .bool(false) }
     private func start() {
-        if startIntent == .null && sharedText.conflict != .null { store.error = "Choose which draft to use before sending. Both versions are retained."; return }
+        guard !sending else { return }
+        if startIntent == .null && promptDraft.sync.conflict != .null { store.error = "Choose which draft to use before sending. Both versions are retained."; return }
         if startIntent == .null && internet && store.stateValue("defaults")["internetSearches"][provider]["model"].string.isEmpty { store.error = "Configure Internet Search defaults for " + provider + " first."; return }
         guard startIntent != .null || missingAttachments.isEmpty else { store.error = "Remove or reattach the missing files before starting this chat."; return }
-        sending = true
+        let prompt = promptDraft.text
+        promptFocused = false; sending = true
         // N11-33: progress plus a connection hold/background task for the whole submission.
         let release = store.holdConnection(), work = NativeBackgroundWork.begin("Start Proteus chat")
         if !attachments.isEmpty { startProgress = NativeUploadProgress(total: max(1, attachments.reduce(0) { $0 + $1.bytes.count }), files: attachments.count) }
@@ -371,10 +441,10 @@ struct NewChatView: View {
                 if startIntent == .null {
                     let formatter = ISO8601DateFormatter(); formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
                     startIntent = .object(["id": .string(UUID().uuidString.lowercased()), "issuedAt": .string(formatter.string(from: Date())), "args": .object(values)])
-                    store.setDraft(draftKey, draftValue)
+                    promptDraft.persist(draftFields)
                 }
                 let result = try await store.request("chat.start", startIntent["args"].object, requestID: startIntent["id"].string, issuedAt: startIntent["issuedAt"].string)
-                store.setDraft(draftKey, .null); store.setDraft(draftKey + "-attachments", .null)
+                promptDraft.complete(); store.setDraft(draftKey + "-attachments", .null)
                 shared.draftAttachments[attachmentScope] = []; shared.draftMessageIDs[attachmentScope] = nil; shared.draftSessionIDs[attachmentScope] = nil
                 await store.refresh(); onStarted(result["runId"].string)
             } catch { store.error = error.localizedDescription }
@@ -538,8 +608,10 @@ private struct ChatDocumentTab: Identifiable {
 
 @MainActor final class NativeReplyDraft: ObservableObject {
     let sharedText = NativeSharedDraftText()
+    var selection: NSRange?
     @Published var text = "" {
         didSet {
+            if text.isEmpty { selection = nil }
             guard !restoring, !key.isEmpty else { return }
             store?.setDraft(key, text.isEmpty ? .null : .string(text), notifyObservers: false)
             sharedText.changed(text)
@@ -553,6 +625,7 @@ private struct ChatDocumentTab: Identifiable {
         guard self.store !== store || self.key != key else { return }
         sharedText.stop()
         self.store = store; self.key = key
+        selection = nil
         restoring = true
         text = store.draft(key).string
         restoring = false
@@ -688,17 +761,9 @@ struct ChatView: View {
     @State private var renameChildID: String?
     @State private var renameChildTitle = ""
     @State private var showRename = false
-    @FocusState private var composerFocused: Bool
-    @State private var nativeComposerFocused = false
+    @State private var composerHasFocus = false
     @State private var focusedQuestionID: String?
     private var editingAnswer: Bool { composerHasFocus || focusedQuestionID != nil }
-    private var composerHasFocus: Bool {
-        get { NativeDesignPreview.enabled ? nativeComposerFocused : composerFocused }
-        nonmutating set {
-            if NativeDesignPreview.enabled { nativeComposerFocused = newValue }
-            else { composerFocused = newValue }
-        }
-    }
     #if DEBUG
     @State private var typingDiagnostics = ""
     @State private var rendererDiagnostics = 0
@@ -1048,10 +1113,15 @@ struct ChatView: View {
             } label: { Image(systemName: "ellipsis.circle").font(.system(size: 22)).frame(width: 44, height: 44).contentShape(Rectangle()) }.frame(width: 44, height: 44).contentShape(Rectangle()).accessibilityLabel("Chat actions").accessibilityIdentifier("chat-actions")
     }
     private func closeChild(_ id: String) {
+        let order = shared.orderedChatChildren(in: chatBrowserScope, documentIDs: documents.map(\.id))
+        if selectedChild == id {
+            selectedChild = NativeContentTabProjection.successor(afterClosing: id, in: order) ?? "chat"
+            shared.selectChatChild(selectedChild, for: chatBrowserScope)
+            if shared.tabs(in: chatBrowserScope).contains(where: { $0.id == selectedChild }) { shared.select(selectedChild, in: chatBrowserScope) }
+        }
         if NativePhonePreview.enabled { phoneChrome.visited.removeAll { $0.id == "document:" + (store.connection?.hostId ?? "") + ":" + id } }
         if shared.tabs(in: chatBrowserScope).contains(where: { $0.id == id }) { shared.close(id) }
         else { documents.removeAll { $0.id == id }; shared.closeDocument(id, in: chatBrowserScope) }
-        if selectedChild == id { selectedChild = "chat"; shared.selectChatChild("chat", for: chatBrowserScope) }
     }
     private func streamingTurn(for key: String) -> JSON {
         guard key == run["liveMessages"].object.keys.sorted().first, let turn = run["turns"].array.last else { return .null }
@@ -1524,19 +1594,12 @@ struct ChatView: View {
         pending["type"].string == "question" && !inlinePendingQuestion ? "Add your feedback…" : active ? "Add an update while this runs…" : "Continue this conversation…"
     }
     private var replyField: some View {
-        Group {
-        if NativeDesignPreview.enabled {
-            NativeGrowingReplyEditor(text: textBinding, placeholder: replyPlaceholder, isFocused: composerHasFocus,
-                screenHeight: composerCardHeightLimit * 2, chromeHeight: composerEditorChromeHeight, submitOnReturn: false,
-                focusChanged: { composerHasFocus = $0 }, windowHeightChanged: { composerWindowHeight = $0 }, submit: submitReply, attachLargeText: { addAttachment(Data($0.utf8), name: "Pasted text.txt", mediaType: "text/plain") })
-        } else {
-        TextField(replyPlaceholder, text: textBinding, axis: .vertical)
-            .modifier(ChatReturnKey(text: textBinding, submit: submitReply)).lineLimit(3...max(3, Int((composerAvailableHeight * 0.6 - 100) / 22))).padding(.horizontal, 10).padding(.vertical, 12)
-            .frame(minHeight: 88, alignment: .topLeading)
-            .contentShape(Rectangle()).onTapGesture { composerHasFocus = true }
-            .accessibilityIdentifier("reply-text").focused($composerFocused)
-        }
-        }
+        NativeGrowingReplyEditor(text: textBinding, placeholder: replyPlaceholder, isFocused: composerHasFocus,
+            maximumHeight: composerCardHeightLimit - composerEditorChromeHeight, focusChanged: { composerHasFocus = $0 },
+            windowHeightChanged: { composerWindowHeight = $0 },
+            selection: Binding(get: { replyDraft.selection }, set: { replyDraft.selection = $0 }),
+            attachLargeText: { addAttachment(Data($0.utf8), name: "Pasted text.txt", mediaType: "text/plain") })
+            .id(replyDraft.key)
     }
     private var hasDraftAttachments: Bool { !attachments.isEmpty || !missingAttachments.isEmpty }
     private var composerCardHeightLimit: CGFloat { min(composerWindowHeight * 0.5, max(120, composerAvailableHeight * 0.5)) }
@@ -1613,7 +1676,7 @@ struct ChatView: View {
             }
                 if showsComposerActions && !attachments.isEmpty { composerAttachmentSection }
                 if showsComposerActions && !workspaceReferences.isEmpty { NativeReferenceDraft(items: $workspaceReferences).padding(.horizontal, 12) }
-                if composerExpanded || NativePadPreview.enabled { replyField } else {
+                if composerExpanded || !NativePhonePreview.enabled { replyField } else {
                     HStack(spacing: 0) {
                         Button { composerExpanded = true; composerHasFocus = true } label: {
                             Text(text.isEmpty ? replyPlaceholder : text.replacingOccurrences(of: "\n", with: " ")).lineLimit(1).truncationMode(.tail).font(.subheadline).foregroundStyle(text.isEmpty ? .secondary : .primary).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 10)
@@ -1644,7 +1707,7 @@ struct ChatView: View {
                             .accessibilityIdentifier("chat-attach")
                             .disabled(busy)
                     }
-                    if run["schedule"]["provider"].string != "rehearsal" { ComposerModelPicker(model: $model, effort: $effort, contextTier: $contextTier, serviceTier: $serviceTier, provider: run["schedule"]["provider"].string).frame(maxWidth: .infinity, alignment: .leading) } else { Spacer(minLength: 0) }
+                    if !["", "rehearsal", "local-process"].contains(run["schedule"]["provider"].string) { ComposerModelPicker(model: $model, effort: $effort, contextTier: $contextTier, serviceTier: $serviceTier, provider: run["schedule"]["provider"].string).frame(maxWidth: .infinity, alignment: .leading) } else { Spacer(minLength: 0) }
                     if active && run["chatControls"]["steering"].bool {
                         Button { send("steer") } label: { Image(systemName: "arrow.triangle.branch").frame(width: 44, height: 44).background(NativeTheme.accent.opacity(0.1), in: Circle()) }.buttonStyle(.plain).accessibilityLabel("Steer current turn").disabled(cannotSend || run["status"].string != "running" || !canSteerAttachments).accessibilityIdentifier("steer-message")
                     }
@@ -1673,7 +1736,7 @@ struct ChatView: View {
             Image(systemName: "stop.fill").font(.system(size: 14)).frame(width: 44, height: 44).contentShape(Circle()).background(Color.red.opacity(0.12), in: Circle()).overlay(Circle().stroke(Color.red.opacity(0.4), lineWidth: 1))
         }.buttonStyle(.plain).disabled(busy || !store.connected).accessibilityLabel("Stop current turn").accessibilityIdentifier("stop-turn")
     }
-    private var cannotSend: Bool { busy || !store.connected || !missingAttachments.isEmpty || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && workspaceReferences.isEmpty) }
+    private var cannotSend: Bool { busy || !store.connected || !missingAttachments.isEmpty || (!nativeDraftHasText(text) && attachments.isEmpty && workspaceReferences.isEmpty) }
     private func send(_ mode: String) {
         guard replyDraft.sharedText.conflict == .null else { store.error = "Choose which draft to use before sending. Both versions are retained."; return }
         guard missingAttachments.isEmpty else { store.error = "Remove or reattach the missing files before sending."; return }
@@ -2901,10 +2964,9 @@ enum MessageSpeechEvent { case started, progress(Int), paused, resumed, finished
     deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) } }
     func start(_ text: String, token: UUID) {
         let utterance = AVSpeechUtterance(string: text)
-        let language = Locale.current.language.languageCode?.identifier ?? "en"
-        utterance.voice = AVSpeechSynthesisVoice.speechVoices()
-            .filter { $0.language.hasPrefix(language) }
-            .sorted { $0.quality.rawValue > $1.quality.rawValue }.first
+        // Ask the system for the preferred language directly. Enumerating every
+        // installed and downloadable voice blocks the main actor on a cold start.
+        utterance.voice = AVSpeechSynthesisVoice(language: Locale.preferredLanguages.first)
 
         utterance.prefersAssistiveTechnologySettings = true
         current = (utterance, token); synthesizer.speak(utterance)

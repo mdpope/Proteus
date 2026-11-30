@@ -1,12 +1,29 @@
 Unscheduled ideas and known gaps live in [the parking lot](parking-lot.md); they are not part of any release until moved into a plan.
 
-## Nov 27 — planning
+## Nov 28 — planning
 
-- **N27-01** lets a remote user resolve a browser-history conflict in the update chat and resume the same prepared update through an owner-side action. See the [Nov 27 release plan](2026-11-27-release-plan.md).
-- **N27-02** records the verified signed-in browser route for downloading an exact private source asset on a native builder. It requires local checksum and source verification before the build.
+- **N28-01** brings the iOS tab overview transition to desktop. A pinch or a click on Tab overview shrinks the visible content into its card while the surrounding window fades to the active theme’s background, green by default. [Nov 28 release plan](2026-11-28-release-plan.md)
+- **N28-02** lets agents propose and apply user-approved workspace folder and source changes, including instructions, skills, agents and MCP servers. [Workspace configuration](2026-11-28-release-plan.md#n28-02--let-agents-manage-workspace-folders-and-sources-with-approval)
+- **N28-03** extends agent project management with inspection, rename, reorder, default selection and deletion that rehomes chats and tabs. [Project management](2026-11-28-release-plan.md#n28-03--give-agents-the-project-controls-available-in-the-app)
+- **N28-04** fixes a reproduced blank Markdown tab and its native error notice when a chat opens a project document. [Markdown viewer](2026-11-28-release-plan.md#n28-04--fix-the-blank-project-tab-when-a-chat-opens-markdown)
+- **N28-05** fixes project links that open a blank PDF and makes refresh and restore use the file’s original workspace folder. [PDF viewer](2026-11-28-release-plan.md#n28-05--open-linked-pdfs-in-their-project-viewer)
+- **N28-06** adds optional Security Camera tabs for Reolink feeds. The Life web server shares the camera list and named SD/HD grids across an account’s signed-in devices. Resize tiles or expand a feed or stitched view to its window. Hidden camera views unload and other tab types keep their usual behavior. [Security Camera tabs](2026-11-28-release-plan.md#n28-06--save-reolink-camera-grids-in-security-camera-tabs)
+- **N28-07** extends the desktop Bitwarden integration with self-hosted connection setup and user-selected collections for cameras and approved agent actions. Camera Login items take their names from the camera list. The playback device reuses the credentials in memory during the unlocked run. [Bitwarden setup and access](2026-11-28-release-plan.md#n28-07--configure-bitwarden-for-cameras-and-approved-agent-actions)
+- **N28-08** sends a selected screen area directly to the floating Screenshots tray. Press **Command+Shift+E** on Mac or **Super+Shift+E** elsewhere, drag the rectangle and release. [Screenshot shortcut](2026-11-28-release-plan.md#n28-08--capture-a-selected-screen-area-directly-into-the-screenshots-tray)
+
+## Nov 27 — 0.2.48 open
+
+- Build and hold the composer follow-up locally. Use the executing computer’s model choices across clients, keep the compact phone menu, and show attachments above the editor.
+
+- **N27-01** lets a remote user resolve a browser-history conflict in the update chat and resume the same prepared update through an owner-side action. Verify both complete histories and the reviewed visit before releasing the pending navigation. [Nov 27 release plan](2026-11-27-release-plan.md)
+- **N27-02** adds a separately authorized binary path on the release pairing and retains the paced compatibility path. It also records the verified signed-in browser route for downloading an exact private source asset on a native builder. It requires local checksum and source verification before the build.
 - **N27-03** detects Codex in both standard Intel Mac locations and guides users through downloading the official CLI, signing in with ChatGPT, and running a first subscription-backed chat.
 - **N27-04** gives each Incognito session a visible label, keeps related tabs in that session, starts a separate session from the plus menu, and covers the Page menu fix and opt-in extensions such as Bitwarden.
 - **N27-05** carries forward the outstanding Nov 22 desktop installs, live feature and preservation checks, unattended schedule verification, and release maintenance.
+
+- The desktop and mobile follow-up covers per-window sidebar pin restoration, preservation of minimized windows on quit, project-aware agent browser tabs, pointer-positioned chat actions and workspace-scoped unique project names. iPhone and iPad also gain themed editors, compact chat controls and workspace/project navigation parity.
+
+- Adjacent tab selection, lower iOS cache write volume, control-machine release transfers, native provider installation, browser performance, a unit-test audit, and iOS Chats and Engine Room improvements are tracked in the [implementation record](releases/2026-11-27/implementation.md).
 
 ## Nov 22 — 0.2.47 closed
 

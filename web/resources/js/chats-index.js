@@ -1,4 +1,6 @@
 import {createOperationControls,createOperationList,operationCategory,operationToolbar,clearOperationFilters} from '../../../public/features/chats/operations-list.js';
+import {positionContextMenu} from '../../../public/features/workspaces/context-menu.js';
+import {appendMenuLabel} from '../../../public/shared/ui/menu-icons.js';
 import {chatLink} from '../../../public/features/chats/chat-links.js';
 import {chatType} from '../../../public/features/chats/chat-types.js';
 export const selectChatType=type=>saved.type=type;
@@ -34,6 +36,11 @@ function renderScopedChatIndex(container,options,saved){
  <button type="button" role="menuitem" data-chat-action="move">Move chat…</button><button type="button" role="menuitem" data-chat-action="archive"></button>
  <button type="button" role="menuitem" data-chat-action="delete">Delete chat…</button></div></section>`;
  const find=selector=>container.querySelector(selector),root=find('.chat-index-page'),area=find('#chat-index-rows'),menu=find('#chat-index-menu');
+ for(const button of menu.querySelectorAll('button')){
+  const label=button.textContent;
+  button.replaceChildren();
+  appendMenuLabel(button,{id:button.dataset.chatAction,label});
+ }
  const lifecycle=new AbortController();
  const instance={scope,root,options,paint,dispose:()=>{lifecycle.abort();controls.dispose();list.dispose();}};
  mounted.set(container,instance);
@@ -43,7 +50,10 @@ function renderScopedChatIndex(container,options,saved){
   menuRow=row;menuButton=button;menu.dataset.run=row.id;menu.dataset.host=row.hostId;
   const archiveButton=find('[data-chat-action=archive]'),deleteButton=find('[data-chat-action=delete]');
   find('[data-chat-action=move]').hidden=!instance.options.move;
-  archiveButton.hidden=!instance.options.archive;archiveButton.textContent=row.archivedAt||row.archived?'Unarchive chat':'Archive chat';
+  archiveButton.hidden=!instance.options.archive;
+  const archived=Boolean(row.archivedAt||row.archived);
+  archiveButton.replaceChildren();
+  appendMenuLabel(archiveButton,{id:archived?'unarchive':'archive',label:archived?'Unarchive chat':'Archive chat'});
   deleteButton.hidden=!instance.options.remove;
   find('[data-chat-action=workspace]').hidden=!instance.options.sendWorkspace||!row.workspaceId;
   find('[data-chat-action=rename]').hidden=!instance.options.rename||!row.renameSupported;
@@ -51,8 +61,7 @@ function renderScopedChatIndex(container,options,saved){
   archiveButton.disabled=unavailable;deleteButton.disabled=unavailable;
   archiveButton.title=deleteButton.title=unavailable?'Finish or cancel this chat before managing it.':'';
   menu.hidden=false;
-  menu.style.left=Math.max(8,Math.min(event.clientX||button.getBoundingClientRect().left,innerWidth-menu.offsetWidth-8))+'px';
-  menu.style.top=Math.max(8,Math.min(event.clientY||button.getBoundingClientRect().bottom,innerHeight-menu.offsetHeight-8))+'px';
+  positionContextMenu(menu,event,button,8);
   menu.querySelector('button:not([hidden])')?.focus({preventScroll:true});
  };
  const identity=row=>row.hostId+':'+row.id;

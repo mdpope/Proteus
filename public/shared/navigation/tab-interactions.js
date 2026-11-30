@@ -120,12 +120,21 @@ export function reorderById(items, source, target, after, getId = item => item.i
   items.splice(index + (after ? 1 : 0), 0, item);
   return true;
 }
+// Use the displayed order before removal so a bulk close can skip every tab
+// being removed. Only the owning strip decides its empty-state destination.
+export function successorAfterClose(order, selected, survives = () => true) {
+  const index = order.indexOf(selected);
+  if (index < 0) return undefined;
+  for (let i = index + 1; i < order.length; i++) if (survives(order[i])) return order[i];
+  for (let i = index - 1; i >= 0; i--) if (survives(order[i])) return order[i];
+}
+
 /** The tab to show when `tab` leaves its strip (moved or sent elsewhere) while
  * active: its right neighbour, else left, else its parent. Moving never follows the
  * tab into its destination; the user stays in the current project/scope. */
 export function neighborAfterRemoval(tabs, tab, visible = item => !item.hidden && !item.navigationClosed, {preferLeft=false}={}) {
   const siblings = tabs.filter(item => item === tab || ((item.parentId || null) === (tab.parentId || null) && visible(item)));
-  const index = siblings.indexOf(tab), next = preferLeft ? siblings[index - 1] || siblings[index + 1] : siblings[index + 1] || siblings[index - 1];
+  const index = siblings.indexOf(tab), next = preferLeft ? siblings[index - 1] || siblings[index + 1] : successorAfterClose(siblings, tab);
   return next ? next.id : (tab.parentId || 'overview');
 }
 

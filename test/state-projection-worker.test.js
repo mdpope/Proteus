@@ -73,11 +73,15 @@ test('blocked worker leaves owner responsive, bounds queued snapshots, and clone
   } finally { Atomics.store(gate, 0, 2); Atomics.notify(gate, 0); await client.close(); }
 });
 
-test('timeout and worker crash reject pending work, terminate, and permit a clean later worker', async () => {
-  const client = new StateProjectionClient({ workerURL, timeoutMs: 500 });
+test('timeout and worker crash reject pending work, terminate, and permit a clean later worker', async t => {
+  const client = new StateProjectionClient({ workerURL });
   try {
     const input = empty(); input.state.gate = new SharedArrayBuffer(4);
-    await assert.rejects(client.serialize(input), /timed out/);
+    t.mock.timers.enable({apis: ['setTimeout']});
+    const timedOut = assert.rejects(client.serialize(input), {code: 'STATE_PROJECTION_TIMEOUT'});
+    t.mock.timers.tick(client.timeoutMs);
+    t.mock.timers.reset();
+    await timedOut;
     await client.termination;
     assert.equal(client.diagnostics().activeRequests, 0);
     assert.equal(JSON.parse(await client.serialize(empty())).runs.length, 0);

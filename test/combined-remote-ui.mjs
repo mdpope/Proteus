@@ -60,6 +60,7 @@ try{
  });
  assert.ok(remoteHeader.flat().every(gap=>Math.abs(gap)<1),JSON.stringify(remoteHeader));
  await page.locator('#peer-next-model option[value="owner-model"]').waitFor({state:'attached'});assert.equal(await page.locator('#peer-next-model').inputValue(),'owner-model');assert.equal(await page.locator('#peer-next-model-effort').getAttribute('aria-label'),'Thinking effort');assert.equal(await page.locator('#peer-next-model option[value="local-model"]').count(),0);
+ assert.equal(await page.locator('#peer-next-model').evaluate(select=>getComputedStyle(select).backgroundColor),'rgba(0, 0, 0, 0)');
  assert.equal(await page.locator('.preview-permissions').evaluate(node=>node.outerHTML),await page.evaluate(()=>fixture.expectedPermissions()));
  await page.locator('#peer-followup').fill('Retained remote draft');await page.locator('#peer-next-model-effort').selectOption('high');
  await page.locator('#peer-next-model-context').selectOption('long_context');
@@ -67,7 +68,7 @@ try{
  await page.locator('#peer-refresh-models').click();
  await page.locator('#peer-next-model option[value="owner-fixed"]').waitFor({state:'attached'});
  await page.locator('#peer-next-model').selectOption('owner-fixed');
- assert.equal(await page.locator('#peer-next-model-context').isVisible(),false);assert.equal(await page.locator('#peer-next-model-context').inputValue(),'default');
+ assert.equal(await page.locator('#peer-next-model-speed').isVisible(),false);assert.equal(await page.locator('#peer-next-model-context').isVisible(),false);assert.equal(await page.locator('#peer-next-model-context').inputValue(),'default');
  await page.locator('#peer-next-model').selectOption('owner-model');assert.equal(await page.locator('#peer-next-model-context').isVisible(),true);
  const openDetails=async name=>{const summary=page.locator(`[data-chat-detail="${name}"]:not([open]) > summary`);if(await summary.count())await summary.click();};
  await openDetails('permissions');
@@ -91,6 +92,11 @@ try{
  await resetPrompt.getByRole('button',{name:'Reset saved permissions',exact:true}).click();
  await page.waitForFunction(()=>fixture.run.pending===null);
  assert.equal(await page.evaluate(()=>fixture.calls.filter(call=>call.method==='chat.reply'&&call.args?.requestId==='reset-one').length),1);
+ const modelRequests=await page.evaluate(()=>fixture.calls.filter(call=>call.method==='provider.status').length);
+ await page.evaluate(()=>{fixture.run.schedule.provider='rehearsal';return fixture.render();});
+ assert.equal(await page.locator('#peer-model-slot').isVisible(),false);
+ assert.equal(await page.locator('#peer-next-model').count(),0);
+ assert.equal(await page.evaluate(()=>fixture.calls.filter(call=>call.method==='provider.status').length),modelRequests);
  assert.deepEqual(await page.evaluate(()=>fixture.state.data.providerStatuses.codex.models.map(m=>m.id)),['local-model']);assert.deepEqual(await page.evaluate(()=>fixture.notices),[]);assert.deepEqual(errors,[]);
  await page.setViewportSize({width:640,height:900});await page.screenshot({path:process.cwd()+'/.runtime-tests/combined-remote-narrow.png'});
  console.log(JSON.stringify({passed:true,remoteHeaderAligned:true,scheduleResetApproval:true,sharedPermissions:true,ownerModelCatalog:true,unsupportedContextHidden:true,supportedContextSelectable:true,remoteDraftAndModelRetained:true,ownerAllowanceControls:true,legacyScheduledContinue:true,relativeLinkPreviewWithoutReads:true,bottomWebToast:true,noProviderCalls:true}));

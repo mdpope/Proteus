@@ -88,15 +88,14 @@
 @media(pointer:coarse){.adaptive-composer .composer-actions .icon-action{width:44px;height:44px;min-width:44px;min-height:44px}}
 [hidden]{display:none!important}
 
-/* Attachments own a full row; they cannot consume the controls' horizontal lane. */
+/* Selected files and references sit above the editor. The footer keeps one control row. */
 .adaptive-composer .composer-footer{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px}
 .adaptive-composer .chat-attachment-picker{display:contents}
 .adaptive-composer .attachment-strip,.adaptive-composer .remote-attachment-strip{min-width:0;max-height:min(100px,18dvh);overflow:auto;overscroll-behavior:contain;display:flex;flex-wrap:wrap;gap:7px;margin:0;padding:3px 0}
-.adaptive-composer .attachment-strip{grid-column:1 / -1;grid-row:1}
 .adaptive-composer .attachment-strip:empty,.adaptive-composer .remote-attachment-strip:empty{display:none}
-.adaptive-composer .attachment-controls,.adaptive-composer .remote-attach-button{grid-column:1;grid-row:2}
-.adaptive-composer .composer-models,.adaptive-composer .model-options{grid-column:2;grid-row:2;min-width:0}
-.adaptive-composer .composer-actions{grid-column:3;grid-row:2}
+.adaptive-composer .attachment-controls,.adaptive-composer .remote-attach-button{grid-column:1;grid-row:1}
+.adaptive-composer .composer-models,.adaptive-composer .model-options{grid-column:2;grid-row:1;min-width:0}
+.adaptive-composer .composer-actions{grid-column:3;grid-row:1}
 .adaptive-composer .attachment-add,.adaptive-composer .remote-attach-button{display:grid;place-items:center;width:32px;height:32px;min-width:32px;padding:0;color:var(--soft,var(--muted));font-size:20px;line-height:1}
 .adaptive-composer .attachment-chip,.adaptive-composer .remote-attachment-tag{display:flex;align-items:center;gap:4px;max-width:min(100%,300px);padding:4px 7px;border:1px solid var(--line);border-radius:8px;background:rgba(127,151,133,.08);font-size:12px;line-height:1.3}
 .adaptive-composer .attachment-chip>button:first-child,.adaptive-composer .remote-attachment-tag>button:first-child{display:flex;align-items:center;gap:6px;min-width:0;padding:0;border:0;background:transparent;text-align:left;color:inherit;opacity:1}

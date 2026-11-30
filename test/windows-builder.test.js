@@ -95,3 +95,9 @@ test('legacy Windows policies remain readable but no signing reference reaches a
  assert.equal(JSON.parse(fs.readFileSync(path.join(root,'windows-builder.json'))).publisherKey,value.publisherKey,'inspection does not mutate existing policy or key');
  packages.atomic(path.join(root,'windows-builder.json'),{...policy,schemaVersion:2});assert.equal(builder.readPolicy(root).signingAuthority,'external');
 });
+
+test('repository diagnostics distinguish connectivity and credential routes without echoing native output',()=>{
+ for(const [error,code] of [[{stderr:'fatal: Could not resolve host: fixture.private'},'dns'],[{stderr:'cannot run credential helper at private path'},'helper'],[{stderr:'Authentication failed for https://private.invalid'},'authentication'],[{killed:true},'timeout'],[{},'unreachable']]){
+  const result=builder.githubConnectionIssue(error);assert.equal(result.code,code);assert.doesNotMatch(result.reason,/fixture\.private|private\.invalid|private path/);
+ }
+});

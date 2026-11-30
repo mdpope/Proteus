@@ -15,11 +15,28 @@ import {renderIntegrations} from './integrations.js';
 import {renderInternetDefaults} from './internet-search.js';
 let ui;
 const $ = selector => document.querySelector(selector);
-const sections = [['palette','Colors'],['resources','Resources'],['providers','Providers'],['connections','Computer Connections'],['integrations','Accounts & Integrations'],['account','Proteus Account & Security'],['internet-searches','Internet Searches'],['updates','Updates'],['desktop-control','Desktop Control'],['preferences','Browser Preferences'],['website-data','Website data'],['history','Browser history'],['setup','App Setup'],['usage','Usage'],['notifications','Notifications'],['logs','Logs']];
+const groups = [
+  ['Application', [['setup','App Setup'], ['windows','Windows'], ['palette','Colors'], ['resources','Resources']]],
+  ['Accounts and connections', [['account','Proteus Account & Security'], ['connections','Computer Connections'], ['providers','Providers'], ['integrations','Accounts & Integrations'], ['source-library','Source Library']]],
+  ['Browser', [['preferences','Browser Preferences'], ['internet-searches','Internet Searches'], ['website-data','Website data'], ['history','Browser history']]],
+  ['Operations', [['updates','Updates'], ['desktop-control','Desktop Control'], ['usage','Usage'], ['notifications','Notifications'], ['logs','Logs']]],
+];
 export function initEngineRoom(options){ui=options;}
 async function activity(kind){const local=await ui.api('/api/'+kind);if(!ui.state.data.life?.identity)return local;try{const account=await ui.api('/api/app'),merged=new Map((local.items||[]).map(item=>[item.id,{...item,localId:item.id}]));for(const item of account[kind]||[]){const key=item.eventId||item.id,previous=merged.get(key);merged.set(key,{...previous,...item,localId:previous?.localId,shared:true,identity:account.identity});}return {...local,items:[...merged.values()].sort((a,b)=>Date.parse(b.createdAt||b.at)-Date.parse(a.createdAt||a.at))};}catch{return {...local,sharedUnavailable:true};}}
 
-export function engineSections(){const result=previewEnabled(ui?.state)?sections.map(([key,label])=>[key,key==='setup'?'App settings':label]):sections;return window.desktop?.windowPreview?[['windows','Windows'],...result]:result;}
+export function engineGroups(){
+  const preview=previewEnabled(ui?.state);
+  return groups.map(([name,items])=>[name,items
+    .filter(([id])=>(id!=='windows'||window.desktop?.windowPreview)&&(id!=='source-library'||preview))
+    .map(([id,title])=>[id,preview&&id==='setup'?'App settings':title])]);
+}
+export function engineSections(){return engineGroups().flatMap(([,items])=>items);}
+export function engineNavigation(selected){
+  return engineGroups().map(([name,items])=>
+    '<div class="engine-nav-group" role="group" aria-label="'+name+'"><div class="engine-nav-heading">'+name+'</div>'+
+    items.map(([id,label])=>'<button class="navchild '+(selected===id?'active':'')+'" data-engine-section="'+id+'">'+ui.escape(label)+'</button>').join('')+'</div>'
+  ).join('');
+}
 export function renderEngineRoom(section='resources',force=false){
   const main=$('#main');
   if(!force&&main.querySelector('#engine-content')?.dataset.section===section)return;

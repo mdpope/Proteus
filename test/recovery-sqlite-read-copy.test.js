@@ -9,7 +9,7 @@ import {privateTemporaryDirectory} from '../src/shared/private-paths.cjs';
 import {withSQLiteReadCopy} from '../scripts/recovery-sqlite-read-copy.mjs';
 
 function fixture(t){
- const root=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-recovery-sqlite-'));
+ const root=privateTemporaryDirectory(path.join(fs.realpathSync(os.tmpdir()),'proteus-recovery-sqlite-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const original=path.join(root,'frozen'),scratch=path.join(root,'scratch');fs.mkdirSync(original);fs.mkdirSync(scratch);
  const file=path.join(original,'history.sqlite'),db=new DatabaseSync(file);db.exec("PRAGMA journal_mode=WAL; CREATE TABLE entries(id TEXT, value TEXT); INSERT INTO entries VALUES('entry','synthetic history');");db.close();

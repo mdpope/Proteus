@@ -350,6 +350,16 @@ private func openRouterUSD(_ amount: Double) -> String {
     return amount > 0 && amount < 0.00000001 ? "<" + currency.format(0.00000001) : currency.format(amount)
 }
 
+// Match the desktop and web pickers for both current and older owner catalogs.
+func modelControlVisible(_ controls: JSON, choices key: String, saved: String) -> Bool {
+    if key == "reasoningEfforts", controls["reasoningSupported"] == .bool(false) { return false }
+    func adjustable(_ id: String) -> Bool {
+        !id.isEmpty && id != "default" && !(key == "serviceTiers" && id == "standard")
+    }
+    guard case .array(let choices) = controls[key] else { return controls.object.isEmpty && adjustable(saved) }
+    return choices.contains { adjustable($0.string.isEmpty ? $0["id"].string : $0.string) }
+}
+
 struct ProviderModelPicker: View {
     @Environment(RemoteStore.self) var store
     @Binding var model: String
@@ -379,19 +389,21 @@ struct ProviderModelPicker: View {
             ForEach(models, id: \.self) { Text($0["name"].string.isEmpty ? $0["id"].string : "\($0["name"].string) · \($0["id"].string)").tag($0["id"].string) }
         }.disabled(disabled).accessibilityIdentifier("model-picker")
         }
-        if provider != "openrouter" || !efforts.isEmpty || !effort.isEmpty {
+        if modelControlVisible(controls, choices: "reasoningEfforts", saved: effort) {
             Picker(effortTitle, selection: $effort) {
                 Text("Provider default" + (controls["defaultReasoningEffort"].string.isEmpty ? "" : " · " + effortLabel(controls["defaultReasoningEffort"].string))).tag("")
                 ForEach(efforts, id: \.self) { Text(effortLabel($0)).tag($0) }
                 if !effort.isEmpty && !efforts.contains(effort) { Text("\(effort) · unavailable (saved)").tag(effort) }
             }.disabled(disabled).accessibilityIdentifier("effort-picker")
         }
-        Picker("Context size", selection: $contextTier) {
-            if tiers.isEmpty { Text("Default · capacity not reported").tag("default") }
-            ForEach(tiers, id: \.self) { Text(modelContextLabel($0)).tag($0["id"].string) }
-            if contextTier != "default" && !tiers.contains(where: { $0["id"].string == contextTier }) { Text("\(contextTier) · unavailable (saved)").tag(contextTier) }
-        }.disabled(disabled).accessibilityIdentifier("context-tier-picker")
-        if provider != "openrouter" || !controls["serviceTiers"].array.isEmpty || !serviceTier.isEmpty {
+        if modelControlVisible(controls, choices: "contextTiers", saved: contextTier) {
+            Picker("Context size", selection: $contextTier) {
+                if tiers.isEmpty { Text("Default · capacity not reported").tag("default") }
+                ForEach(tiers, id: \.self) { Text(modelContextLabel($0)).tag($0["id"].string) }
+                if contextTier != "default" && !tiers.contains(where: { $0["id"].string == contextTier }) { Text("\(contextTier) · unavailable (saved)").tag(contextTier) }
+            }.disabled(disabled).accessibilityIdentifier("context-tier-picker")
+        }
+        if modelControlVisible(controls, choices: "serviceTiers", saved: serviceTier) {
             Picker("Speed / service tier", selection: $serviceTier) {
                 Text("Provider default").tag("")
                 ForEach(controls["serviceTiers"].array, id: \.self) { Text($0["name"].string).tag($0["id"].string) }
@@ -613,9 +625,8 @@ struct MCPConnectionsView: View {
     }
 }
 
-// Small, metadata-driven menus live with the next message, on iPhone and iPad.
+// The same catalog controls sit beside new prompts and ordinary replies.
 struct ComposerModelPicker: View {
-    @State private var showingOptions = false
     @Environment(RemoteStore.self) var store
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Binding var model: String
@@ -623,118 +634,217 @@ struct ComposerModelPicker: View {
     @Binding var contextTier: String
     @Binding var serviceTier: String
     let provider: String
-    private var models: [JSON] { (store.providerStatuses[provider] ?? (provider == "copilot" ? store.modelStatus : .null))["models"].array }
-    private var catalog: JSON { store.providerStatuses[provider] ?? (provider == "copilot" ? store.modelStatus : .null) }
-    private var hostName: String { store.displayName }
-    private var providerName: String { nativeProviderName(provider) }
+    var catalogOverride: JSON? = nil
+    var providerChoices: [NativeInferenceProviderChoice] = []
+    var providerRoute: Binding<String>? = nil
+    @State private var showingOptions = false
+    @State private var openSection: Option?
+
+    private enum Option: String {
+        case provider = "Provider", model = "Model", effort = "Level", context = "Context", speed = "Speed"
+        var id: String { self == .effort ? "effort" : rawValue.lowercased() }
+    }
+    private var catalog: JSON { catalogOverride ?? store.providerStatuses[provider] ?? (provider == "copilot" ? store.modelStatus : .null) }
+    private var models: [JSON] { catalog["models"].array }
     private var selected: JSON { models.first { $0["id"].string == model } ?? .null }
     private var controls: JSON { selected["controls"] }
     private var efforts: [String] { controls["reasoningEfforts"].array.map(\.string) }
-    // Provider-advertised labels (Copilot Fusion tiers) replace opaque effort IDs.
-    private func effortLabel(_ id: String) -> String { let label = controls["reasoningEffortLabels"][id].string; return label.isEmpty ? id : label }
-    private var effortTitle: String { controls["reasoningEffortTitle"].string.isEmpty ? "Thinking effort" : controls["reasoningEffortTitle"].string }
     private var tiers: [JSON] { controls["contextTiers"].array }
     private var speeds: [JSON] { controls["serviceTiers"].array }
+    private var showsEffort: Bool { modelControlVisible(controls, choices: "reasoningEfforts", saved: effort) }
+    private var showsContext: Bool { modelControlVisible(controls, choices: "contextTiers", saved: contextTier) }
+    private var showsSpeed: Bool { modelControlVisible(controls, choices: "serviceTiers", saved: serviceTier) }
+    private var providerLabel: String { providerChoices.first { $0.id == providerRoute?.wrappedValue }.map(providerLabel) ?? nativeProviderName(provider) }
+    private var modelLabel: String { model.isEmpty ? "Choose model" : selected == .null ? "\(model) · unavailable" : modelName(selected) }
+    private var effortValue: String { effort.isEmpty ? defaultEffortLabel : effortLabel(effort) }
+    private var contextValue: String {
+        guard let tier = tiers.first(where: { $0["id"].string == contextTier }) else { return contextTier == "default" ? "Default" : contextTier }
+        return tier["promptTokens"].int > 0 ? modelTokenSize(tier["promptTokens"]) : modelContextLabel(tier)
+    }
+    private var speedValue: String {
+        serviceTier.isEmpty ? "Standard" : (speeds.first { $0["id"].string == serviceTier }.map { speedName($0) } ?? serviceTier)
+    }
+    private var defaultEffortLabel: String {
+        let advertised = controls["defaultReasoningEffort"].string
+        return advertised.isEmpty ? "Provider default" : "Default · " + effortLabel(advertised)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-        if catalog["available"] == .bool(false) || (!catalog["error"].string.isEmpty && models.isEmpty) {
-            Text("\(providerName) needs sign-in or reconnection in Proteus on \(hostName). Complete it there, then refresh models here.").font(.caption).foregroundStyle(.orange)
-        }
-        Group {
-            if sizeClass == .compact { compactOptions }
-            else { ViewThatFits(in: .horizontal) { HStack(spacing: 12) { optionMenus }.fixedSize(horizontal: true, vertical: false); compactOptions } }
-        }.frame(minHeight: 44).onChange(of: model) { _, _ in
-            if !efforts.contains(effort) { effort = "" }
-            if !tiers.contains(where: { $0["id"].string == contextTier }) { contextTier = "default" }
-            if !speeds.contains(where: { $0["id"].string == serviceTier }) { serviceTier = "" }
-        }
-        }
-    }
-    private var compactOptions: some View {
-        Button { showingOptions.toggle() } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(selected["name"].string.isEmpty ? (model.isEmpty ? "Model options" : model) : selected["name"].string).font(.subheadline).lineLimit(1)
-                if !efforts.isEmpty || !effort.isEmpty || !speeds.isEmpty || !serviceTier.isEmpty {
-                    let level = efforts.isEmpty && effort.isEmpty ? nil : (effort.isEmpty ? "Default level" : effortLabel(effort))
-                    let speed = speeds.isEmpty && serviceTier.isEmpty ? nil : (serviceTier.isEmpty ? "Standard" : serviceTier.capitalized)
-                    Text([level, speed].compactMap { $0 }.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        }.buttonStyle(.plain).accessibilityLabel("Model and turn options").accessibilityIdentifier("composer-options")
-        .popover(isPresented: $showingOptions) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if provider == "openrouter" { OpenRouterModelPicker(model: $model, models: models) }
-                    else { compactSection("Model", selected: model, choices: [("", "Provider default")] + models.map { ($0["id"].string, $0["name"].string.isEmpty ? $0["id"].string : $0["name"].string) }) { model = $0 } }
-                    if !efforts.isEmpty || !effort.isEmpty { compactSection("Level", selected: effort, choices: [("", "Provider default")] + efforts.map { ($0, controls["reasoningEffortLabels"][$0].string.isEmpty ? $0.capitalized : effortLabel($0)) }) { effort = $0 } }
-                    if !speeds.isEmpty || !serviceTier.isEmpty { compactSection("Speed", selected: serviceTier, choices: [("", "Provider default")] + speeds.map { ($0["id"].string, $0["name"].string) }) { serviceTier = $0 } }
-                    if tiers.count > 1 || contextTier != "default" { compactSection("Context", selected: contextTier, choices: tiers.map { ($0["id"].string, modelContextLabel($0)) }) { contextTier = $0 } }
-                    Button("Refresh models") { Task { await store.loadModels(force: true, provider: provider) } }.font(.caption)
-                    Button("Done") { showingOptions = false }.frame(maxWidth: .infinity, alignment: .trailing)
-                }.padding().disclosureGroupStyle(NativeGreenDisclosureStyle())
-            }.frame(minWidth: 270, idealWidth: 320, maxWidth: 400, maxHeight: 460).background(NativeTheme.surface)
-                .presentationCompactAdaptation(.popover)
-        }
-    }
-    private func compactSection(_ name: String, selected: String, choices: [(String, String)], select: @escaping (String) -> Void) -> some View {
-        DisclosureGroup {
-            ForEach(choices, id: \.0) { choice in
-                Button { select(choice.0) } label: {
-                    HStack { Text(choice.1).frame(maxWidth: .infinity, alignment: .leading); if choice.0 == selected { Image(systemName: "checkmark").foregroundStyle(NativeTheme.accent) } }.padding(.vertical, 8)
-                }.buttonStyle(.plain).accessibilityIdentifier("composer-choice-" + name + "-" + choice.0)
+            if catalog["available"] == .bool(false) || (!catalog["error"].string.isEmpty && models.isEmpty) {
+                Text(catalog["error"].string.isEmpty ? "\(nativeProviderName(provider)) needs attention on \(store.displayName). Check the provider connection there, then refresh models here." : catalog["error"].string)
+                    .font(.caption).foregroundStyle(.orange)
             }
-        } label: { Text(name).font(.subheadline.weight(.semibold)) }
-        .accessibilityIdentifier("composer-section-" + name)
-    }
-    private var optionMenus: some View {
-            Group {
-                if provider == "openrouter" { OpenRouterModelPicker(model: $model, models: models).accessibilityIdentifier("composer-model") }
+            VStack(alignment: .leading, spacing: 0) {
+                if sizeClass == .compact || provider == "rehearsal" { compactOptions }
                 else {
-                Menu {
-                    Picker("Model", selection: $model) {
-                        if !models.contains(where: { $0["id"].string == model }) { Text(model.isEmpty ? "Choose model" : model + " · unavailable").tag(model) }
-                        ForEach(models, id: \.self) { Text($0["name"].string.isEmpty ? $0["id"].string : $0["name"].string).tag($0["id"].string) }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { optionButtons }.fixedSize(horizontal: true, vertical: false)
+                        compactOptions
                     }
-                    Text("Changes apply to your next turn. Steering keeps the running model. Earlier history remains; the provider may compact it to fit.")
-                    Button("Refresh models") { Task { await store.loadModels(force: true, provider: provider) } }
-                } label: { label(selected["name"].string.isEmpty ? (model.isEmpty ? "Model" : model) : selected["name"].string, name: "Model") }.accessibilityIdentifier("composer-model")
                 }
-                if !efforts.isEmpty || !effort.isEmpty {
-                    Menu {
-                        Picker(effortTitle, selection: $effort) {
-                            Text("Provider default").tag(""); ForEach(efforts, id: \.self) { Text(effortLabel($0)).tag($0) }
-                            if !effort.isEmpty && !efforts.contains(effort) { Text(effort + " · unavailable").tag(effort) }
-                        }
-                    } label: { label(effort.isEmpty ? "Default" : effort.capitalized, name: "Level") }.accessibilityIdentifier("composer-effort")
-                }
-                if !speeds.isEmpty || !serviceTier.isEmpty {
-                    Menu {
-                        Picker("Speed", selection: $serviceTier) {
-                            Text("Provider default").tag(""); ForEach(speeds, id: \.self) { Text($0["name"].string).tag($0["id"].string) }
-                            if !serviceTier.isEmpty && !speeds.contains(where: { $0["id"].string == serviceTier }) { Text(serviceTier + " · unavailable").tag(serviceTier) }
-                        }
-                    } label: { label(serviceTier.isEmpty ? "Standard" : serviceTier.capitalized, name: "Speed") }.accessibilityIdentifier("composer-speed")
-                }
-                if tiers.count > 1 || contextTier != "default" {
-                    Menu {
-                        Picker("Context size", selection: $contextTier) {
-                            ForEach(tiers, id: \.self) { Text(modelContextLabel($0)).tag($0["id"].string) }
-                            if !tiers.contains(where: { $0["id"].string == contextTier }) { Text(contextTier + " · unavailable").tag(contextTier) }
-                        }
-                    } label: { label(tiers.first(where: { $0["id"].string == contextTier }).map { $0["promptTokens"].int > 0 ? modelTokenSize($0["promptTokens"]) : $0["id"].string } ?? contextTier, name: "Context") }.accessibilityIdentifier("composer-context")
-                }
-            }.font(.caption).foregroundStyle(.secondary).buttonStyle(.plain)
+            }.popover(isPresented: $showingOptions) {
+                options
+                    .presentationBackground(NativePalette.shared.color("menu"))
+                    .presentationCompactAdaptation(.popover)
+            }
+        }
     }
-    private func label(_ title: String, name: String) -> some View { VStack(alignment: .leading, spacing: 3) { Text(name).font(.system(size: 10)).foregroundStyle(.secondary); HStack(spacing: 4) { Text(title).foregroundStyle(.primary).lineLimit(1); Image(systemName: "chevron.down").font(.caption2) } }.frame(minHeight: 44).frame(maxWidth: name == "Model" ? 180 : 110, alignment: .leading) }
-}
 
-private struct NativeGreenDisclosureStyle: DisclosureGroupStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { withAnimation(.easeInOut(duration: 0.15)) { configuration.isExpanded.toggle() } } label: {
-                HStack(spacing: 12) { Image(systemName: "chevron.right").rotationEffect(.degrees(configuration.isExpanded ? 90 : 0)).foregroundStyle(NativeTheme.accent); configuration.label; Spacer() }.contentShape(Rectangle()).padding(.vertical, 6)
-            }.buttonStyle(.plain).accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
-            if configuration.isExpanded { configuration.content.padding(.leading, 26) }
+    private var compactOptions: some View {
+        let title = providerRoute == nil ? modelLabel : provider == "rehearsal" ? providerLabel : "\(providerLabel) · \(modelLabel)"
+        let detail = [showsEffort ? effortValue : nil, showsContext ? contextValue : nil, showsSpeed ? speedValue : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+        return Button { showOptions() } label: {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline).foregroundStyle(NativePalette.shared.color("text")).lineLimit(1)
+                    if !detail.isEmpty { Text(detail).font(.caption2).foregroundStyle(NativePalette.shared.color("muted")).lineLimit(1) }
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down").font(.caption2).foregroundStyle(NativeTheme.accent)
+            }.padding(.horizontal, 8).frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel(providerRoute == nil ? "Model and turn options" : "Provider, model and turn options")
+            .accessibilityValue(detail.isEmpty ? title : "\(title), \(detail)")
+            .accessibilityIdentifier(providerRoute == nil ? "composer-options" : "new-chat-options")
+    }
+
+    @ViewBuilder private var optionButtons: some View {
+        if providerRoute != nil { optionButton(.provider, title: providerLabel) }
+        if provider != "rehearsal" {
+            optionButton(.model, title: modelLabel)
+            if showsEffort { optionButton(.effort, title: effortValue) }
+            if showsContext { optionButton(.context, title: contextValue) }
+            if showsSpeed { optionButton(.speed, title: speedValue) }
+        }
+    }
+
+    private func optionButton(_ option: Option, title: String) -> some View {
+        Button { showOptions(opening: option) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(option.rawValue).font(.caption2).foregroundStyle(NativePalette.shared.color("muted"))
+                HStack(spacing: 4) {
+                    Text(title).font(.caption).foregroundStyle(NativePalette.shared.color("text")).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.caption2).foregroundStyle(NativeTheme.accent)
+                }
+            }.padding(.horizontal, 8).frame(minHeight: 44)
+                .frame(maxWidth: option == .model || option == .provider ? 180 : 110, alignment: .leading)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel(option.rawValue).accessibilityValue(title)
+            .accessibilityIdentifier((providerRoute == nil ? "composer-" : "new-chat-option-") + option.id)
+    }
+
+    private func showOptions(opening option: Option? = nil) {
+        openSection = option
+        showingOptions = true
+    }
+
+    private var options: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if let providerRoute {
+                    section(.provider, selected: providerRoute.wrappedValue, choices: providerChoices.map { ($0.id, providerLabel($0)) }) { route in
+                        guard providerRoute.wrappedValue != route else { return }
+                        providerRoute.wrappedValue = route
+                        openSection = nil
+                    }
+                }
+                if provider != "rehearsal" {
+                    if provider == "openrouter" {
+                        OpenRouterModelPicker(model: Binding(get: { model }, set: chooseModel), models: models)
+                    } else {
+                        section(.model, selected: model, choices: modelChoices, select: chooseModel)
+                    }
+                    if showsEffort {
+                        section(.effort, selected: effort, choices: choices([("", defaultEffortLabel)] + efforts.map { ($0, effortLabel($0)) }, keeping: effort)) { effort = $0 }
+                    }
+                    if showsContext {
+                        let contexts = tiers.map { ($0["id"].string, modelContextLabel($0)) }
+                        section(.context, selected: contextTier, choices: choices(contexts.isEmpty ? [("default", "Default · capacity not reported")] : contexts, keeping: contextTier)) { contextTier = $0 }
+                    }
+                    if showsSpeed {
+                        section(.speed, selected: serviceTier, choices: choices([("", "Provider default")] + speeds.map { ($0["id"].string, speedName($0)) }, keeping: serviceTier)) { serviceTier = $0 }
+                    }
+                    Button("Refresh models") { Task { await store.loadModels(force: true, provider: provider) } }.font(.caption).disabled(!store.connected)
+                }
+                Button("Done") { showingOptions = false }.frame(maxWidth: .infinity, alignment: .trailing)
+            }.padding()
+        }.frame(minWidth: 270, idealWidth: 320, maxWidth: 400, maxHeight: 460)
+            .background(NativePalette.shared.color("menu"))
+            .foregroundStyle(NativePalette.shared.color("menuText")).tint(NativePalette.shared.color("menuAccent"))
+            .accessibilityIdentifier("composer-options-popover")
+    }
+
+    private var modelChoices: [(String, String)] {
+        let available = models.map { ($0["id"].string, modelName($0)) }
+        return choices((providerRoute == nil ? [("", "Provider default")] : []) + available, keeping: model)
+    }
+    private func choices(_ available: [(String, String)], keeping saved: String) -> [(String, String)] {
+        guard !saved.isEmpty, !available.contains(where: { $0.0 == saved }) else { return available }
+        return available + [(saved, "\(saved) · unavailable (saved)")]
+    }
+    private func modelName(_ entry: JSON) -> String {
+        entry["name"].string.isEmpty ? entry["id"].string : entry["name"].string
+    }
+    private func providerLabel(_ choice: NativeInferenceProviderChoice) -> String {
+        choice.label + (choice.available || choice.label.hasSuffix(" · unavailable") ? "" : " · unavailable")
+    }
+    private func effortLabel(_ id: String) -> String {
+        let label = controls["reasoningEffortLabels"][id].string
+        return label.isEmpty ? id.capitalized : label
+    }
+    private func speedName(_ entry: JSON) -> String {
+        entry["name"].string.isEmpty ? entry["id"].string : entry["name"].string
+    }
+    private func chooseModel(_ id: String) {
+        guard model != id else { return }
+        model = id
+        let next = models.first { $0["id"].string == id }?["controls"] ?? .null
+        if !next["reasoningEfforts"].array.contains(.string(effort)) { effort = "" }
+        if !next["contextTiers"].array.contains(where: { $0["id"].string == contextTier }) { contextTier = "default" }
+        if !next["serviceTiers"].array.contains(where: { $0["id"].string == serviceTier }) { serviceTier = "" }
+    }
+    private func section(_ option: Option, selected: String, choices: [(String, String)], select: @escaping (String) -> Void) -> some View {
+        OptionsSection(option: option, selected: selected, choices: choices, openSection: $openSection, select: select)
+    }
+
+    private struct OptionsSection: View {
+        let option: Option
+        let selected: String
+        let choices: [(String, String)]
+        @Binding var openSection: Option?
+        let select: (String) -> Void
+
+        private var expanded: Bool { openSection == option }
+        var body: some View {
+            VStack(alignment: .leading, spacing: 4) {
+                Button { openSection = expanded ? nil : option } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.right").rotationEffect(.degrees(expanded ? 90 : 0))
+                            .foregroundStyle(NativePalette.shared.color("menuAccent"))
+                        Text(option.rawValue).font(.subheadline.weight(.semibold))
+                        Spacer()
+                    }.frame(minHeight: 36).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                    .accessibilityIdentifier("composer-section-" + option.rawValue)
+                if expanded {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(choices, id: \.0) { choice in
+                            Button { select(choice.0) } label: {
+                                HStack {
+                                    Text(choice.1).frame(maxWidth: .infinity, alignment: .leading)
+                                    if choice.0 == selected { Image(systemName: "checkmark").foregroundStyle(NativePalette.shared.color("menuAccent")) }
+                                }.padding(.vertical, 4).frame(minHeight: 44).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .accessibilityAddTraits(choice.0 == selected ? .isSelected : [])
+                                .accessibilityIdentifier("composer-choice-" + option.rawValue + "-" + choice.0)
+                        }
+                    }.padding(.leading, 22)
+                }
+            }
         }
     }
 }

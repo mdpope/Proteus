@@ -1,11 +1,17 @@
 import os from 'node:os';
 import {spawn} from 'node:child_process';
 import {CopilotClient} from '@github/copilot-sdk';
+import {macRuntimeRelease,installMacRuntime,probeClaudeRuntime} from './mac-runtime.js';
 import {CodexRPC} from './codex.js';
 import {claudeExecutable} from './claude.js';
 
 const providers=new Set(['copilot','codex','claude']);
 const terminal=new Set(['connected','failed','cancelled','timed-out']);
+function runtimeFailure(error) {
+  if(error.code==='ENOENT')return 'missing';
+  if(error.code==='ENOEXEC'||error.errno===-86||/bad cpu type|incompatible architecture|dyld.*(?:missing|not found)|requires macOS/i.test(error.message))return 'incompatible';
+  return 'startup';
+}
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const accountLabel=value=>typeof value==='string'&&value.length<=120&&!/[\x00-\x1f\x7f]/.test(value)?value:null;
 function authURL(value){
@@ -24,17 +30,37 @@ export class ProviderAuthManager {
   constructor({adapters,settings,activeTurn=()=>false,onTerminal=()=>{},copilotClientFactory=baseDirectory=>new CopilotClient({baseDirectory,mode:'empty',logLevel:'none'}),codexClientFactory=options=>new CodexRPC(options),spawnProcess=spawn,stopProcess=stopChild,timeoutMs=600000,pollMs=2000,now=()=>Date.now()}={}){
     this.adapters=adapters||{};this.settings=settings;this.activeTurn=activeTurn;this.onTerminal=onTerminal;this.copilotClientFactory=copilotClientFactory;this.codexClientFactory=codexClientFactory;this.spawnProcess=spawnProcess;this.stopProcess=stopProcess;this.timeoutMs=timeoutMs;this.pollMs=pollMs;this.now=now;this.records=new Map();
   }
-  snapshot(record){return {providerId:record.providerId,state:record.state,message:record.message||null,...(record.accountLabel?{accountLabel:record.accountLabel}:{}),...(record.url?{url:record.url}:{}),startedAt:record.startedAt,expiresAt:record.expiresAt};}
+  snapshot(record){return {providerId:record.providerId,state:record.state,message:record.message||null,
+    ...(record.runtimeIssue?{runtimeIssue:record.runtimeIssue,installable:record.installable===true}:{}),
+    ...(record.state==='installing'?{received:record.received||0,size:record.size}:{}),...(record.accountLabel?{accountLabel:record.accountLabel}:{}),...(record.url?{url:record.url}:{}),startedAt:record.startedAt,expiresAt:record.expiresAt};}
   status(providerId){if(!providers.has(providerId))throw new Error('Choose Copilot, Codex, or Claude.');const record=this.records.get(providerId);return record?this.snapshot(record):{providerId,state:'idle',message:null};}
   isActive(providerId){const record=this.records.get(providerId);return !!record&&(!terminal.has(record.state)||!record.workSettled||record.cleaning||record.cleanedRevision!==record.resourceRevision);}
-  async handle({action,providerId}={}){if(action==='start')return this.start(providerId);if(action==='status')return this.status(providerId);if(action==='cancel')return this.cancel(providerId);throw new Error('Choose a provider sign-in action.');}
-  start(providerId){
+  async handle({action,providerId}={}){if(action==='install-runtime')return this.start(providerId,{install:true});if(action==='start')return this.start(providerId);if(action==='status')return this.status(providerId);if(action==='cancel')return this.cancel(providerId);throw new Error('Choose a provider sign-in action.');}
+  start(providerId,{install=false}={}){
     if(!providers.has(providerId)||!this.adapters[providerId])throw new Error('Choose an available provider.');
     if(this.activeTurn(providerId)||this.adapters[providerId].active||this.adapters[providerId].sessions?.size)throw new Error('Wait for active provider work to finish before signing in.');
     const old=this.records.get(providerId);if(old&&!terminal.has(old.state))return this.snapshot(old);if(old&&this.isActive(providerId))throw new Error('The previous sign-in is still closing. Retry shortly.');
+    const release=process.platform==='darwin'&&macRuntimeRelease(providerId);
+    const managed=!!release&&!this.adapters[providerId].options?.command&&!process.env['PROTEUS_'+providerId.toUpperCase()+'_PATH'];
+    if(install&&(!managed||!old?.installable))throw Error('Check the current provider runtime before requesting an installation.');
     const record={providerId,state:'starting',message:'Starting sign-in on this computer…',url:null,startedAt:new Date(this.now()).toISOString(),expiresAt:new Date(this.now()+this.timeoutMs).toISOString(),stopped:false,workSettled:false,flowId:null,loginId:null,resourceRevision:0,cleanedRevision:-1};this.records.set(providerId,record);
     record.timer=setTimeout(()=>{if(!record.stopped){record.state='timed-out';record.message='Sign-in timed out. Retry on this computer.';record.url=null;record.stopped=true;void this.cleanup(record).then(()=>this.notifyTerminal(record));}},this.timeoutMs);record.timer.unref?.();
-    record.work=(async()=>{try{if(providerId==='copilot')await this.copilot(record);else if(providerId==='codex')await this.codex(record);else await this.claude(record);}catch{if(!record.stopped){record.state='failed';record.message='Sign-in did not complete. Retry or use the provider CLI on this computer.';record.url=null;record.accountLabel=null;record.stopped=true;}}finally{if(record.stopped)await this.cleanup(record);record.workSettled=true;this.notifyTerminal(record);}})();
+    record.work=(async()=>{try{
+      if(install){
+        record.installController=new AbortController();
+        record.state='installing';record.size=release.size;
+        await installMacRuntime(providerId,{signal:record.installController.signal,onProgress:received=>{record.received=received;},probe:async command=>{
+          if(providerId==='claude')return probeClaudeRuntime(command);
+          const probe=this.codexClientFactory({...this.adapters.codex.options,command});
+          try{await probe.initialize(120000);}finally{await probe.close();}
+        }}).catch(()=>{record.runtimeIssue='installation';throw Error('Runtime verification failed.');});
+        if(record.stopped)return;
+        record.state='starting';
+      }
+      if(providerId==='copilot')await this.copilot(record);else if(providerId==='codex')await this.codex(record);else await this.claude(record);}catch(error){if(!record.stopped){
+      if(providerId==='claude'&&error.code==='ENOENT')record.runtimeIssue='missing';
+      if(record.runtimeIssue)record.installable=managed;
+      record.state='failed';record.message='Sign-in did not complete. Retry or use the provider CLI on this computer.';record.url=null;record.accountLabel=null;record.stopped=true;}}finally{if(record.stopped)await this.cleanup(record);record.workSettled=true;this.notifyTerminal(record);}})();
     return this.snapshot(record);
   }
   notifyTerminal(record){if(record.notified||this.isActive(record.providerId))return;record.notified=true;this.onTerminal(record.providerId);}
@@ -64,7 +90,9 @@ export class ProviderAuthManager {
     }
   }
   async codex(record){
-    const client=this.codexClientFactory(this.adapters.codex.options||{});record.client=client;record.resourceRevision++;await client.initialize();if(record.stopped)return;
+    const client=this.codexClientFactory(this.adapters.codex.options||{});record.client=client;record.resourceRevision++;
+    try{await client.initialize();}catch(error){record.runtimeIssue=runtimeFailure(error);throw error;}
+    if(record.stopped)return;
     const completed=[];let wake=null,closed=false;
     const changed=message=>{if(message.method==='account/login/completed'){completed.push(message.params);wake?.();}};
     const onClosed=()=>{closed=true;wake?.();};
@@ -87,6 +115,7 @@ export class ProviderAuthManager {
     if(record.stopped)return;if(code!==0)throw new Error('Claude sign-in failed.');await this.verify(record);
   }
   async cleanup(record){
+    record.installController?.abort();
     if(record.cleaning){await record.cleaning;if(record.cleanedRevision===record.resourceRevision)return;}
     if(record.cleanedRevision===record.resourceRevision)return;
     const revision=record.resourceRevision;

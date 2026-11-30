@@ -34,7 +34,7 @@ export function mountChatComposer(composer,{textarea,models,actions,active=false
   // transcript's scroll range on every keystroke and makes scroll-follow oscillate.
   const measure=textarea.cloneNode(false);measure.removeAttribute('id');measure.removeAttribute('name');measure.setAttribute('aria-hidden','true');measure.tabIndex=-1;measure.disabled=true;measure.className='composer-measure';composer.append(measure);
   const docked=pane?.matches('.remote-chat-main')&&!!pane.querySelector('.remote-messages');if(docked)pane.classList.add('docked-chat');
-  const fieldLabel=select=>/-mode$|reasoningMode/i.test(select.id+select.name)?'Reasoning':/effort|reasoning/i.test(select.id+select.name)?'Level':/context/i.test(select.id+select.name)?'Context':/speed|serviceTier/i.test(select.id+select.name)?'Speed':/provider/i.test(select.id+select.name)?'Provider':'Model';
+  const fieldLabel=select=>/-mode$|reasoningMode/i.test(select.id+select.name)?'Reasoning':/effort|reasoning/i.test(select.id+select.name)?'Level':/context/i.test(select.id+select.name)?'Context':/speed|serviceTier/i.test(select.id+select.name)?'Speed':(select.hasAttribute('data-provider-route')||/provider/i.test(select.id+select.name))?'Provider':'Model';
   function decorate(){
     if(models){
       models.classList.add('composer-models');
@@ -71,7 +71,17 @@ export function mountChatComposer(composer,{textarea,models,actions,active=false
   const compact=document.createElement('button');compact.type='button';compact.className='model-options';
   compact.setAttribute('aria-label','Model and turn options');compact.setAttribute('aria-expanded','false');
   if(models){models.before(compact);compact.innerHTML='<span><strong></strong><small></small></span><span aria-hidden="true">⌄</span>';}
-  function updateSummary(){if(!models)return;const values=[...models.querySelectorAll('select')].filter(s=>!s.hidden&&!s.closest('[hidden]')).map(s=>s.selectedOptions[0]?.textContent||'');const title=values.shift()||'Model options';const detail=values.join(' · ');if(compact.querySelector('strong').textContent!==title)compact.querySelector('strong').textContent=title;if(compact.querySelector('small').textContent!==detail)compact.querySelector('small').textContent=detail;}
+  function updateSummary(){
+    if(!models)return;
+    const fields=[...models.querySelectorAll('select')].filter(select=>!select.closest('[hidden]'));
+    compact.hidden=!fields.length;
+    if(compact.hidden){close();return;}
+    const [title,...details]=fields.map(select=>select.selectedOptions[0]?.textContent||'');
+    const name=compact.querySelector('strong'),summary=compact.querySelector('small');
+    if(name.textContent!==title)name.textContent=title;
+    const detail=details.join(' · ');
+    if(summary.textContent!==detail)summary.textContent=detail;
+  }
   function close(){composer.dataset.optionsOpen='false';compact.setAttribute('aria-expanded','false');}
   compact.onclick=()=>{const open=composer.dataset.optionsOpen!=='true';composer.dataset.optionsOpen=String(open);compact.setAttribute('aria-expanded',String(open));};
   const dismiss=event=>{if(event.key==='Escape'){close();compact.focus();}else if(event.type==='pointerdown'&&!composer.contains(event.target))close();};
@@ -132,9 +142,8 @@ export function mountChatComposer(composer,{textarea,models,actions,active=false
   const sizes=new ResizeObserver(entries=>{if(entries.some(e=>e.target===pane||e.target===footer))schedule();});
   if(pane)sizes.observe(pane);sizes.observe(footer);
   textarea.addEventListener('input',schedule);composer.addEventListener('change',updateSummary);window.addEventListener('resize',schedule);
-  // Desktop pickers replace their strip when selections change. Observe the stable
-  // host so adding, removing and restoring files always remeasures the editor.
-  const attachments=new MutationObserver(schedule);for(const host of composer.querySelectorAll('.chat-attachment-picker,.remote-attachment-strip'))attachments.observe(host,{childList:true,subtree:true});
+  // Files and workspace references above the editor both consume drafting space.
+  const attachments=new MutationObserver(schedule);for(const host of composer.querySelectorAll('.attachment-strip,.remote-attachment-strip,.workspace-reference-draft'))attachments.observe(host,{childList:true,subtree:true});
   decorate();cancelAnimationFrame(frame);resize();
   const dispose=()=>{observer.disconnect();sizes.disconnect();attachments.disconnect();cancelAnimationFrame(frame);measure.remove();compact.remove();textarea.removeEventListener('input',schedule);composer.removeEventListener('change',updateSummary);composer.removeEventListener('keydown',dismiss);document.removeEventListener('pointerdown',dismiss);window.removeEventListener('resize',schedule);mounts.delete(composer);live.delete(composer);if(!live.size){lifecycle?.disconnect();lifecycle=null;window.removeEventListener('pagehide',disposeComposers);}};
   mounts.set(composer,dispose);live.set(composer,dispose);

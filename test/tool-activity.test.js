@@ -33,12 +33,15 @@ test('tool display masks credential fields and caps large payloads', () => {
   assert.ok(!text.includes('fixture-secret')); assert.ok(!text.includes('fixture-token')); assert.ok(!text.includes('abcdef'));
   assert.match(displayText('x'.repeat(25000)), /Display shortened/);
 });
-test('a human approval pause does not consume active execution time', async () => {
+test('a human approval pause does not consume active execution time', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
   const session = fakeSession({ send: async () => {} });
   const turn = new TurnWaiter(session, new AbortController().signal, 100);
   turn.pause(); const done = turn.run('fixture');
-  await new Promise(resolve => setTimeout(resolve, 160));
+  t.mock.timers.tick(160);
+  assert.equal(turn.closed,false);
   turn.resume(); session.event('session.idle'); await done;
+  assert.equal(turn.closed,true);
 });
 test('active execution timeout and cancellation release the waiter', async () => {
   const session = fakeSession({ send: async () => {} });

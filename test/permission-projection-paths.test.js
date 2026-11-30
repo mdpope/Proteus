@@ -7,7 +7,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { PermissionStore, canonicalPath, permissionContext } from '../src/services/settings/permissions.js';
 
-const fixture = () => privateTemporaryDirectory(path.join(os.tmpdir(), 'proteus-permission-paths-'));
+const fixture = () => privateTemporaryDirectory(path.join(fs.realpathSync(os.tmpdir()), 'proteus-permission-paths-'));
 const schedule = cwd => ({name:'Synthetic chat', provider:'fixture', workspace:{cwd, additionalDirectories:[]}, skillDirectories:[]});
 function observePaths(fn) {
   const lstat=fs.lstatSync,realpath=fs.realpathSync,counts={lstat:0,realpath:0};

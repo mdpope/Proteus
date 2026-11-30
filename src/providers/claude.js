@@ -27,10 +27,12 @@ import { fileURLToPath } from 'node:url';
 import { validateModelOptions } from '../models/model-catalog.js';
 import { displayText, toolSummary, toolOutputText } from '../shared/tool-activity.js';
 
+import {macRuntimePath,runnableFile} from './mac-runtime.js';
+
 export function claudeExecutable() {
   if (process.env.PROTEUS_CLAUDE_PATH) return process.env.PROTEUS_CLAUDE_PATH;
   if (process.platform === 'win32') return windowsProviderExecutable('claude');
-  for (const file of [path.join(os.homedir(), '.local/bin/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude']) if (fs.existsSync(file)) return file;
+  for (const file of [process.platform==='darwin'&&macRuntimePath('claude'),path.join(os.homedir(), '.local/bin/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude']) if (runnableFile(file)) return file;
   const root = path.join(os.homedir(), 'Library/Application Support/Claude/claude-code');
   try { for (const version of fs.readdirSync(root).sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}))) for (const build of fs.readdirSync(path.join(root,version))) {
     const file = path.join(root,version,build,'claude.app/Contents/MacOS/claude'); if (fs.existsSync(file)) return file;

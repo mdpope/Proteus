@@ -8,7 +8,7 @@ export async function renderUpdates(container,ui,active){
  <div class="actions"><button data-update-check>Check for updates</button><button data-update-import>Choose offline release</button></div>
  <p data-update-publication role="status"></p><label>Available releases<select data-update-release><option value="">Check for updates first</option></select></label><button data-update-stage disabled>Start update in a new chat</button>
  <p class="note">Each upgrade creates its own chat named for the release, using the provider defaults below. That chat prepares, tests and verifies the update through restart. Existing chats keep their work.</p>
- <div class="actions"><button data-update-open-chat hidden>Open update chat</button><button data-update-cancel disabled>Defer update</button></div></div></section>`;
+ <div class="actions"><button data-update-open-chat hidden>Open update chat</button><button data-update-review hidden>Review browser history</button><button data-update-cancel disabled>Cancel staged update</button></div><div data-navigation-review role="status"></div></div></section>`;
  const find=selector=>container.querySelector(selector);
  const showError=error=>{if(active())find('[data-update-error]').textContent=error.message;};
  const refresh=async()=>{
@@ -29,6 +29,40 @@ export async function renderUpdates(container,ui,active){
   }
   find('[data-update-controls]').hidden=!identity.capabilities?.prepare;
   find('[data-update-open-chat]').hidden=!job?.runId;find('[data-update-open-chat]').onclick=()=>ui.openUpdateChat?.({id:job.runId});
+  find('[data-update-review]').hidden=job?.phase!=='prepared';
+  find('[data-update-review]').onclick=action(async()=>{
+    const read=()=>ui.api('/api/updates',{action:'review-navigation',id:job.id,expectedRevision:job.revision});
+    const draw=async()=>{
+      const review=await read(),panel=find('[data-navigation-review]');
+      if(!active())return;
+      panel.replaceChildren();
+      const status=document.createElement('p');
+      status.textContent=review.state==='clear'?'All open windows passed the preservation checkpoint.':review.state==='conflict'?'Choose how to preserve the affected browser pages.':'A window could not complete its checkpoint. Reopen it and review again.';
+      panel.append(status);
+      for(const row of review.windows){
+        for(const issue of row.unavailable){
+          const line=document.createElement('p');line.textContent='Window '+row.windowId+' · '+(issue.scope||'checkpoint unavailable');panel.append(line);
+        }
+        for(const item of row.conflicts){
+          const group=document.createElement('fieldset'),legend=document.createElement('legend');
+          legend.textContent=item.scope+' '+item.scopeId+' · Window '+row.windowId+' · '+item.destinations+' distinct destination(s)';group.append(legend);
+          for(const [decision,label] of [['preserve-both','Preserve both'],['keep-saved','Keep saved history'],['defer','Defer update']]){
+            const button=document.createElement('button');button.textContent=label;
+            const selection={id:job.id,expectedRevision:review.revision,windowId:row.windowId,scope:item.scope,scopeId:item.scopeId,scopeRevision:item.scopeRevision,reviewDigest:item.reviewDigest,decision};
+            button.onclick=action(async()=>{
+              const key=JSON.stringify(selection),cache=attempts(),operationId=cache[key]||crypto.randomUUID();
+              cache[key]=operationId;localStorage.setItem(attemptsKey,JSON.stringify(cache));
+              await ui.api('/api/updates',{action:'decide-navigation',...selection,operationId});
+              const latest=attempts();delete latest[key];localStorage.setItem(attemptsKey,JSON.stringify(latest));
+              if(decision==='defer')panel.replaceChildren('Update deferred. The staged package and pending history are available for review.');
+              else await draw();
+            });group.append(button);
+          }panel.append(group);
+        }
+      }
+    };
+    await draw();
+  });
   find('[data-update-cancel]').disabled=!['prepared','waiting-for-idle'].includes(job?.phase);
   return status;
  };

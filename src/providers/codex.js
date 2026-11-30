@@ -10,6 +10,7 @@ import {attachmentText} from './provider-attachment-input.js';
 import {chatControlTools} from '../services/chats/chat-control-tools.js';
 import {privateTemporaryDirectory} from '../shared/private-paths.cjs';
 import {windowsProviderExecutable} from './windows-provider.js';
+import {macRuntimePath,runnableFile} from './mac-runtime.js';
 import {linuxCodexExecutable} from './linux-provider.js';
 import {integrationTools} from '../services/integrations/integration-tools.js';
 import fs from 'node:fs';
@@ -31,7 +32,7 @@ export function codexExecutable({platform=process.platform,env=process.env,home=
  if(env.PROTEUS_CODEX_PATH)return env.PROTEUS_CODEX_PATH;
  if(platform==='linux')return linuxCodexExecutable({env,home,...(executable?{executable}:{})});
  if(platform==='win32')return windowsProviderExecutable('codex',{env,home});
- return ['/opt/homebrew/bin/codex','/usr/local/bin/codex','/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex','/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex','/Applications/ChatGPT.app/Contents/Resources/codex','/Applications/Codex.app/Contents/Resources/codex'].find(p=>fs.existsSync(p))||'codex';
+ return [macRuntimePath('codex',home),path.posix.join(home,'.local/bin/codex'),'/opt/homebrew/bin/codex','/usr/local/bin/codex','/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex','/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex','/Applications/ChatGPT.app/Contents/Resources/codex','/Applications/Codex.app/Contents/Resources/codex'].find(executable||runnableFile)||'codex';
 }
 export function codexModel(model) {
  const efforts=(model.supportedReasoningEfforts||[]).map(e=>typeof e==='string'?e:e.reasoningEffort);
@@ -137,7 +138,7 @@ export class CodexRPC extends EventEmitter {
  }
  write(message){if(this.closedError)throw this.closedError;if(this.child.stdin.destroyed)throw new Error('Codex connection is closed.');this.child.stdin.write(JSON.stringify(message)+'\n');}
  request(method,params={},timeout=45000){return new Promise((resolve,reject)=>{const id=++this.sequence;const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error(`Codex ${method} timed out.`));},timeout);this.pending.set(id,{resolve,reject,timer});try{this.write({id,method,params});}catch(e){clearTimeout(timer);this.pending.delete(id);reject(e);}});}
- async initialize(){await this.request('initialize',{clientInfo:{name:'proteus',title:'Proteus',version:proteusVersion},capabilities:{experimentalApi:true}});this.write({method:'initialized'});return this;}
+ async initialize(timeoutMs){await this.request('initialize',{clientInfo:{name:'proteus',title:'Proteus',version:proteusVersion},capabilities:{experimentalApi:true}},timeoutMs);this.write({method:'initialized'});return this;}
  respond(id,result){if(!this.child.stdin.destroyed)this.write({id,result});}
  async close(){
   if(!this.child.pid||this.child.exitCode!==null||this.child.signalCode!==null)return;

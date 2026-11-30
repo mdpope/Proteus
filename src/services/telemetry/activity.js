@@ -90,11 +90,12 @@ export class ActivityStore extends EventEmitter {
     if(kind==='history-conflict'){
       const scope=detail.scope;
       if(!scope||!['main','team','workspace','project','chat'].includes(scope.scope)||typeof scope.id!=='string'||!scope.id||scope.id.length>256||scope.hostId!==undefined&&(typeof scope.hostId!=='string'||scope.hostId.length>128))throw Error('Choose the original browser history scope.');
+      if(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(detail.pendingId))issue.pendingId=detail.pendingId;
       issue.scope={scope:scope.scope,id:scope.id,...(scope.hostId?{hostId:scope.hostId}:{})};
     }else if(!issue.tabId)throw Error('Choose the browser tab.');
     const existing=this.data.notifications.find(item=>!item.readAt&&item.type==='browser.issue'&&item.browserIssue?.kind===kind&&item.browserIssue.windowId===windowId&&(kind!=='site-notification'||item.browserIssue.siteNotificationId===issue.siteNotificationId)&&JSON.stringify(item.browserIssue.scope||item.browserIssue.tabId)===JSON.stringify(issue.scope||issue.tabId));
     const title=safeLog(detail.title||'Browser needs attention',240),body=safeLog(detail.body||'Open Notifications to review this browser issue.',1500);
-    if(existing){if(existing.title!==title||existing.body!==body||existing.browserIssue.logId!==issue.logId){Object.assign(existing,{title,body,browserIssue:issue,updatedAt:this.clock().toISOString()});this.save();}return existing;}
+    if(existing){if(existing.title!==title||existing.body!==body||existing.browserIssue.logId!==issue.logId||existing.browserIssue.pendingId!==issue.pendingId){Object.assign(existing,{title,body,browserIssue:issue,updatedAt:this.clock().toISOString()});this.save();}return existing;}
     const item={id:randomUUID(),type:'browser.issue',title,body,browserIssue:issue,silent:true,createdAt:this.clock().toISOString()};
     this.data.notifications.push(item);this.data.notifications=this.data.notifications.slice(-limits.notifications);this.save();this.emit('notification',item);
     // Browser recovery references belong to this host/window; do not publish them to account activity.

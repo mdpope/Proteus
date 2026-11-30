@@ -133,7 +133,7 @@ export function modelPicker(id, selected, provider = 'copilot', catalog=catalogF
   return `<select id="${id}" data-selected="${esc(selected)}" data-provider="${esc(provider)}" aria-label="Model">${modelOptions(catalog?.models || [], selected, provider==='openrouter')}</select>`;
 }
 export function modelControls(id, options = {}, compact = false) {
-  return `<div class="model-controls ${compact ? 'compact-model-controls' : ''}" data-model-picker="${id}"><div hidden><label for="${id}-mode">Reasoning</label><select id="${id}-mode"><option value="${esc(options.reasoningMode || '')}">${esc(options.reasoningMode || 'Provider default')}</option></select></div><div><label for="${id}-effort">Thinking effort</label><select id="${id}-effort"><option value="${esc(options.reasoningEffort || '')}">${esc(options.reasoningEffort || 'Provider default')}</option></select></div><div><label for="${id}-context">Context size</label><select id="${id}-context"><option value="${esc(options.contextTier || 'default')}">${esc(options.contextTier || 'default')}</option></select></div><div><label for="${id}-speed">Speed / service tier</label><select id="${id}-speed"><option value="${esc(options.serviceTier || '')}">${esc(options.serviceTier || 'Provider default')}</option></select></div><p class="note" id="${id}-capabilities" aria-live="polite"></p></div>`;
+  return `<div class="model-controls ${compact ? 'compact-model-controls' : ''}" data-model-picker="${id}"><div hidden><label for="${id}-mode">Reasoning</label><select id="${id}-mode"><option value="${esc(options.reasoningMode || '')}">${esc(options.reasoningMode || 'Provider default')}</option></select></div><div hidden><label for="${id}-effort">Thinking effort</label><select id="${id}-effort"><option value="${esc(options.reasoningEffort || '')}">${esc(options.reasoningEffort || 'Provider default')}</option></select></div><div hidden><label for="${id}-context">Context size</label><select id="${id}-context"><option value="${esc(options.contextTier || 'default')}">${esc(options.contextTier || 'default')}</option></select></div><div hidden><label for="${id}-speed">Speed / service tier</label><select id="${id}-speed"><option value="${esc(options.serviceTier || '')}">${esc(options.serviceTier || 'Provider default')}</option></select></div><p class="note" id="${id}-capabilities" aria-live="polite"></p></div>`;
 }
 function optionList(choices, current) {
   if (current && !choices.some(option => option.id === current)) choices.push({ id: current, label: current + ' · unavailable (saved)' });
@@ -146,7 +146,7 @@ function updateModelControls(id, providerId, ownerCatalog) {
   const controls = model?.controls; const local = ['rehearsal','local-process'].includes(provider);
   const effort = $('#' + id + '-effort'), context = $('#' + id + '-context'), speed = $('#' + id + '-speed');
   const mode=$('#'+id+'-mode'),modes=controls?.reasoningModes||[];
-  if(mode){mode.dataset.supported=String(modes.length>0);mode.parentElement.hidden=!modes.length&&!mode.value;mode.innerHTML=optionList([{id:'',label:'Provider default'+(controls?.defaultReasoningMode?' · '+controls.defaultReasoningMode:'')},...modes.map(id=>({id,label:id[0].toUpperCase()+id.slice(1)}))],mode.value);mode.title='Reasoning mode · applies to the next turn';mode.setAttribute('aria-label','Reasoning mode');mode.onchange=()=>{effort.disabled=mode.value==='off';};}
+  if(mode){mode.dataset.supported=String(modes.length>0);mode.parentElement.hidden=local||!modelControlVisible(controls,'reasoningMode',mode.value);mode.innerHTML=optionList([{id:'',label:'Provider default'+(controls?.defaultReasoningMode?' · '+controls.defaultReasoningMode:'')},...modes.map(id=>({id,label:id[0].toUpperCase()+id.slice(1)}))],mode.value);mode.title='Reasoning mode · applies to the next turn';mode.setAttribute('aria-label','Reasoning mode');mode.onchange=()=>{effort.disabled=mode.value==='off';};}
   const efforts = controls?.reasoningEfforts || [];
   // Provider-advertised labels (for example Copilot Fusion tiers) replace opaque IDs.
   const effortLabel = id => controls?.reasoningEffortLabels?.[id] || id;
@@ -158,19 +158,12 @@ function updateModelControls(id, providerId, ownerCatalog) {
     for (const option of select.options) { const item = data?.models?.find(m => m.id === option.value); if (item) option.textContent = item.name || item.id; }
     effort.options[0].textContent = controls?.defaultReasoningEffort ? effortLabel(controls.defaultReasoningEffort) : 'Default';
     speed.options[0].textContent = 'Standard';
-    effort.parentElement.hidden = !modelControlVisible(controls,'reasoningEffort',effort.value);
-    context.parentElement.hidden = !modelControlVisible(controls,'contextTier',context.value);
-    speed.parentElement.hidden = !modelControlVisible(controls,'serviceTier',speed.value);
     for (const [input, label] of [[select, 'Model'], [effort, controls?.reasoningEffortTitle || 'Thinking effort'], [context, 'Context size'], [speed, 'Speed / service tier']]) {
       input.title = label + ' · applies to your next turn. Steering keeps the running turn’s settings.'; input.setAttribute('aria-label', label);
     }
   }
-  if (!compact && provider === 'openrouter') {
-    effort.parentElement.hidden = !modelControlVisible(controls,'reasoningEffort',effort.value);
-    context.parentElement.hidden = !modelControlVisible(controls,'contextTier',context.value);
-    speed.parentElement.hidden = !modelControlVisible(controls,'serviceTier',speed.value);
-  } else if (!compact) {
-    for (const field of [effort, context, speed]) field.parentElement.hidden = false;
+  for (const [field, key] of [[effort, 'reasoningEffort'], [context, 'contextTier'], [speed, 'serviceTier']]) {
+    field.parentElement.hidden = local || !modelControlVisible(controls, key, field.value);
   }
   select.disabled = local; effort.disabled = local || mode?.value==='off'; context.disabled = local; speed.disabled = local;
   $('#' + id + '-capabilities').textContent = local ? 'Local rehearsal uses no model.' : [

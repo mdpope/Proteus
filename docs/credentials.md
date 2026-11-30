@@ -11,7 +11,8 @@ same status/unlock/lock/login operations. This is login assistance, not a genera
 replacement for each MCP's authentication mechanism.
 
 1. Install the official [Bitwarden CLI](https://bitwarden.com/help/cli/) and authenticate it using
-   its normal interactive login flow. Use a dedicated CLI data directory if separating accounts.
+   its normal interactive login flow. For a self-hosted vault, configure the server in the CLI
+   profile first. Use a dedicated CLI data directory if separating accounts.
 2. In Credentials, add the executable and optional CLI data directory. Copy sign-in command supplies
    the correctly scoped interactive Terminal command if needed. Then Check connection and Unlock.
 3. Add a login binding with its exact item ID, personal or organization scope, organization and
@@ -34,15 +35,18 @@ forms are not supported. The webpage necessarily receives the filled values; log
 identify the intended site. Human-created authenticated browser sessions stay in the existing
 Electron browser profile. Corporate sign-in compatibility must be verified against the actual site.
 
-The Bitwarden Chrome extension is not loaded. Electron supports only a
-[subset of extension APIs](https://www.electronjs.org/docs/latest/api/extensions-api), so Chrome
-extension installation alone would not establish compatibility. The CLI adapter avoids depending
-on an unverified extension. Native passkey/security-key and corporate SSO support remain subject to
-the embedded Chromium/browser environment; use the organization's normal login flow when needed.
+Desktop Browser Preferences also offers the official Bitwarden extension per browser profile.
+On iPhone and iPad, website sign-in fields can use Bitwarden through system Password AutoFill.
+These interactive sign-in options use the password manager’s own controls.
+Native passkey/security-key and corporate SSO support remain subject to the embedded browser
+environment. Use the organization’s normal login flow when needed.
+[Desktop extension preferences](../public/features/browser/password-autofill.js)
 
-Existing workflow-specific Keychain/bootstrap helpers are not automatically imported. A provider
-can point at an already-authenticated CLI profile, but Proteus does not migrate credentials or
-infer an organization/collection binding from a repository name.
+Existing Keychain and bootstrap helpers remain under their originating workflow’s control.
+The desktop broker can point at an explicitly selected authenticated CLI profile. The user
+sets the vault scope for each login binding. The Nov 28 plan extends this broker with in-app
+self-hosted server setup, an organization and collection picker, scoped agent actions and camera playback.
+[Nov 28 Bitwarden plan](2026-11-28-release-plan.md#n28-07--configure-bitwarden-for-cameras-and-approved-agent-actions)
 
 
 ## Empty desktop connections and macOS Keychain

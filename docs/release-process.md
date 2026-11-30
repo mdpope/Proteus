@@ -77,6 +77,23 @@ This is the standing Proteus release process. A release has a human name, one re
 version, repository documents and a per-machine rollout ledger. The coordinating Mac owns the
 release; each destination owns its installation, data, credentials, migrations and acceptance.
 
+### Transfer frozen source and return native artifacts
+
+Use the encrypted paired desktop connection for an enabled builder with the Nov 27 release-transfer capability. On the builder, grant **Transfer release packages** to the named controller under Engine Room → Connections. The same authenticated connection supports pushing source and pulling results. Keep the source pin, device identities and the transfer staging outside synchronized source. Use a new transfer ID for each artifact. A retry of the same bytes uses the existing pin and ID.
+
+1. Freeze a clean release checkout on Build Mac. Run `node scripts/release-transfer.mjs pack --checkout ABS_CHECKOUT --commit FULL_COMMIT --file ABS_PACK --pin ABS_PIN`. The pack contains the selected commit, tree and blobs. The pin records version, byte count and SHA-256. Send the pin and source identity to the designated build chat. Use the two device IDs from their existing connection.
+2. On each owner, prepare the exact ticket using `node scripts/release-transfer.mjs prepare --home ABS_DATA_HOME --pin ABS_PIN --peer PAIRED_ID --direction receive`. On the sending endpoint select `--direction send --file ABS_ARTIFACT`. On the controller the peer is the destination host. On the builder it is the controller's incoming device ID. The sender stages a verified immutable copy.
+3. From the controller call `proteus_update transfer-start` with the destination host ID and transfer ID. Poll `transfer-status` until the receiver reports verified and the expected byte count and digest. After a disconnect, read status and resume the same transfer. A hash failure keeps the bytes quarantined. Prepare a new pin and ticket for an intentional replacement. Each chunk rechecks the device grant. A transfer alone never runs a build or installs a package.
+4. On a designated Windows builder, use `build-release` with version, source commit, operation ID, receiving transfer ID and the paired device ID in `hostId`. On another native builder, export the incoming ticket with `node scripts/release-transfer.mjs export --home ABS_DATA_HOME --peer PAIRED_ID --pin ABS_PIN --destination ABS_PACK` and run `activate --pin ABS_PIN --file ABS_PACK --destination UNUSED_CHECKOUT` with the same script. Activation independently verifies the pack, commit, Git tree, package version and clean detached checkout before making it available. Build and run the platform's acceptance suite there.
+5. For a native package or publisher payload use `node scripts/release-transfer.mjs pin --kind native-package --file ABS_OUTPUT --version VERSION --commit FULL_COMMIT --pin ABS_PIN`. Use `publisher-payload` for the unsigned manifest or `pack --kind builder-changes` for a clean reviewed builder commit. Reverse the ticket directions and use the same controller connection. Export into unused private paths on Build Mac. Review builder changes as a Git diff against the frozen base. Verify archives, source contents, package provenance and native acceptance before signing and publishing. Preserve the platform's actual Authenticode or Apple signing status in the receipt.
+6. Consumers select the published signed package from their current catalog. Start one unassigned `purpose:update` coordinator per receiving computer. Observe the job through restart and record its running identity, navigation and recovery receipts. A prepared conflict can be reviewed with `review-navigation`. The owner may grant **Review signed update conflicts** to its controller. A human in the controlling chat can then authorize one decision bound to that owner, job, window, revision and conflict digest. Recheck and hand off the same prepared job. Build, transfer and conflict permissions are independent.
+
+For Windows, use the designated owner's build worker. Each operation has sibling directories for source, toolchain, artifacts and private temporary files. For a source-editing chat, save the checkout in the build workspace's **Configuration → Working folders** once. Keep the owner build root, tests, live app and recovery data outside that chat grant. The [Windows setup and preflight](windows-distribution.md#windows-test-fixture-storage) cover older owners and manual bootstraps.
+
+Qualify both transfer directions with the real release sizes. Activate the source pack at the pinned commit, then return an accepted native archive and compare the receiver's bytes and SHA-256. Current desktops negotiate a separate encrypted binary connection when the owning relay and both endpoints support it. The ordinary paired connection authorizes a single immutable artifact. Binary data has no time-window rate ceiling. TCP backpressure and the signed byte count bound its work. Revoking the release grant or disconnecting the pairing stops the transfer. Older owners or relays use the paced chunk protocol and resume from the same verified receiver offset. A short synthetic transfer checks permissions and retries. Large-package acceptance records its byte count, elapsed time, digest and any relay disconnect separately.
+
+Older builders can bootstrap from the authenticated private draft in the release repository. Confirm repository visibility, release draft ID, asset ID, browser profile and the controller's independent source pin. Download the asset in that authorized profile. For a source companion, the controller runs `scripts/release-source-import.mjs pin` with `--checkout`, `--commit`, `--repository`, `--draft-id`, `--asset-id`, `--file` and `--pin`. The builder runs `import` with the observed repository/draft/asset IDs, `--file`, `--pin` and an unused `--destination`. The importer checks bytes before extraction and independently compares all file paths, modes and Git blob identities to the controller's tree digest. Generated native components require platform-specific provenance. Keep the private draft unpublished. The public publisher download directory serves accepted consumer binaries.
+
 ## Open a named release once
 
 Keep the canonical plan in the Proteus repository at `docs/YYYY-MM-DD-release-plan.md`.
@@ -192,6 +209,10 @@ primary link on the matching architecture's download page. The owner updater use
 signed catalog and archive. All of these formats belong to the same package generation. Keep no old versions,
 duplicate upload archives, source checkouts or build intermediates on the public server.
 
+For a Mac updater archive, archive the app's `Contents` directory at the root. For example, run `COPYFILE_DISABLE=1 tar --no-xattrs -czf "$archive" -C "$bundle" Contents` on the Mac. The publisher payload exporter now runs the consumer's hash, archive extraction and package identity checks before writing a Mac payload. A disk image keeps the complete `Proteus.app` directory so Finder can copy it into Applications.
+
+On Linux, `package:linux` produces a portable archive containing the application directory. Create the updater archive with `tar -czf "$archive" -C "$bundle" .` so `proteus` and `resources/` are at its root. The payload exporter extracts that archive with the consumer's verifier and checks the installed file identity before writing the unsigned payload.
+
 The signed envelope carries the complete source commit used by exact-version resolution. For
 older Mac provenance with only a short Git revision, `sign-desktop-release.mjs --source-commit`
 accepts the full pin only after checking every recorded runtime/build input against that immutable
@@ -202,11 +223,21 @@ node scripts/stage-desktop-distribution.mjs /absolute/new-public-staging \
   /absolute/mac-signed-release /absolute/linux-signed-release /absolute/windows-signed-release
 ```
 
+For each current stable Mac target include the notarized `Proteus-VERSION-mac-arm64.dmg` or `Proteus-VERSION-mac-intel.dmg` alongside the signed updater. Staging verifies the image and app signatures, notarization, executable architecture and correspondence to the signed package. The architecture download page links to that disk image. The entry in the update catalog still identifies the updater archive. Staging streams or clones large files and moves verified artifacts into place.
+
 Save its JSON output as a private distribution receipt outside the public staging tree. Supply
 all currently available targets for the open version. When a later native package becomes ready,
 include the existing same-version packages again in the staging set; reuse verified identical
 immutable server files rather than making another copy. Staging rejects mixed versions and
-duplicate targets, and includes only signed public artifacts, catalogs and download pages.
+duplicate platform, architecture and channel combinations. Its output contains the signed public
+artifacts, catalogs and download pages.
+
+Inventory both stable and preview catalogs for every architecture. Pass each prior signed
+release that still serves a consumer through its own `--retain` argument, including a preview
+on the same architecture as a stable release. Each channel keeps its own signed selection.
+The architecture's first-install page links to stable when both channels exist. The retirement
+planner checks public catalog envelopes against the distribution receipt before removing a
+superseded release.
 
 Deploy through the existing publisher website operations owner: immutable files first, then platform
 catalogs and `downloads/proteus/current.json`, then pages. Verify hashes and actual HTTPS downloads
@@ -258,11 +289,11 @@ fallback, not the routine path.
   "Another update operation is running", and the Codex provider shows only "dynamic tool request
   failed". An update coordinator must make `proteus_update` calls one at a time and wait for a
   yielded cell before the next call. `status` does not show the busy flag.
-- **Windows owner builds cannot override TEMP.** The owner build worker inherits the user's
-  default TEMP, which can carry extra access grants that the private-storage check rejects.
-  Test fixtures must create their homes with the private temporary directory helper and register
-  cleanup before anything can fail; otherwise a rejected start leaves a listening relay and the
-  source suite hangs with no error.
+- **Windows build jobs have private temporary storage.** The designated worker sets `TEMP`,
+  `TMP` and `TMPDIR` for its child processes. The owner-private job directory must have a
+  checkout-free ancestry. A manually launched distribution runner uses its invoking process's
+  temporary directory unless supplied with `--test-temp`. Keep fixture setup and cleanup local
+  to each test so a failed startup closes any listening relay.
 
 After recovery verification and upload, use the server's exact public root and the distribution
 receipt to inspect and apply current-only package retention:

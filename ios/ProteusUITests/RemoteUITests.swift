@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import Vision
 
 /// A settings shortcut only: no account change, pairing code or credential is entered.
 final class PasswordAutoFillPreviewUITests: XCTestCase {
@@ -482,9 +483,9 @@ final class RemoteUITests: XCTestCase {
         let fixture = try JSONSerialization.jsonObject(with: data) as! [String: Any]
         let projectID = try XCTUnwrap(fixture["projectId"] as? String)
         let workspaceID = try XCTUnwrap(fixture["workspaceId"] as? String)
-        let app = nativeFixtureApplication(); app.launchArguments = ["--reset-pairing"]; app.launch()
-        let link = app.descendants(matching: .any).matching(identifier: "pairing-link").firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 15)); link.tap(); link.typeText(try XCTUnwrap(fixture["code"] as? String)); app.buttons["pair-mac"].tap()
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--pair-link", try XCTUnwrap(fixture["code"] as? String)]
+        app.launch()
         let nav = app.buttons["sidebar-Workspaces"]
         if nav.waitForExistence(timeout: 5) { nav.tap() }
         else { let workspaces = app.buttons["Workspaces"].firstMatch; for _ in 0..<6 where !workspaces.isHittable { app.swipeUp() }; XCTAssertTrue(workspaces.waitForExistence(timeout: 20)); workspaces.tap() }
@@ -500,12 +501,30 @@ final class RemoteUITests: XCTestCase {
         XCTAssertTrue(app.buttons["workspace-managed-title-native-project-browser"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["workspace-managed-title-native-direct-browser"].exists, "Project lists must exclude direct workspace resources")
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Native project scoped tabs"; shot.lifetime = .keepAlways; add(shot)
-        app.buttons["Workspace"].firstMatch.tap()
+        let workspace = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "workspace-tree-open-", ":" + workspaceID)).firstMatch
+        if !workspace.isHittable {
+            let navigation = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["phone-app-navigation", "project-sidebar-toggle"])).allElementsBoundByIndex.first(where: \.isHittable)
+            navigation?.tap()
+        }
+        XCTAssertTrue(workspace.waitForExistence(timeout: 10)); workspace.tap()
         app.buttons["workspace-page-Projects"].tap()
         app.buttons["new-project"].tap()
-        let field = app.textFields["project-name"]; XCTAssertTrue(field.waitForExistence(timeout: 5)); field.tap(); field.typeText("Release rehearsal")
-        app.buttons["Save"].tap()
-        let manage = app.buttons["Manage Release rehearsal"]; XCTAssertTrue(manage.waitForExistence(timeout: 10)); manage.tap()
+        let field = app.textFields["project-name"]
+        let save = app.buttons["Save"]
+        let duplicate = app.staticTexts["project-name-error"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5)); field.tap(); field.typeText("dESIGN rEVIEW")
+        XCTAssertTrue(duplicate.waitForExistence(timeout: 5)); XCTAssertFalse(save.isEnabled)
+        XCTAssertEqual(field.value as? String, "dESIGN rEVIEW")
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "dESIGN rEVIEW".count) + "Release rehearsal")
+        XCTAssertFalse(duplicate.exists); save.tap()
+        let created = app.buttons["Manage Release rehearsal"]
+        XCTAssertTrue(created.waitForExistence(timeout: 10)); created.tap()
+        app.buttons["Rename"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5)); XCTAssertEqual(field.value as? String, "Release rehearsal")
+        field.tap(); field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Release rehearsal".count) + "Release verification")
+        save.tap()
+        let manage = app.buttons["Manage Release verification"]
+        XCTAssertTrue(manage.waitForExistence(timeout: 10)); manage.tap()
         app.buttons["Set default"].tap()
         XCTAssertTrue(manage.waitForExistence(timeout: 10)); manage.tap()
         XCTAssertTrue(app.buttons["Rename"].waitForExistence(timeout: 5))
@@ -791,7 +810,7 @@ final class RemoteUITests: XCTestCase {
     @MainActor private func revealConversationElement(_ element: XCUIElement, in app: XCUIApplication) {
         let scroll = app.scrollViews["chat-conversation-scroll"]
         for _ in 0..<8 {
-            let composer = app.buttons["composer-preview"].exists ? app.buttons["composer-preview"] : app.textFields["reply-text"]
+            let composer = app.buttons["composer-preview"].exists ? app.buttons["composer-preview"] : app.textViews["reply-text"]
             let bottom = composer.exists ? composer.frame.minY : app.frame.maxY - 80
             if element.exists, element.frame.midY > scroll.frame.minY + 15, element.frame.midY < bottom - 15 { return }
             let x = scroll.frame.midX, start = max(scroll.frame.minY + 70, min(bottom - 30, scroll.frame.minY + 260))
@@ -848,18 +867,15 @@ final class RemoteUITests: XCTestCase {
         XCTAssertEqual(result, .completed, "The picker must retain the selected option", file: file, line: line)
         return result == .completed
     }
-    @MainActor private func setComposerSection(_ name: String, expanded: Bool, in popover: XCUIElement) -> Bool {
-        let section = popover.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
-        guard section.waitForExistence(timeout: 10) else { XCTFail("Composer section is missing: " + name); return false }
-        let desired = expanded ? "Expanded" : "Collapsed"
-        if section.value as? String != desired {
-            // Expanded DisclosureGroups include their choices in the AX frame.
-            section.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: section.frame.width / 2, dy: min(9, section.frame.height / 2))).tap()
+    @MainActor private func composerChoice(_ section: String, _ id: String, in popover: XCUIElement) -> XCUIElement? {
+        let choice = popover.buttons["composer-choice-\(section)-\(id)"]
+        if !choice.exists {
+            let header = popover.buttons["composer-section-" + section]
+            guard header.waitForExistence(timeout: 10) else { XCTFail("Composer section is missing: " + section); return nil }
+            header.tap()
         }
-        let state = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", desired), object: section)
-        let result = XCTWaiter.wait(for: [state], timeout: 5)
-        XCTAssertEqual(result, .completed, "Composer section must become " + desired)
-        return result == .completed
+        guard choice.waitForExistence(timeout: 5) else { XCTFail("Composer choice is missing: \(section) \(id)"); return nil }
+        return choice
     }
     @MainActor func testWorkspaceListCopyOpensIndependentConfiguration() async throws {
         let (data, _) = try await URLSession.shared.data(from: URL(string: "\(nativeFixtureHTTPOrigin)/pair")!)
@@ -912,14 +928,35 @@ final class RemoteUITests: XCTestCase {
         if app.buttons["phone-app-navigation"].waitForExistence(timeout: 8) { app.buttons["phone-app-navigation"].tap(); app.buttons["phone-nav-Chats"].tap() }
         else if app.buttons["sidebar-Chats"].waitForExistence(timeout: 5) { app.buttons["sidebar-Chats"].tap() } else { app.tabBars.buttons["Chats"].tap() }
         let newChat = app.buttons["new-chat"]; XCTAssertTrue(newChat.waitForExistence(timeout: 15)); XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: newChat)], timeout: 20), .completed); newChat.tap()
-        let prompt = app.textFields["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 15)); prompt.tap(); prompt.typeText("Synthetic attachment draft")
+        let prompt = app.textViews["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 15)); prompt.tap(); prompt.typeText("Synthetic attachment draft")
         let attach = app.buttons["new-chat-attach"]; XCTAssertTrue(attach.isHittable, "Attach must be reachable beside the prompt without scrolling through settings")
         attach.tap(); app.buttons["Choose files"].tap()
-        // The iOS 27 system picker Close image is absent from its remote AX
-        // tree. Record the actual phone fixture before using its observed Close
-        // position; subsequent assertions prove dismissal and draft preservation.
-        let pickerProof = XCTAttachment(screenshot: app.screenshot()); pickerProof.name = "Native Files picker before Close"; pickerProof.lifetime = .keepAlways; add(pickerProof)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.126)).tap()
+        // Files renders in a system extension. Some runtimes expose the sheet
+        // before its controls are painted and omit those controls from app AX.
+        let closeFilePicker = app.buttons["Close"].firstMatch
+        var filesHeader: CGRect?
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            if closeFilePicker.exists && closeFilePicker.isHittable { return true }
+            guard let screen = app.screenshot().image.cgImage else { return false }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .fast
+            guard (try? VNImageRequestHandler(cgImage: screen).perform([request])) != nil else { return false }
+            filesHeader = request.results?.first(where: { observation in
+                observation.boundingBox.midY > 0.7 && ["Recents", "Browse", "iCloud Drive"].contains(observation.topCandidates(1).first?.string ?? "")
+            })?.boundingBox
+            return filesHeader != nil
+        }, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 18), .completed)
+        if closeFilePicker.exists && closeFilePicker.isHittable {
+            closeFilePicker.tap()
+        } else if let header = filesHeader {
+            // The regular Files sheet puts Close at the leading edge of its sidebar.
+            let x = UIDevice.current.userInterfaceIdiom == .pad ? 0.065 : 0.905
+            app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 1 - header.midY)).tap()
+        } else {
+            XCTFail("The native Files picker did not finish presenting")
+            return
+        }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in prompt.isHittable }, object: app)], timeout: 10), .completed)
         XCTAssertEqual(prompt.value as? String, "Synthetic attachment draft")
         attach.tap(); app.buttons["Choose photos"].tap()
@@ -964,7 +1001,7 @@ final class RemoteUITests: XCTestCase {
         app.launch()
         showChats(app)
         let tab = app.descendants(matching: .any).matching(identifier: "current-feature-tab").firstMatch
-        for title in ["Chats", "Scheduled Chats", "Internet Searches", "Chats"] {
+        for title in ["Chats", "All Chats", "Scheduled Chats", "Internet Searches", "Chats"] {
             let filter = app.segmentedControls.buttons[title]
             XCTAssertTrue(filter.waitForExistence(timeout: 10))
             filter.tap()
@@ -1393,7 +1430,7 @@ final class RemoteUITests: XCTestCase {
         conversationTab.tap()
         XCTAssertTrue(app.buttons["composer-preview"].exists)
         app.buttons["composer-preview"].tap()
-        let field = app.textFields["reply-text"]
+        let field = app.textViews["reply-text"]
         XCTAssertTrue(field.waitForExistence(timeout: 8)); field.tap(); field.typeText("Draft preserved")
         app.staticTexts["chat-header-title"].tap()
         let transcript = app.scrollViews["chat-conversation-scroll"]
@@ -1425,7 +1462,7 @@ final class RemoteUITests: XCTestCase {
         closeButtons.element(boundBy: startingCloseCount).tap()
         XCTAssertTrue(app.buttons["chat-conversation-tab"].exists)
         XCTAssertTrue(app.buttons["composer-preview"].waitForExistence(timeout: 8))
-        app.buttons["composer-preview"].tap(); XCTAssertEqual(app.textFields["reply-text"].value as? String, "Draft preserved")
+        app.buttons["composer-preview"].tap(); XCTAssertEqual(app.textViews["reply-text"].value as? String, "Draft preserved")
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Compact header and restored draft"; shot.lifetime = .keepAlways; add(shot)
     }
     @MainActor func testCompactAndExpandedStopCancelHostTurn() async throws {
@@ -1436,7 +1473,7 @@ final class RemoteUITests: XCTestCase {
         app.buttons["pair-mac"].tap(); showChats(app)
         for expanded in [false, true] {
             let newChat = app.buttons["new-chat"]; XCTAssertTrue(newChat.waitForExistence(timeout: 25)); newChat.tap()
-            let prompt = app.textFields["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Stop synthetic host rehearsal")
+            let prompt = app.textViews["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Stop synthetic host rehearsal")
             app.buttons["start-chat"].tap()
             let stop = app.buttons["stop-turn"]; XCTAssertTrue(stop.waitForExistence(timeout: 20))
             XCTAssertTrue(app.buttons["composer-preview"].exists)
@@ -1735,6 +1772,43 @@ final class RemoteUITests: XCTestCase {
         let screenshot = XCTAttachment(screenshot: app.screenshot()); screenshot.name = "Shared notification banner"; screenshot.lifetime = .keepAlways; add(screenshot)
         open.tap()
         XCTAssertTrue(app.staticTexts["Notification destination loaded"].waitForExistence(timeout: 15))
+    }
+    @MainActor func testFolderApprovalNotificationKeepsProjectAndFilesNavigationAvailable() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let url = try XCTUnwrap(URL(string: "\(nativeFixtureHTTPOrigin)/pair?projects=1&folderApproval=1"))
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let fixture = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let chat = try XCTUnwrap((fixture["chatIds"] as? [String])?.first)
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--pair-link", try XCTUnwrap(fixture["code"] as? String), "--synthetic-notification-controls"]
+        app.launchEnvironment["PROTEUS_TEST_FOLDER_APPROVAL_CHAT"] = chat
+        app.launch()
+        openNotificationFixtureHome(app)
+        let show = app.buttons["Show folder approval notification"]
+        for _ in 0..<6 where !show.isHittable { app.swipeUp() }
+        XCTAssertTrue(show.isHittable)
+        show.tap()
+        let banner = app.buttons["Open notification"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 5))
+        banner.tap()
+        let approval = app.staticTexts["Allow access to the fixture folder?"].firstMatch
+        XCTAssertTrue(approval.waitForExistence(timeout: 20))
+        let home = app.buttons["project-pinned-tab"]
+        XCTAssertTrue(home.waitForExistence(timeout: 8))
+        home.tap()
+        let files = app.segmentedControls.buttons["Files"]
+        XCTAssertTrue(files.waitForExistence(timeout: 8))
+        files.tap()
+        let menu = app.buttons.matching(identifier: "phone-app-navigation").firstMatch
+        XCTAssertTrue(menu.isHittable)
+        menu.tap()
+        let drawer = app.otherElements["phone-navigation-drawer"].firstMatch
+        XCTAssertTrue(drawer.exists || app.buttons["phone-nav-Chats"].isHittable)
+        app.buttons["Close navigation"].firstMatch.tap()
+        let chats = app.segmentedControls.buttons["Chats"]
+        XCTAssertTrue(chats.isHittable)
+        chats.tap()
+        XCTAssertTrue(home.isHittable)
     }
     @MainActor func testActualSimulatorForegroundNotificationBannerTapRoutesChat() {
         let app = nativeFixtureApplication()
@@ -2253,7 +2327,7 @@ final class RemoteUITests: XCTestCase {
             origin.withOffset(CGVector(dx: start.x, dy: start.y)).press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: end.x, dy: end.y)))
         }
         if app.buttons["composer-preview"].exists { app.buttons["composer-preview"].tap() }
-        let reply = app.textFields["reply-text"]
+        let reply = app.textViews["reply-text"]
         XCTAssertTrue(reply.waitForExistence(timeout: 10)); reply.tap(); reply.typeText("Retained through swipe navigation")
         if app.buttons["Hide keyboard"].exists { app.buttons["Hide keyboard"].tap() }
         let left = chatTab.frame.minX + 24, y = app.frame.height * 0.45
@@ -2465,7 +2539,7 @@ final class RemoteUITests: XCTestCase {
             let action = app.buttons["new-tab-action-New chat"]
             XCTAssertTrue(action.waitForExistence(timeout: 10)); action.tap()
         }
-        let prompt = app.textFields["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Live browser rehearsal")
+        let prompt = app.textViews["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Live browser rehearsal")
         app.buttons["start-chat"].tap(); XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "question-answer-")).firstMatch.waitForExistence(timeout: 20))
         if app.buttons["composer-preview"].exists { app.buttons["composer-preview"].tap() }
         let reply = app.descendants(matching: .any).matching(identifier: "reply-text").firstMatch; XCTAssertTrue(reply.waitForExistence(timeout: 10)); reply.tap(); reply.typeText("Unsent pending answer")
@@ -2492,7 +2566,7 @@ final class RemoteUITests: XCTestCase {
         let app = nativeFixtureApplication(); app.launchArguments = ["--reset-pairing"]; app.launch()
         let link = app.textFields["pairing-link"]; XCTAssertTrue(link.waitForExistence(timeout: 15)); link.tap(); link.typeText(fixture["code"] as! String)
         app.buttons["pair-mac"].tap(); showChats(app); let newChat = app.buttons["new-chat"]; XCTAssertTrue(newChat.waitForExistence(timeout: 25)); newChat.tap()
-        let prompt = app.textFields["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Tool display rehearsal")
+        let prompt = app.textViews["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Tool display rehearsal")
         app.buttons["start-chat"].tap(); XCTAssertTrue(app.staticTexts["Your input is needed"].waitForExistence(timeout: 20))
         let group = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Activity · 1 tool")).firstMatch
         for _ in 0..<8 { if group.exists && group.isHittable { break }; app.swipeDown() }
@@ -2511,16 +2585,16 @@ final class RemoteUITests: XCTestCase {
         submitPairing(app, code: fixture["code"] as! String)
         showChats(app)
         let newChat = app.buttons["new-chat"]; XCTAssertTrue(newChat.waitForExistence(timeout: 25)); newChat.tap()
-        let prompt = app.textFields["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Permission rehearsal")
+        let prompt = app.textViews["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Permission rehearsal")
         app.buttons["start-chat"].tap()
         let approval = app.buttons["pending-chat-auto-approval"]; XCTAssertTrue(approval.waitForExistence(timeout: 25))
-        XCTAssertTrue(app.buttons["Approve once"].exists); XCTAssertTrue(app.buttons["Deny"].exists)
+        XCTAssertTrue(app.buttons["Allow once"].exists); XCTAssertTrue(app.buttons["Deny"].exists)
         approval.tap()
         let disappeared = NSPredicate(format: "exists == false")
         let expectation = expectation(for: disappeared, evaluatedWith: approval); await fulfillment(of: [expectation], timeout: 20)
         // The fixture asks a real question next; chat auto-approval must not answer it.
         XCTAssertTrue(app.staticTexts["Your input is needed"].waitForExistence(timeout: 15))
-        XCTAssertFalse(app.buttons["Approve once"].exists)
+        XCTAssertFalse(app.buttons["Allow once"].exists)
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Chat-only pending approval"; shot.lifetime = .keepAlways; add(shot)
     }
     @MainActor func testPairStartAndReply() async throws {
@@ -2532,11 +2606,11 @@ final class RemoteUITests: XCTestCase {
         if app.tabBars.buttons["Chats"].exists { app.tabBars.buttons["Chats"].tap() } else { app.buttons["Chats"].firstMatch.tap() }
         let newChat = app.buttons["new-chat"]
         XCTAssertTrue(newChat.waitForExistence(timeout: 25)); newChat.tap()
-        let prompt = app.textFields["chat-prompt"]
+        let prompt = app.textViews["chat-prompt"]
         XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Mobile UI rehearsal")
         app.buttons["start-chat"].tap()
         if app.buttons["composer-preview"].waitForExistence(timeout: 8) { app.buttons["composer-preview"].tap() }
-        let reply = app.textFields["reply-text"]
+        let reply = app.textViews["reply-text"]
         XCTAssertTrue(reply.waitForExistence(timeout: 20))
         let inputNeeded = app.staticTexts["Your input is needed"]
         XCTAssertTrue(inputNeeded.waitForExistence(timeout: 20))
@@ -2555,7 +2629,7 @@ extension RemoteUITests {
         let app = nativeFixtureApplication(); app.launchArguments = ["--reset-pairing"]; app.launch()
         let link = app.textFields["pairing-link"]; XCTAssertTrue(link.waitForExistence(timeout: 15)); link.tap(); link.typeText(fixture["code"] as! String)
         app.buttons["pair-mac"].tap(); showChats(app); let newChat = app.buttons["new-chat"]; XCTAssertTrue(newChat.waitForExistence(timeout: 25)); newChat.tap()
-        let prompt = app.textFields["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap()
+        let prompt = app.textViews["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap()
         prompt.typeText("# Rich message\n\n**Ready** for review.\n\n| Client | Status |\n| --- | --- |\n| Mac | Ready |\n| iPad | Ready |\n\n```javascript\nconst ready = true;\n```")
         app.buttons["start-chat"].tap()
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20))
@@ -2574,7 +2648,7 @@ extension RemoteUITests {
         let app = nativeFixtureApplication(); app.launchArguments = ["--reset-pairing"]; app.launch()
         let link = app.textFields["pairing-link"]; XCTAssertTrue(link.waitForExistence(timeout: 15)); link.tap(); link.typeText(fixture["code"] as! String)
         app.buttons["pair-mac"].tap(); showChats(app); let newChat = app.buttons["new-chat"]; XCTAssertTrue(newChat.waitForExistence(timeout: 25)); newChat.tap()
-        let prompt = app.textFields["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Selected sources only")
+        let prompt = app.textViews["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Selected sources only")
         let loading = app.buttons["source-loading"]
         guard loading.waitForExistence(timeout: 10) else { XCTFail("Source loading picker is missing"); return }
         loading.tap(); app.buttons["Only selected sources"].tap()
@@ -2621,55 +2695,52 @@ extension RemoteUITests {
     @MainActor func testModelCapabilities() async throws {
         let (data, _) = try await URLSession.shared.data(from: URL(string: "\(nativeFixtureHTTPOrigin)/pair?models=1")!)
         let fixture = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-        let app = nativeFixtureApplication(); app.launchArguments = ["--reset-pairing"]; app.launch()
-        let link = app.textFields["pairing-link"]; XCTAssertTrue(link.waitForExistence(timeout: 15)); link.tap(); link.typeText(fixture["code"] as! String)
-        app.buttons["pair-mac"].tap(); showChats(app); let newChat = app.buttons["new-chat"]; XCTAssertTrue(newChat.waitForExistence(timeout: 25)); newChat.tap()
-        let prompt = app.textFields["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Model options rehearsal")
-        let effort = app.descendants(matching: .any)["effort-picker"].firstMatch
-        for _ in 0..<12 {
-            if effort.exists && effort.isHittable { break }
-            let list = app.collectionViews["new-chat-form"]
-            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
-        }
-        guard effort.waitForExistence(timeout: 10) else { XCTFail("Effort picker missing"); return }
-        guard selectPickerOption("none", pickerID: "effort-picker", in: app) else { return }
-        let context = app.descendants(matching: .any)["context-tier-picker"].firstMatch
-        for _ in 0..<12 {
-            if context.exists && context.isHittable { break }
-            let list = app.collectionViews["new-chat-form"]
-            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
-        }
-        guard context.waitForExistence(timeout: 10) else { XCTFail("Context picker missing"); return }
-        guard selectPickerOption("872K · Long context", pickerID: "context-tier-picker", in: app) else { return }
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--pair-link", try XCTUnwrap(fixture["code"] as? String)]
+        app.launch(); showChats(app)
+        let newChat = app.buttons["new-chat"]; XCTAssertTrue(newChat.waitForExistence(timeout: 25)); newChat.tap()
+        let prompt = app.textViews["chat-prompt"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: app.textFields["new-chat-name"])
+        await fulfillment(of: [ready], timeout: 15)
+        prompt.tap(); prompt.typeText("Model options rehearsal")
+        let newOptions = app.buttons["new-chat-options"].exists ? app.buttons["new-chat-options"] : app.buttons["new-chat-option-effort"]
+        XCTAssertTrue(newOptions.waitForExistence(timeout: 10)); newOptions.tap()
+        let newPopover = app.popovers.firstMatch
+        XCTAssertTrue(newPopover.waitForExistence(timeout: 10))
+        guard let none = composerChoice("Level", "none", in: newPopover) else { return }
+        none.tap()
+        guard let newLongContext = composerChoice("Context", "long_context", in: newPopover) else { return }
+        XCTAssertEqual(newLongContext.label, "872K · Long context"); newLongContext.tap()
+        newPopover.buttons["Done"].tap()
         let screenshot = XCTAttachment(screenshot: app.screenshot()); screenshot.name = "Live effort and context controls"; screenshot.lifetime = .keepAlways; add(screenshot)
         app.buttons["start-chat"].tap()
         guard app.staticTexts["Allow synthetic model-options checkpoint?"].waitForExistence(timeout: 20) else { XCTFail("The synthetic run must wait on permission so a follow-up can queue"); return }
-        XCTAssertEqual(app.buttons["send-message"].label, "Queue message")
         let (latest, _) = try await URLSession.shared.data(from: URL(string: "\(nativeFixtureHTTPOrigin)/latest")!)
         let value = try JSONSerialization.jsonObject(with: latest) as! [String: Any]
         XCTAssertEqual(value["reasoningEffort"] as? String, "none"); XCTAssertEqual(value["contextTier"] as? String, "long_context")
-        if app.buttons["composer-preview"].waitForExistence(timeout: 3) { app.buttons["composer-preview"].tap() }
-        XCTAssertTrue(app.buttons["steer-message"].exists); XCTAssertFalse(app.buttons["steer-message"].isEnabled)
+        let notice = app.buttons["Dismiss notification"]
+        // The owner can deliver the approval banner after the in-chat request appears.
+        // On iPad the banner covers the model button until dismissed.
+        if notice.waitForExistence(timeout: 8), notice.isHittable { notice.tap() }
+        if UIDevice.current.userInterfaceIdiom == .phone { app.buttons["composer-preview"].tap() }
+        let steer = app.buttons["steer-message"]
+        XCTAssertTrue(!steer.exists || !steer.isEnabled, "A run waiting for permission cannot steer")
         XCTAssertTrue(app.buttons["stop-turn"].exists)
-        let options = app.buttons["composer-options"]
+        XCTAssertEqual(app.buttons["send-message"].label, "Queue message")
+        let options = app.buttons["composer-options"].exists ? app.buttons["composer-options"] : app.buttons["composer-model"]
         XCTAssertTrue(options.waitForExistence(timeout: 10)); options.tap()
         let popover = app.popovers.firstMatch
         guard popover.waitForExistence(timeout: 10) else { XCTFail("Compact composer options must open"); return }
         let modelSection = popover.buttons.matching(NSPredicate(format: "label == %@", "Model")).firstMatch
         XCTAssertTrue(modelSection.waitForExistence(timeout: 10))
-        guard setComposerSection("Context", expanded: true, in: popover) else { return }
-        let longContext = popover.buttons.matching(NSPredicate(format: "label == %@", "872K · Long context")).firstMatch
-        guard longContext.waitForExistence(timeout: 10) else { XCTFail("The fixture's advertised long context option must exist"); return }
+        guard let longContext = composerChoice("Context", "long_context", in: popover) else { return }
         XCTAssertTrue(longContext.isSelected); longContext.tap()
-        guard setComposerSection("Context", expanded: false, in: popover),
-              setComposerSection("Level", expanded: true, in: popover) else { return }
-        let highEffort = popover.buttons.matching(NSPredicate(format: "label == %@", "High")).firstMatch
-        guard highEffort.waitForExistence(timeout: 10) else { XCTFail("The fixture's advertised high effort option must exist"); return }
+        guard let highEffort = composerChoice("Level", "high", in: popover) else { return }
         highEffort.tap()
-        guard setComposerSection("Level", expanded: false, in: popover) else { return }
         popover.buttons["Done"].tap()
         if app.buttons["composer-preview"].waitForExistence(timeout: 8) { app.buttons["composer-preview"].tap() }
-        let reply = app.textFields["reply-text"]; reply.tap(); reply.typeText("Queued with new effort")
+        let reply = app.textViews["reply-text"]; reply.tap(); reply.typeText("Queued with new effort")
         app.buttons["send-message"].tap()
         guard app.buttons["Remove"].waitForExistence(timeout: 10) else { XCTFail("The message must remain queued on the owner"); return }
         let (queued, _) = try await URLSession.shared.data(from: URL(string: "\(nativeFixtureHTTPOrigin)/latest")!)
@@ -2704,7 +2775,7 @@ extension RemoteUITests {
         let app = nativeFixtureApplication(); app.launchArguments = ["--reset-pairing"]; app.launch()
         let link = app.textFields["pairing-link"]; XCTAssertTrue(link.waitForExistence(timeout: 15)); link.tap(); link.typeText(fixture["code"] as! String)
         app.buttons["pair-mac"].tap(); showChats(app); let newChat = app.buttons["new-chat"]; XCTAssertTrue(newChat.waitForExistence(timeout: 25)); newChat.tap()
-        let prompt = app.textFields["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Synthetic MCP status")
+        let prompt = app.textViews["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Synthetic MCP status")
         app.buttons["start-chat"].tap(); XCTAssertTrue(app.staticTexts["Your input is needed"].waitForExistence(timeout: 20))
         let details = app.buttons["Chat details & loaded context"]
         for _ in 0..<5 { if details.isHittable { break }; app.swipeUp() }; details.tap()
@@ -3040,10 +3111,10 @@ extension RemoteUITests {
         let app = nativeFixtureApplication(); app.launchArguments = ["--reset-pairing"]; app.launch()
         let link = app.textFields["pairing-link"]; XCTAssertTrue(link.waitForExistence(timeout: 15)); link.tap(); link.typeText(fixture["code"] as! String)
         app.buttons["pair-mac"].tap(); showChats(app); app.buttons["new-chat"].tap()
-        let prompt = app.textFields["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Reading controls test")
+        let prompt = app.textViews["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Reading controls test")
         app.buttons["start-chat"].tap(); XCTAssertTrue(app.staticTexts["Your input is needed"].waitForExistence(timeout: 20))
         if app.buttons["composer-preview"].waitForExistence(timeout: 8) { app.buttons["composer-preview"].tap() }
-        let reply = app.textFields["reply-text"]; reply.tap()
+        let reply = app.textViews["reply-text"]; reply.tap()
         reply.typeText(String(repeating: "Read this completed response while the playback controls remain available for pause, resume and seeking. ", count: 4))
         app.buttons["Send feedback"].tap()
         let completed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Send message"), object: app.buttons["send-message"])
@@ -3078,18 +3149,40 @@ extension RemoteUITests {
 
 
 extension RemoteUITests {
-    @MainActor func testEnterSendsNewChatAndFeedback() async throws {
+    @MainActor func testReturnAddsNewlinesAndOnlySendSubmitsNewChatAndFeedback() async throws {
         let (data, _) = try await URLSession.shared.data(from: URL(string: "\(nativeFixtureHTTPOrigin)/pair")!)
         let fixture = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-        let app = nativeFixtureApplication(); app.launchArguments = ["--reset-pairing"]; app.launch()
-        let link = app.textFields["pairing-link"]; XCTAssertTrue(link.waitForExistence(timeout: 15)); link.tap(); link.typeText(fixture["code"] as! String)
-        app.buttons["pair-mac"].tap(); showChats(app); app.buttons["new-chat"].tap()
-        let prompt = app.textFields["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap(); prompt.typeText("Synthetic Enter send"); app.keyboards.buttons["Send"].tap()
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--pair-link", try XCTUnwrap(fixture["code"] as? String)]
+        app.launch(); showChats(app)
+        let create = app.buttons["new-chat"]
+        XCTAssertTrue(create.waitForExistence(timeout: 25)); create.tap()
+        let prompt = app.textViews["chat-prompt"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10)); XCTAssertGreaterThanOrEqual(prompt.frame.height, 130)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: app.textFields["new-chat-name"])
+        await fulfillment(of: [ready], timeout: 15)
+        prompt.tap(); prompt.typeText("Synthetic new chat\nSecond line")
+        XCTAssertEqual(prompt.value as? String, "Synthetic new chat\nSecond line")
+        XCTAssertFalse(app.staticTexts["Your input is needed"].exists, "Return must leave the draft in New Chat")
+        let send = app.buttons["start-chat"]
+        XCTAssertTrue(send.isEnabled); send.tap()
         XCTAssertTrue(app.staticTexts["Your input is needed"].waitForExistence(timeout: 20))
+        let notice = app.buttons["Dismiss notification"]
+        if notice.isHittable { notice.tap() }
         if app.buttons["composer-preview"].waitForExistence(timeout: 8) { app.buttons["composer-preview"].tap() }
-        let reply = app.textFields["reply-text"]; reply.tap(); reply.typeText("Synthetic Enter feedback"); app.keyboards.buttons["Send"].tap()
-        let completed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Send message"), object: app.buttons["send-message"])
-        await fulfillment(of: [completed], timeout: 20)
+        let reply = app.textViews["reply-text"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 10)); reply.tap(); reply.typeText("Synthetic feedback\nAnother line")
+        XCTAssertEqual(reply.value as? String, "Synthetic feedback\nAnother line")
+        let sendReply = app.buttons["send-message"]
+        XCTAssertTrue(sendReply.isEnabled && sendReply.isHittable); sendReply.tap()
+        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !reply.exists || (reply.value as? String ?? "").isEmpty
+        }, object: reply)
+        await fulfillment(of: [cleared], timeout: 20)
+        let (latest, _) = try await URLSession.shared.data(from: URL(string: nativeFixtureHTTPOrigin + "/latest")!)
+        let owner = try XCTUnwrap(JSONSerialization.jsonObject(with: latest) as? [String: Any])
+        let messages = try XCTUnwrap(owner["queuedMessages"] as? [[String: Any]], app.alerts.firstMatch.debugDescription)
+        XCTAssertTrue(messages.contains { $0["prompt"] as? String == "Synthetic feedback\nAnother line" })
     }
 }
 
@@ -3632,7 +3725,7 @@ final class PhoneSidebarPreviewUITests: XCTestCase {
     // Exercise the app built by this test invocation, with its current fixture
     // ports, instead of a separately installed and potentially stale preview.
     let app = nativeFixtureApplication()
-    app.launchArguments = ["--reset-pairing", "--native-design-preview", "--phone-preview-fixture", "--synthetic-browser-workspace", "--native-app-fixture"]
+    app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--native-design-preview", "--phone-preview-fixture", "--synthetic-browser-workspace", "--native-app-fixture"]
     app.launch()
     if phone {
         XCTAssertTrue(app.buttons["phone-app-navigation"].waitForExistence(timeout: 20)); app.buttons["phone-app-navigation"].tap()
@@ -3649,11 +3742,28 @@ final class PhoneSidebarPreviewUITests: XCTestCase {
     let connected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: create)
     XCTAssertEqual(XCTWaiter.wait(for: [connected], timeout: 20), .completed); create.tap()
     let name = app.textFields["new-chat-name"]
-    XCTAssertTrue(name.waitForExistence(timeout: 8)); name.tap(); name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: (name.value as? String ?? "").count)); name.typeText(phone ? "iPhone composer controls rehearsal" : "iPad composer controls rehearsal")
-    let prompt = app.textFields["chat-prompt"]; prompt.tap(); prompt.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: (prompt.value as? String ?? "").count)); prompt.typeText(questions ? "Structured questions rehearsal" : "Synthetic composer design rehearsal. No external workflow.")
-    app.buttons["chat-provider"].tap(); app.buttons["GitHub Copilot"].tap()
-    let picker = app.buttons["model-picker"]
-    XCTAssertTrue(picker.waitForExistence(timeout: 10)); picker.tap(); app.buttons["Synthetic mobile · synthetic-mobile"].tap()
+    XCTAssertTrue(name.waitForExistence(timeout: 8))
+    let canEdit = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: name)
+    XCTAssertEqual(XCTWaiter.wait(for: [canEdit], timeout: 15), .completed)
+    name.tap()
+    if let previous = name.value as? String, !previous.isEmpty { name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count)) }
+    name.typeText(phone ? "iPhone composer controls rehearsal" : "iPad composer controls rehearsal")
+    let prompt = app.textViews["chat-prompt"]
+    XCTAssertTrue(prompt.waitForExistence(timeout: 10)); prompt.tap()
+    if let previous = prompt.value as? String, !previous.isEmpty { prompt.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count)) }
+    prompt.typeText(questions ? "Structured questions rehearsal" : "Synthetic composer design rehearsal. No external workflow.")
+    let options = app.buttons["new-chat-options"].exists ? app.buttons["new-chat-options"] : app.buttons["new-chat-option-provider"]
+    XCTAssertTrue(options.waitForExistence(timeout: 10)); options.tap()
+    let provider = app.buttons["composer-section-Provider"]
+    XCTAssertTrue(provider.waitForExistence(timeout: 10))
+    let copilot = app.buttons["composer-choice-Provider-copilot"]
+    if !copilot.exists { provider.tap() }
+    XCTAssertTrue(copilot.waitForExistence(timeout: 5)); copilot.tap()
+    let model = app.buttons["composer-section-Model"]
+    XCTAssertTrue(model.waitForExistence(timeout: 10)); model.tap()
+    let syntheticModel = app.buttons["composer-choice-Model-synthetic-mobile"]
+    XCTAssertTrue(syntheticModel.waitForExistence(timeout: 10)); syntheticModel.tap()
+    app.popovers.buttons["Done"].tap()
     let start = app.buttons["start-chat"]
     let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: start)
     XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed); start.tap()
@@ -3679,8 +3789,9 @@ final class PhoneSidebarPreviewUITests: XCTestCase {
     let input = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "question-answer-")).firstMatch
     XCTAssertTrue(input.waitForExistence(timeout: 5))
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "One question selection focuses its answer editor")
-    app.typeText("Keep the same session")
-    XCTAssertEqual(input.value as? String, "Keep the same session")
+    let answer = "Keep the same session\nAdd a checkpoint"
+    app.typeText(answer)
+    XCTAssertEqual(input.value as? String, answer)
     let clear = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "question-clear-")).firstMatch
     XCTAssertTrue(clear.isHittable)
     let questionID = String(input.identifier.dropFirst("question-answer-".count))
@@ -3701,12 +3812,9 @@ final class PhoneSidebarPreviewUITests: XCTestCase {
     clear.tap()
     let reviewed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: remaining)
     XCTAssertEqual(XCTWaiter.wait(for: [reviewed], timeout: 15), .completed)
-    XCTAssertTrue(input.exists); XCTAssertEqual(input.value as? String, "Keep the same session", "Clearing the queue retains the answerable card and draft")
-    input.tap()
-    XCTAssertTrue(app.buttons["Send answer"].firstMatch.isHittable)
-    XCTAssertTrue(app.keyboards.buttons["Send"].waitForExistence(timeout: 5))
-    app.typeText("\n") // Send Return to the focused editor without AX-scrolling an offscreen keyboard key.
-    let answered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: remaining)
+    XCTAssertTrue(input.exists); XCTAssertEqual(input.value as? String, answer, "Clearing the queue retains the answerable card and draft")
+    XCTAssertTrue(send.isHittable); send.tap()
+    let answered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: input)
     XCTAssertEqual(XCTWaiter.wait(for: [answered], timeout: 15), .completed)
     XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Keep the same session")).firstMatch.waitForExistence(timeout: 10))
 }
@@ -3779,6 +3887,45 @@ final class PhoneComposerPreviewUITests: XCTestCase {
 }
 
 final class NativeReleaseParityUITests: XCTestCase {
+    @MainActor func testCloseProjectTabsThenRefreshBrowserProfiles() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Uses the iPhone project drawer.")
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--synthetic-destinations", "--synthetic-life", "--synthetic-browser-profiles", "--synthetic-long-chat", "--synthetic-workspace-tab-icons", "--synthetic-workspace-browser-selection", "--synthetic-project-restore", "--synthetic-large-browser"]
+        app.launch()
+        func drawer() throws {
+            let buttons = app.buttons.matching(identifier: "phone-app-navigation")
+            XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 15))
+            try XCTUnwrap(buttons.allElementsBoundByIndex.first(where: \.isHittable)).tap()
+        }
+        try drawer()
+        let workspace = app.buttons["workspace-tree-open-workspace:10000000-0000-4000-8000-000000000001:native-icon-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 10)); workspace.tap()
+        for title in ["First browser page", "Third browser page"] {
+            let tab = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "workspace-child-tab-", title)).firstMatch
+            XCTAssertTrue(tab.waitForExistence(timeout: 15)); tab.tap()
+            let id = String(tab.identifier.dropFirst("workspace-child-tab-".count))
+            app.buttons["workspace-child-close-" + id].tap()
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: tab)
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 15), .completed)
+        }
+        try drawer()
+        let engine = app.buttons["phone-nav-Engine Room"], menu = app.scrollViews["phone-navigation-drawer"]
+        for _ in 0..<8 where !engine.isHittable { menu.swipeUp() }
+        XCTAssertTrue(engine.isHittable); engine.tap()
+        let account = app.buttons["Account & Security"].firstMatch
+        if !account.isHittable { app.swipeUp() }
+        XCTAssertTrue(account.waitForExistence(timeout: 10)); account.tap()
+        let enabled = app.switches["Enable additional profiles"]
+        for _ in 0..<6 where !enabled.isHittable { app.swipeUp() }
+        XCTAssertTrue(enabled.isHittable)
+        if enabled.value as? String == "0" { enabled.tap() }
+        let refresh = app.buttons["Refresh profiles"]
+        if !refresh.isHittable { app.swipeUp() }
+        XCTAssertTrue(refresh.isHittable); refresh.tap()
+        XCTAssertTrue(app.staticTexts["Rehearsal profile"].waitForExistence(timeout: 10))
+        app.buttons["Engine Room"].firstMatch.tap()
+        XCTAssertTrue(account.waitForExistence(timeout: 10))
+    }
     override func setUpWithError() throws { continueAfterFailure = false }
     @MainActor func testWorkspaceOverviewGroupsWorkspaceThenSavedProjectsAndKeepsHiddenOnTabsPage() {
         let app = nativeFixtureApplication()
@@ -3879,8 +4026,9 @@ final class NativeReleaseParityUITests: XCTestCase {
     let question = app.buttons["This sample run needs feedback. What should the next checkpoint focus on?"]
     XCTAssertTrue(question.waitForExistence(timeout: 5)); question.tap()
     let answer = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "question-answer-")).firstMatch
-    XCTAssertTrue(answer.waitForExistence(timeout: 10)); answer.tap(); answer.typeText("Reviewed inline")
-    XCTAssertTrue(app.keyboards.buttons["Send"].waitForExistence(timeout: 5)); app.keyboards.buttons["Send"].tap()
+    XCTAssertTrue(answer.waitForExistence(timeout: 10)); answer.tap(); answer.typeText("Reviewed inline\nSecond line")
+    XCTAssertEqual(answer.value as? String, "Reviewed inline\nSecond line")
+    app.buttons["Send answer"].firstMatch.tap()
     let saved = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Checkpoint saved: Reviewed inline")).firstMatch
     XCTAssertTrue(saved.waitForExistence(timeout: 15), "The inline answer submits to the same synthetic owner session")
 }
@@ -3888,7 +4036,7 @@ final class NativeReleaseParityUITests: XCTestCase {
 final class TabletComposerPreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
     @MainActor func testTabletQuestionQueueChoicesAndCustomAnswerUseOwnerSession() { verifyQuestionQueueAnswers(phone: false) }
-    @MainActor func testTabletCompactComposerRemainsVisibleAndReturnSubmits() {
+    @MainActor func testTabletCompactComposerRemainsVisibleAndReturnInsertsNewline() {
         let app = openComposerDesignPreview(phone: false)
         let editor = app.textViews["reply-text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10)); XCTAssertFalse(app.buttons["composer-preview"].exists)
@@ -3906,9 +4054,9 @@ final class TabletComposerPreviewUITests: XCTestCase {
         let card = app.descendants(matching: .any).matching(identifier: "reply-composer-card").firstMatch
         XCTAssertLessThanOrEqual(card.frame.height, app.frame.height * 0.5 + 1)
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "iPad one-line editor and attachment control"; shot.lifetime = .keepAlways; add(shot)
-        // XCTest on this runtime drops hardware Return events; Shift+Return is covered by
-        // NativeReplyTextView command tests and a captured-keyboard native GUI rehearsal.
-        editor.tap(); editor.typeText("\n")
+        editor.tap(); editor.typeText("\nSecond line")
+        XCTAssertTrue((editor.value as? String)?.contains("\nSecond line") == true)
+        app.buttons["send-message"].tap()
         verifyComposerQueuedAndInlineAnswer(app, editor: editor)
     }
 }
@@ -3959,7 +4107,7 @@ final class NativeReleaseFollowupUITests: XCTestCase {
         var blank: String?
         for _ in 0..<100 { blank = try await tabs().compactMap { $0["id"] as? String }.first { !beforeIDs.contains($0) }; if blank != nil { break }; try await Task.sleep(for: .milliseconds(50)) }
         let id = try XCTUnwrap(blank); app.buttons["new-tab-action-New chat"].tap()
-        let prompt = app.textFields["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+        let prompt = app.textViews["chat-prompt"]; XCTAssertTrue(prompt.waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["new-chat-project"].label.contains("Design review"), "Workspace defaults must not replace the locked project")
         var projected: [[String: Any]] = []
         for _ in 0..<100 { projected = try await tabs(); if projected.contains(where: { $0["id"] as? String == id && $0["setup"] != nil }) { break }; try await Task.sleep(for: .milliseconds(50)) }
@@ -3991,7 +4139,7 @@ final class NativeReleaseFollowupUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 15))
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: create)], timeout: 20), .completed)
         create.tap()
-        let prompt = app.textFields["chat-prompt"]
+        let prompt = app.textViews["chat-prompt"]
         XCTAssertTrue(prompt.waitForExistence(timeout: 12)); XCTAssertEqual(app.sheets.count, 0)
         prompt.tap(); prompt.typeText("Unsent independent setup tab")
         if app.buttons["Hide keyboard"].exists { app.buttons["Hide keyboard"].tap() }
@@ -4080,6 +4228,77 @@ final class NativeReleaseFollowupUITests: XCTestCase {
         XCTAssertEqual(workspaceToggle.value as? String, "Expanded", "Opening a project and recreating navigation preserves workspace expansion")
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Workspace and project name auto expansion"; shot.lifetime = .keepAlways; add(shot)
     }
+    @MainActor func testWorkspaceNameOpensProjectsAndProjectNameRestoresItsTab() async throws {
+        let (data, _) = try await URLSession.shared.data(from: URL(string: nativeFixtureHTTPOrigin + "/pair?projects=1")!)
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let workspaceID = try XCTUnwrap(fixture["workspaceId"] as? String)
+        let projectID = try XCTUnwrap(fixture["projectId"] as? String)
+        let hostID = try XCTUnwrap(fixture["hostId"] as? String)
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--synthetic-browser-workspace", "--fixture-local-browsing", "--pair-link", try XCTUnwrap(fixture["code"] as? String)]
+        app.launch()
+        let workspace = app.buttons["workspace-tree-open-workspace:\(hostID):\(workspaceID)"]
+        let workspaceToggle = app.buttons["workspace-tree-toggle-workspace:\(hostID):\(workspaceID)"]
+        let project = app.buttons["project-tree-open-\(hostID):\(projectID)"]
+        let projectsPage = app.buttons["new-project"]
+        let pinned = app.buttons["project-pinned-tab"]
+        let browserAddress = app.descendants(matching: .any).matching(identifier: "browser-address").firstMatch
+        let chats = app.segmentedControls["workspace-files"].buttons["Chats"]
+        func showSidebar() {
+            if workspace.isHittable { return }
+            let identifiers = ["phone-app-navigation", "project-sidebar-toggle"]
+            let toggle = app.buttons.matching(NSPredicate(format: "identifier IN %@", identifiers))
+                .allElementsBoundByIndex.first(where: \.isHittable)
+            toggle?.tap()
+        }
+        func expectVisible(_ element: XCUIElement) {
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in element.isHittable }, object: element)
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 15), .completed, element.debugDescription)
+        }
+        let navigation = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["phone-app-navigation", "sidebar-Home"])).firstMatch
+        XCTAssertTrue(navigation.waitForExistence(timeout: 15))
+        showSidebar()
+        expectVisible(workspace); workspace.tap()
+        expectVisible(projectsPage)
+        showSidebar(); expectVisible(project); project.tap()
+        XCTAssertTrue(chats.waitForExistence(timeout: 15)); XCTAssertTrue(chats.isSelected)
+        let browser = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "workspace-child-tab-", "Synthetic project browser")).firstMatch
+        expectVisible(browser); browser.tap()
+        expectVisible(browserAddress)
+
+        showSidebar(); expectVisible(workspaceToggle); workspaceToggle.tap()
+        XCTAssertEqual(workspaceToggle.value as? String, "Collapsed")
+        if app.buttons["Close navigation"].isHittable { app.buttons["Close navigation"].tap() }
+        expectVisible(browserAddress)
+        showSidebar(); expectVisible(workspace); workspace.tap()
+        expectVisible(projectsPage)
+        showSidebar(); expectVisible(project); project.tap()
+        expectVisible(pinned); expectVisible(browserAddress)
+
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let workspaceTab = app.buttons["shell-tab-workspace:\(hostID):\(workspaceID)"]
+            expectVisible(workspaceTab); workspaceTab.tap()
+            expectVisible(projectsPage)
+            showSidebar(); expectVisible(project); project.tap()
+            expectVisible(browserAddress)
+        }
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Project name restored its existing browser tab"; shot.lifetime = .keepAlways; add(shot)
+        showSidebar(); expectVisible(workspace); workspace.tap()
+        expectVisible(projectsPage)
+        func requestVisibility(_ hidden: Bool) throws -> URLRequest {
+            var request = URLRequest(url: URL(string: nativeFixtureHTTPOrigin + "/tab-sync-fixture")!)
+            request.httpMethod = "POST"; request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["scope": "project", "id": projectID,
+                "operations": [["action": "visibility", "id": "native-project-browser", "hidden": hidden]]])
+            return request
+        }
+        let restore = try requestVisibility(false)
+        addTeardownBlock { _ = try await URLSession.shared.data(for: restore) }
+        let (_, response) = try await URLSession.shared.data(for: requestVisibility(true))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        showSidebar(); expectVisible(project); project.tap()
+        XCTAssertTrue(chats.waitForExistence(timeout: 15)); XCTAssertTrue(chats.isSelected)
+    }
     @MainActor func testRestoredWorkspaceBrowserSelectionAndSwitching() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "This fixture exercises the tablet workspace strip; phone navigation uses its drawer.")
         let app = nativeFixtureApplication()
@@ -4103,6 +4322,17 @@ final class NativeReleaseFollowupUITests: XCTestCase {
             XCTAssertEqual(first.value as? String, "Selected"); XCTAssertEqual(load.label, loaded, "Selection must reuse this tab's existing WebKit page")
         }
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "iPad selected workspace browser underline"; shot.lifetime = .keepAlways; add(shot)
+        let childTabs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "workspace-child-tab-")).allElementsBoundByIndex
+        XCTAssertGreaterThanOrEqual(childTabs.count, 4)
+        let closing = try XCTUnwrap(childTabs.dropFirst().first)
+        let right = try XCTUnwrap(childTabs.dropFirst(2).first).identifier
+        let closeButton = app.buttons["workspace-child-close-" + String(closing.identifier.dropFirst("workspace-child-tab-".count))]
+        closing.tap()
+        XCTAssertEqual(closing.value as? String, "Selected")
+        closeButton.tap()
+        let adjacent = app.buttons[right]
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Selected"), object: adjacent)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 8), .completed)
         app.buttons["workspace-page-Chats"].tap()
         XCTAssertTrue(app.buttons["workspace-page-Chats"].isHittable)
         let pages = XCTAttachment(screenshot: app.screenshot()); pages.name = "iPad workspace page underline"; pages.lifetime = .keepAlways; add(pages)
@@ -4112,7 +4342,8 @@ final class NativeReleaseFollowupUITests: XCTestCase {
         XCTAssertFalse(mainIDs.isEmpty); mainOverview.tap()
         let overview = app.otherElements["main-tab-overview"]
         XCTAssertTrue(overview.waitForExistence(timeout: 5)); XCTAssertTrue(app.staticTexts["App tabs"].exists)
-        let cardIDs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "phone-tab-")).allElementsBoundByIndex.map { String($0.identifier.dropFirst("phone-tab-".count)) }
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND NOT (identifier BEGINSWITH %@)", "phone-tab-", "phone-tab-close-"))
+        let cardIDs = cards.allElementsBoundByIndex.map { String($0.identifier.dropFirst("phone-tab-".count)) }
         XCTAssertEqual(Set(cardIDs), Set(mainIDs), "App overview contains the device's main roots, excluding workspace children")
         app.buttons["phone-tab-" + mainIDs[0]].tap()
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: overview)

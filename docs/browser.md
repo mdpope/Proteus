@@ -38,7 +38,7 @@ does not publish shell navigation or write it again. Privacy, history and lifecy
 unchanged. Synthetic large-catalog and native UI checks qualify this path; physical iPhone
 scrolling remains a separate acceptance check.
 
-## Incognito — Nov 11 continuation
+## Incognito sessions
 
 The iPhone main-tab drawer and wide tab strip use the same applicable actions. Private tab names,
 links and IDs copied through app menus use the local-only pasteboard with a two-minute expiry.
@@ -49,21 +49,21 @@ New Tab offers an Incognito tile. Link menus place Open Link in Incognito Tab im
 Open Link in Background Tab; tab menus place Duplicate as Incognito tab below Duplicate tab.
 Desktop and native iOS share this ordering. Duplication opens the current URL in a fresh session.
 
-Every private tab owns an independent memory-only Electron partition or nonpersistent WebKit
-store. It reads ordinary shared history but does not append visits. iOS filters its cached shared
+Starting Incognito from the New Tab tile or an ordinary page creates an independent memory-only
+Electron partition or nonpersistent WebKit store. Links, allowed popups and adjacent tabs opened
+from a private tab reuse its session and container. The desktop toolbar shows the shared session's
+six-character green label beside its outlined Incognito badge. Unloading a tab preserves its membership. It reads ordinary shared history but does not append visits. iOS filters its cached shared
 history locally, without sending private typed text to the owner. Titles and URLs remain visible
 in the originating device's navigation and overview only. A generic privacy icon replaces page
 thumbnails and favicons. Private pages do not generate archives, preview captures, saved tab
 descriptors, history outbox operations, site settings, notification records or session checkpoints.
 
 Incognito is excluded from agent inventory/access, Live Browser, resource inventory, project
-following and relay tab synchronization. Transfer and persistence are unavailable. Link-created
-private tabs and duplicates have independent sessions. Private link menus omit ordinary-profile,
+following and relay tab synchronization. Transfer and persistence are unavailable. Private link menus omit ordinary-profile,
 external-app, chat-link, download and share actions; the native Copy Link action uses a local-only,
 expiring clipboard item. A user's explicit copy is an export, not a browsing-history record.
 
-Closing clears cookies, website storage, cache, authentication and connections and drops the local
-tab records. Ordinary tabs keep their existing storage. Clean exit closes private sessions before
+Closing the last tab in a session clears its cookies, website storage, cache, authentication and connections. The Page menu exposes scale and site version independently of extension discovery. Electron 44 rejects extension loading into in-memory partitions, and Browser Preferences reports this limitation for Bitwarden and other installed extensions. Ordinary tabs keep their existing storage. Clean exit closes private sessions before
 ordinary storage flushing; neither clean restart nor forced-crash restart restores private tabs.
 No private partition directory is allocated, so there is no app-owned private profile to retain
 after a crash. iOS also covers inactive app content while private tabs exist to avoid an app-switcher

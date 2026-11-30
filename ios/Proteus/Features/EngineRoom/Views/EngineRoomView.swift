@@ -4,7 +4,13 @@ import Observation
 import UniformTypeIdentifiers
 
 struct EngineRoomView: View {
-    static let pages = ["Overview", "Colors", "Source library", "MCP connections", "Resources", "Connections", "Account & Security", "App Setup", "Browser settings", "Browser history", "Usage", "Notifications", "Logs"]
+    static let groups: [(title: String, pages: [String])] = [
+        ("Application", ["App Setup", "Colors", "Resources"]),
+        ("Accounts and connections", ["Account & Security", "Connections", "Source library", "MCP connections"]),
+        ("Browser", ["Browser settings", "Browser history"]),
+        ("Operations", ["Usage", "Notifications", "Logs"])
+    ]
+    static let pages = ["Overview"] + groups.flatMap { $0.pages }
     @EnvironmentObject var destinations: DestinationStore
     @EnvironmentObject var life: LifeStore
     @EnvironmentObject var shared: SharedAppStore
@@ -40,15 +46,17 @@ struct EngineRoomView: View {
                     case "Resources": resources
                     case "Notifications": activity
                     case "Logs": logs
-                    default: ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Manage your connections, account, usage and running resources.")
-                            Text("Providers are configured on the desktop host.").foregroundStyle(.secondary).font(.caption).padding(.bottom, 12)
-                            ForEach(Self.pages.dropFirst(), id: \.self) { item in
-                                Button(item) { page = item }.buttonStyle(.plain).foregroundStyle(NativeTheme.accent)
-                                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                    default: NativeList {
+                        ForEach(Self.groups, id: \.title) { group in
+                            Section(group.title) {
+                                ForEach(group.pages, id: \.self) { item in
+                                    Button { page = item } label: {
+                                        HStack { Text(item); Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }
+                                            .contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
+                                }
                             }
-                        }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }.accessibilityIdentifier("engine-sections")
                     }
                 }
