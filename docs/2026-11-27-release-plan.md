@@ -1,6 +1,6 @@
 # Nov 27 release plan
 
-Implementation is open for 0.2.48. See the [implementation record](releases/2026-11-27/implementation.md) and [rollout by target](releases/2026-11-27/rollout.md).
+Proteus 0.2.48 closed on November 29, 2026 after installation on all seven rollout devices. [Implementation](releases/2026-11-27/implementation.md) · [Rollout by target](releases/2026-11-27/rollout.md) · [Closeout and remaining qualifications](releases/2026-11-27/closeout.md)
 
 ## N27-01 — Resolve a browser-history conflict from the update chat
 

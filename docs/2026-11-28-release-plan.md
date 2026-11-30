@@ -1,6 +1,6 @@
 # Nov 28 release plan
 
-Planning only. Nov 27 (0.2.48) is still open.
+Planning only. Nov 27 (0.2.48) closed on November 29. [Nov 27 closeout](releases/2026-11-27/closeout.md)
 
 ## N28-01 — Animate the desktop tab into its overview card
 
