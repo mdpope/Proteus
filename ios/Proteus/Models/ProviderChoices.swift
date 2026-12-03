@@ -16,7 +16,24 @@ struct NativeInferenceProviderChoice: Identifiable {
     }
 }
 
-func nativeInferenceProviderChoices(_ statuses: [String: JSON], ownerName: String, ownerID: String = "", selected: String = "", savedRoute: String = "") -> [NativeInferenceProviderChoice] {
+struct NativeProviderPickerPreferences {
+    let order: [String]
+    let hidden: Set<String>
+    let hideUnconfigured: Bool
+
+    init(_ value: JSON = .null) {
+        order = value["order"].array.map(\.string)
+        hidden = Set(value["hidden"].array.map(\.string))
+        hideUnconfigured = value["hideUnconfigured"] == .bool(true)
+    }
+
+    func shows(_ provider: String, catalog: JSON) -> Bool {
+        !hidden.contains(provider) && !(hideUnconfigured &&
+            (catalog["configured"] == .bool(false) || catalog["credentialConfigured"] == .bool(false) || catalog["authenticationRequired"] == .bool(true)))
+    }
+}
+
+func nativeInferenceProviderChoices(_ statuses: [String: JSON], ownerName: String, ownerID: String = "", selected: String = "", savedRoute: String = "", preferences: NativeProviderPickerPreferences = .init()) -> [NativeInferenceProviderChoice] {
     var result = nativeProviderIDs(statuses, selected: selected).filter { $0 != "shared-llm" }.map { provider in
         NativeInferenceProviderChoice(id: provider, provider: provider, label: nativeProviderName(provider) + (["mtplx", "llama-cpp"].contains(provider) ? " · " + ownerName : ""), available: statuses[provider]?["available"] != .bool(false))
     }
@@ -30,7 +47,17 @@ func nativeInferenceProviderChoices(_ statuses: [String: JSON], ownerName: Strin
         result.append(NativeInferenceProviderChoice(id: id, provider: "shared-llm", label: nativeProviderName(adapter) + " · " + (source["hostLabel"].string.isEmpty ? "Paired computer" : source["hostLabel"].string), sourceHost: host, sourceProvider: adapter, available: source["available"] != .bool(false)))
     }
     if selected == "shared-llm" && (seen.isEmpty || !savedRoute.isEmpty && !seen.contains(savedRoute)) { result.append(NativeInferenceProviderChoice(id: savedRoute.isEmpty ? "shared-llm" : savedRoute, provider: "shared-llm", label: "Saved inference source · unavailable", available: false)) }
-    return result
+    let visible = result.filter { choice in
+        choice.id == (savedRoute.isEmpty ? selected : savedRoute) ||
+            (choice.provider == selected && (selected != "shared-llm" || savedRoute.isEmpty)) ||
+            preferences.shows(choice.provider, catalog: statuses[choice.provider] ?? .null)
+    }
+    guard !preferences.order.isEmpty else { return visible }
+    return visible.enumerated().sorted { first, second in
+        let firstRank = preferences.order.firstIndex(of: first.element.provider) ?? preferences.order.count
+        let secondRank = preferences.order.firstIndex(of: second.element.provider) ?? preferences.order.count
+        return firstRank == secondRank ? first.offset < second.offset : firstRank < secondRank
+    }.map(\.element)
 }
 
 // Provider presence and all model/effort choices come from the executing owner.
@@ -43,5 +70,5 @@ func nativeProviderIDs(_ statuses: [String: JSON], selected: String = "") -> [St
 }
 
 func nativeProviderName(_ id: String) -> String {
-    ["copilot": "GitHub Copilot", "codex": "Codex", "claude": "Claude", "openrouter": "OpenRouter", "mtplx": "MTPLX", "llama-cpp": "llama.cpp", "shared-llm": "Shared local models", "rehearsal": "Local rehearsal", "local-process": "Omi native worker"][id] ?? id
+    ["copilot": "GitHub Copilot", "codex": "Codex", "claude": "Claude", "openrouter": "OpenRouter", "deepseek": "DeepSeek", "mtplx": "MTPLX", "llama-cpp": "llama.cpp", "shared-llm": "Shared local models", "rehearsal": "Local rehearsal", "local-process": "Omi native worker"][id] ?? id
 }

@@ -86,7 +86,7 @@ export class Engine extends EventEmitter {
           interruptTiming(run);
           for(const event of run.events)if(event.data?.question?.status==='pending')event.data.question.status='interrupted';
           run.status = 'interrupted'; run.pending = null; delete run.liveMessages;
-          for(const child of run.subagents||[])if(!['completed','failed','interrupted','closed','unavailable'].includes(child.status)){child.status='interrupted';child.finishedAt=clock().toISOString();delete child.liveMessages;}
+          for(const child of run.subagents||[])if(!['completed','failed','interrupted','closed','unavailable'].includes(child.status)){child.status='interrupted';child.finishedAt=clock().toISOString();delete child.liveMessages;delete child.liveOrder;}
           run.failureEventAt = clock().toISOString(); delete run.failureReviewedAt;
           for (const event of run.events) if (event.data?.delivery?.state === 'sending') Object.assign(event.data.delivery, {state:'failed',error:'The runner stopped before confirming delivery. Inspect the provider session before retrying.'});
           run.events.push({ role: 'system', text: 'The runner stopped. Continue this session to recover; no work was silently replayed.', at: clock().toISOString() });

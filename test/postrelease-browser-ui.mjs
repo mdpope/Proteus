@@ -50,26 +50,8 @@ try{
  await page.locator('[data-page="runs"]').click();await page.locator('.chat-index-row').filter({hasText:'Synthetic reusable message'}).click();await page.locator('[data-edit-message]').last().click();assert.equal(await page.locator('#followup').inputValue(),'Synthetic message 159');assert.equal(await page.locator('#continue').isEnabled(),true);
  await page.locator('#conversation').evaluate(node=>{node.scrollTop=0;node.dispatchEvent(new Event('scroll'));});await page.waitForFunction(()=>document.querySelectorAll('[data-edit-message]').length===160);assert.equal(await page.locator('#followup').inputValue(),'Synthetic message 159');
  await page.screenshot({path:'/private/tmp/proteus-postrelease-message-reuse.png'});
- // Real trusted wheel input exercises the renderer shortcut, including draft retention.
- const main=page.locator('#main');await page.locator('#followup').hover();await page.mouse.wheel(-180,0);await page.waitForTimeout(350);assert.equal(await page.locator(`[data-tab="${runId}"]`).count(),1);await main.hover({position:{x:350,y:180}});
- await page.mouse.wheel(-65,0);await page.waitForTimeout(500);assert.equal(await page.locator(`[data-tab="${runId}"]`).count(),1);
- await main.hover({position:{x:350,y:180}});await page.mouse.wheel(-180,0);await page.locator(`[data-tab="${runId}"]`).waitFor({state:'detached'});
- await page.waitForTimeout(950);await main.hover({position:{x:350,y:180}});await page.mouse.wheel(180,0);await page.locator('#followup').waitFor();assert.equal(await page.locator('#followup').inputValue(),'Synthetic message 159');
- // A loaded browser with no history closes through the native preload, then forward restores it.
- const swipeBrowser=await page.evaluate(()=>window.desktop.browser({action:'create',url:''}));await page.locator(`[data-tab="${swipeBrowser.id}"]`).click();
- await page.evaluate(({id,url})=>window.desktop.browser({action:'navigate',id,url}),{id:swipeBrowser.id,url:'http://127.0.0.1:'+server.address().port});
- // Native page history takes precedence over tab close/reopen.
- const swipeURL='http://127.0.0.1:'+server.address().port;
- await page.evaluate(({id,url})=>window.desktop.browser({action:'navigate',id,url}),{id:swipeBrowser.id,url:swipeURL+'/second'});
- const nativeWheel=delta=>app.evaluate(async({app},{id,delta})=>{const wc=process.mainModule.require(app.getAppPath()+'/desktop/main.cjs').getBrowser().get(id).view.webContents;await new Promise(resolve=>setTimeout(resolve,1000));wc.sendInputEvent({type:'mouseWheel',x:400,y:250,deltaX:delta,deltaY:0,canScroll:true});},{id:swipeBrowser.id,delta});
- await nativeWheel(180);await page.waitForFunction(()=>document.querySelector('#browser-url')?.value.endsWith('/'));
- assert.equal(await page.locator(`[data-tab="${swipeBrowser.id}"]`).count(),1);
- await nativeWheel(-180);await page.waitForFunction(()=>document.querySelector('#browser-url')?.value.endsWith('/second'));
- await nativeWheel(180);await page.waitForFunction(()=>document.querySelector('#browser-url')?.value.endsWith('/'));
- await nativeWheel(180);
- await page.locator(`[data-tab="${swipeBrowser.id}"]`).waitFor({state:'detached'});await main.hover({position:{x:350,y:180}});await page.mouse.wheel(-180,0);await page.waitForTimeout(400);assert.equal(await page.locator(`[data-tab="${runId}"]`).count(),1);
- await page.waitForTimeout(1000);await main.hover({position:{x:350,y:180}});await page.mouse.wheel(180,0);
- await page.waitForFunction(()=>document.querySelector('#browser-url')?.value.startsWith('http://127.0.0.1:'));
- result.browserHistoryPrecedesTabClose=true;result.swipeChatClosedAndRestored=true;result.swipeBrowserClosedAndRestored=true;
  console.log(JSON.stringify({passed:true,result}));
 }finally{await app?.close();await new Promise(resolve=>server.close(resolve));fs.rmSync(home,{recursive:true,force:true});}
+
+// Exercise app and browser gestures in their own current project/window fixture.
+await import('./tab-swipe-ui.mjs');

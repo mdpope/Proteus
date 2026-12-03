@@ -15,14 +15,14 @@ export function clearChatWatch(peer, id, token) {
   if(peer.runId!==id||peer.watchToken!==token)return false;
   setChatWatch(peer,null,'none');return true;
 }
-export function publishChatStreams(host, {summary, page}) {
+export function publishChatStreams(host, {affected, summary, page}) {
   const watched=new Map();
   for(const peer of host.peers.values())if(peer.device&&peer.runId){
     const peers=watched.get(peer.runId)||[];peers.push(peer);watched.set(peer.runId,peers);
   }
   for(const id of host.runVersions?.keys()||[])if(!watched.has(id))host.runVersions.delete(id);
   for(const [id, peers] of watched){
-    if(!host.service.engine.runs.has(id))continue;
+    if(affected&&!affected.has(id)||!host.service.engine.runs.has(id))continue;
     const source=host.service.engine.getRun(id), summaryPeers=peers.filter(peer=>peer.summaryOnly);
     if(summaryPeers.length){
       const value={...summary(source),version:host.runVersions?.get(id)||0},signature=JSON.stringify(value);

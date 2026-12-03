@@ -1,3 +1,13 @@
+## DeepSeek
+
+In **Engine Room → Providers → DeepSeek** on the computer that will run the chat, enter a DeepSeek API key. Proteus checks the key against the provider’s model list and stores it in that computer’s protected credential store. Desktop, web and iOS chats use the selected computer’s connection. Model requests send the selected conversation context, supported attachments and approved tool results to DeepSeek. [DeepSeek API authentication](https://api-docs.deepseek.com/)
+
+The picker matches the models available to the key with DeepSeek’s published capabilities. It offers the supported thinking modes and effort levels. The current Flash and Pro models offer Low, High and Max. Flash and Pro are model choices. DeepSeek currently publishes no separate speed control for either. [Models and pricing](https://api-docs.deepseek.com/quick_start/pricing/) · [Thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/)
+
+The rate indicator shows the USD price per million cached input, uncached input and output tokens. DeepSeek currently discounts all three off-peak. Peak windows are 01:00–04:00 and 06:00–10:00 UTC on weekdays, with all of Saturday, Sunday and Chinese public holidays off-peak. Proteus reads the rate table and windows from DeepSeek. It recognizes the published 2026 and 2027 holiday dates. An unrecognized timetable or an unverified holiday year shows an unknown period whenever the answer depends on it. [Rates](https://api-docs.deepseek.com/quick_start/pricing/) · [2026 holidays](https://english.www.gov.cn/policies/featured/202511/04/content_WS6909c915c6d00ca5f9a074f7.html) · [2027 holidays](https://english.beijing.gov.cn/latest/news/202611/t20261109_4937887.html)
+
+**Run Details** shows USD for the whole chat and its individual turns, including additional requests made to use tools. DeepSeek normally reports token usage. Proteus prices each completed request using its cache-hit, cache-miss and output counts and labels the resulting amount **Estimated**. An explicit USD amount from the provider takes precedence. Missing usage, ambiguous pricing at a tariff change or an interrupted response can leave a partial total. DeepSeek’s account billing is the final record. [Token usage](https://api-docs.deepseek.com/quick_start/token_usage/)
+
 ## OpenRouter
 
 Open **Engine Room → Providers → OpenRouter** on the executing desktop and save an OpenRouter
@@ -46,6 +56,21 @@ Local inference choices show adapter and inference computer. Shared sources carr
 provider IDs plus availability even when discovery fails; stale models cannot imply availability.
 Empty generic shared buckets are omitted, and saved unavailable sources remain reviewable.
 The chat execution owner still controls tools and permissions independently of inference location.
+
+## Provider picker preferences
+
+Open **Engine Room → Providers → Chat provider picker** on the computer that runs the chat.
+Select the providers to show in new chats and use the arrow buttons to set their order. The
+optional setup filter hides providers whose owner reports that sign-in or credentials are missing.
+Providers that are temporarily offline remain listed unless you hide them individually.
+
+Desktop, web, and iOS use the selected computer’s preferences. A fresh chat asks for a provider
+if the computer’s default is hidden. Existing chat providers, saved draft selections, and schedule
+settings keep their provider. Provider setup and sign-in remain available in Engine Room, where
+you can restore any hidden entry or reset the picker to its defaults.
+
+Authorized local agents can use `proteus_provider_picker` to read the choices and update picker
+preferences using the returned settings revision.
 
 ## Shared local inference
 
@@ -356,8 +381,13 @@ artifacts, native UI/device delivery and installed acceptance remain separate.
 `src/providers/claude.js` owns a private native Claude Code process for each Proteus turn. It discovers a
 standard CLI installation or the Claude desktop app's downloaded native CLI; `PROTEUS_CLAUDE_PATH`
 can select another executable. Native session IDs are retained and resumed explicitly. No desktop
-app conversation is reused. Sign in to the CLI with `claude auth login`; installing or signing in
-to the desktop app does not guarantee that the CLI has an account.
+app conversation is reused. In **Engine Room → Providers → Claude**, select **Sign in to Claude**.
+Finish the Claude Code login in the browser and Proteus checks the result. On macOS and Linux,
+**Reopen sign-in page** returns to the same attempt. The selected browser preference determines
+whether the sign-in opens in a temporary Proteus window or the system browser. On Windows the CLI
+opens its system browser. The optional **Separate Claude setup token** section is for Mac users
+who choose a dedicated Keychain credential. It keeps its expanded state through checks and
+refreshes. The normal sign-in button works with that section closed.
 
 Application updates and compatible rollback preserve the launching process's explicit
 `CLAUDE_CONFIG_DIR` and `PROTEUS_CLAUDE_PATH` locations, alongside Codex/Copilot locations.

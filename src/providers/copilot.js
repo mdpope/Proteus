@@ -93,7 +93,7 @@ export class CopilotProvider {
       if (!auth.isAuthenticated && this.sessions.size===0) {
         await this.close();client=await this.connect();auth=await client.getAuthStatus();
       }
-      if (!auth.isAuthenticated) return { available: false, error: 'Sign in with Copilot CLI, then refresh.', auth };
+      if (!auth.isAuthenticated) return { available: false, configured: false, error: 'Sign in with Copilot CLI, then refresh.', auth };
       const models = await this.models(client);
       return {
         available: true, auth, fusion:this.fusionAvailability||fusionAvailability(models),

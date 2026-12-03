@@ -1,4 +1,4 @@
-import {fileDates,assertSameFileSnapshot} from '../../shared/file-metadata.js';
+import {fileDates,fileIdentity,assertSameFileSnapshot} from '../../shared/file-metadata.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -21,6 +21,12 @@ function leafName(value) {
 function contentText(content) {
   if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > MAX_BYTES || content.includes('\0')) throw new Error('Markdown content must be text no larger than 1 MB.');
   return content;
+}
+
+function markdownRecord(target, relativePath, content, stat) {
+  return {file: target.resolved, ...(target.root.scope==='workspace'?{workspaceId:target.root.workspaceId}:{}), rootId: target.root.id,
+    relativePath, title: path.basename(relativePath), mediaType: 'text/markdown', language: 'markdown',
+    content, size: stat.size, identity: fileIdentity(stat), ...fileDates(stat)};
 }
 
 // Root membership is resolved again for every operation, so removed workspaces lose access.
@@ -95,7 +101,7 @@ export class WorkspaceFiles {
       if (total > MAX_BYTES) throw new Error('Markdown file is larger than 1 MB.');
       const content = contentText(buffer.subarray(0,total).toString('utf8'));
       assertSameFileSnapshot(stat,fs.fstatSync(fd));
-      return { file: target.resolved, content, rootId: id, relativePath: file, ...fileDates(stat) };
+      return markdownRecord(target, file, content, stat);
     } finally { fs.closeSync(fd); }
   }
   createMarkdown({ rootId: id, directory = '', name, content = '' } = {}) {
@@ -105,7 +111,9 @@ export class WorkspaceFiles {
     let fd;
     try { fd = fs.openSync(destination, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600); }
     catch (error) { if (error.code === 'EEXIST') throw new Error('That file already exists. Choose another name or open the existing file.'); throw error; }
-    try { fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    return { file: destination, content, rootId: id, relativePath: parent.relative ? parent.relative + '/' + leaf : leaf };
+    try {
+      fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd);
+      return markdownRecord({root: parent.root, resolved: destination}, parent.relative ? parent.relative + '/' + leaf : leaf, content, fs.fstatSync(fd));
+    } finally { fs.closeSync(fd); }
   }
 }

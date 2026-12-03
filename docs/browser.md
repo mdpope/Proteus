@@ -1,3 +1,14 @@
+## Recovery when a desktop browser page disappears
+
+If Chromium closes a browser page unexpectedly, Proteus keeps the tab unloaded with its last
+saved address and navigation history. Selecting it can restore that page. Close removes the
+tab from its owning strip even if the page has disappeared or a previous Close already reached
+the owner. The owner must accept Close before the local view is removed.
+
+Use **Copy tab ID** in the tab menu to inspect a particular window view. The tabs inventory
+accepts that ID and reports the owning window and saved project or workspace tab identity when
+available.
+
 ## Desktop DNS settings
 
 Browser Preferences on desktop defaults to the machine's resolver, with Chromium's built-in
@@ -1342,11 +1353,9 @@ and [NavigationEntry](https://www.electronjs.org/docs/latest/api/structures/navi
 The pinned local Electron types confirm `pageState` is optional; no sensitive page state is needed
 for the verified URL/index restoration.
 
-Two-finger horizontal wheel gestures navigate back/forward with a progressive edge arrow and
-animated release. Vertical scrolling, horizontally scrollable elements, modified wheels and
-pinches are left alone; a zoomed page can pan without navigating. A gesture must reach the
-threshold and stop before one navigation is committed. Forged page events cannot issue a gesture
-command, and the host accepts it only from the active browser view's main frame. On release, the outgoing page snapshot slides aside over the incoming page with a smooth easing
+Desktop browser views share the two-finger gesture and pause setting with app tabs. At the scroll edge the arrow fills after 140 horizontal pixels. Hold still for the configured pause, then lift on a Mac trackpad, or nudge farther in the same direction at the cue on a wheel-only device or remote connection. Enter also confirms. The default is 100 ms. Set 50–400 ms in **Engine Room → Application → Navigation**. [App navigation](feature-navigation.md#desktop-two-finger-navigation)
+
+Vertical scrolling, editable fields, scrollable content and zoomed pages retain their input. The host accepts a confirmed gesture only from the active, visible browser view’s main frame. On release, the outgoing page snapshot slides aside over the incoming page with a smooth easing
 curve. The snapshot exists only in a temporary isolated native overlay; it is never injected into
 the website DOM, written to disk, or exposed to page scripts. Page CSS/transforms are untouched.
 Reduced-motion preferences skip the slide; changing tabs, resizing, navigation or quitting cancels
@@ -1382,6 +1391,13 @@ and forward selection, short-click behavior, and rejection of stale menu selecti
 installed app was used. Screenshot: `/private/tmp/proteus-browser-history-restored.png`.
 
 ## Native iPhone and iPad browser
+
+On iPhone and iPad, **Ordinary tabs kept loaded** defaults to seven and counts resident pages across
+the app, including project tabs. A retained tab keeps its WebKit document, unfinished form and scroll
+position when the foreground selection changes. The app releases the least recently used dormant
+ordinary page when the budget is exceeded. A memory warning can release dormant pages sooner.
+Persisted pages are exempt from ordinary eviction. A terminated WebKit process requires recovery,
+and closing a tab releases its page immediately.
 
 The native Team browser keeps a stable ID and one cached `WKWebView` for each loaded tab.
 Submitting the address/search field with **Go** navigates the selected tab, including a blank

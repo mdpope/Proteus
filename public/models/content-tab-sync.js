@@ -87,6 +87,17 @@ export function rebaseTabChanges(operations,current){
   if(order){const ids=order.ids.filter(id=>live.has(id));for(const tab of current)if(live.has(tab.id)&&!ids.includes(tab.id))ids.push(tab.id);for(const id of live.keys())if(!ids.includes(id))ids.push(id);if(ids.join('\0')!==[...live.keys()].join('\0'))changes.push({action:'reorder',ids});}
   return changes;
 }
+function initialTabChanges(remote,local,navigation){
+  if(remote.revision===0)return tabChanges([],local,{navigation,seed:true});
+  const pending=new Map(local.filter(tab=>tab.navigationPending).map(tab=>[tab.id,tab]));
+  if(!pending.size)return [];
+  const observed=remote.tabs.map(tab=>{
+    const replacement=pending.get(tab.id);
+    pending.delete(tab.id);
+    return replacement||tab;
+  });
+  return tabChanges(remote.tabs,observed.concat([...pending.values()]),{navigation});
+}
 function changesAfterOwnerUpdates(baseline,local,remote,navigation){
   const known=new Set(baseline.map(tab=>tab.id)),present=new Set(local.map(tab=>tab.id));
   const arrivals=new Map(remote.filter(tab=>!known.has(tab.id)&&present.has(tab.id)).map(tab=>[tab.id,tab]));
@@ -269,9 +280,8 @@ export function createTabSynchronizer({scopes,readLocal,apply,acknowledge=async(
       const requestKey='proteus.navigation.request:'+id;
       if(!record.pending&&pendingStorage)try{record.pending=JSON.parse(pendingStorage.getItem(storageKey)||'null');}catch{}
       if(explicitCloseOnly&&record.pending?.some(op=>op.action==='close'))throw Object.assign(Error('A retained legacy Close needs navigation review. Its original receipt was preserved.'),{code:'NAVIGATION_CONFLICT'});
-      const initial=remote.revision===0?tabChanges([],local,{navigation,seed:true}):tabChanges(remote.tabs,[...remote.tabs.map(tab=>local.find(item=>item.id===tab.id&&item.navigationPending)||tab),...local.filter(tab=>tab.navigationPending&&!remote.tabs.some(item=>item.id===tab.id))],{navigation});
       const retrying=!!record.pending;
-      const operations=record.pending||viewChanges(scope,record.baseline||[],local,record.baseline===null?initial:changesAfterOwnerUpdates(record.baseline,local,remote.tabs,navigation));
+      const operations=record.pending||viewChanges(scope,record.baseline||[],local,record.baseline===null?initialTabChanges(remote,local,navigation):changesAfterOwnerUpdates(record.baseline,local,remote.tabs,navigation));
       let captured=local;
       if(operations.length){
         // Do not publish a close computed before the user replaced/moved a tab.

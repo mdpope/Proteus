@@ -13,10 +13,11 @@ import {renderBrowserPreferences} from '../browser/browser-preferences.js';
 import {mountManagedConnections} from './managed-connections.js';
 import {renderIntegrations} from './integrations.js';
 import {renderInternetDefaults} from './internet-search.js';
+import {renderNavigationSettings} from './navigation.js';
 let ui;
 const $ = selector => document.querySelector(selector);
 const groups = [
-  ['Application', [['setup','App Setup'], ['windows','Windows'], ['palette','Colors'], ['resources','Resources']]],
+  ['Application', [['setup','App Setup'], ['navigation','Navigation'], ['windows','Windows'], ['palette','Colors'], ['resources','Resources']]],
   ['Accounts and connections', [['account','Proteus Account & Security'], ['connections','Computer Connections'], ['providers','Providers'], ['integrations','Accounts & Integrations'], ['source-library','Source Library']]],
   ['Browser', [['preferences','Browser Preferences'], ['internet-searches','Internet Searches'], ['website-data','Website data'], ['history','Browser history']]],
   ['Operations', [['updates','Updates'], ['desktop-control','Desktop Control'], ['usage','Usage'], ['notifications','Notifications'], ['logs','Logs']]],
@@ -50,6 +51,7 @@ export function renderEngineRoom(section='resources',force=false){
   const render=async()=>{
     try{
       if(section==='palette'){renderPalette(mounted,ui);
+      } else if(section==='navigation'){await renderNavigationSettings(mounted,ui,active);
       } else if(section==='windows'){await renderWindowLayouts(mounted,{...ui,active});
       } else if(section==='updates'){await renderUpdates(mounted,ui,active);
       } else if(section==='desktop-control'){await mountDesktopControl(mounted,ui,active);

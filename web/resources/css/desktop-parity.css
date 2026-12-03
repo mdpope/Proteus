@@ -15,7 +15,10 @@ body.web-desktop-shell[data-browser-account] h2{font-size:17px;letter-spacing:-.
 body.web-desktop-shell[data-browser-account] h3{font-size:15px;margin:0 0 12px}
 body.web-desktop-shell[data-browser-account] .card{border-radius:10px;padding:22px;box-shadow:none}
 body.web-desktop-shell[data-browser-account] :is(#engine-room,[data-workspace-page],dialog) button,body.web-desktop-shell[data-browser-account] :is(#engine-room,[data-workspace-page],dialog) .button{background:#242e29;color:var(--proteus-ink);border-color:#3c4840;border-radius:7px;padding:9px 13px;font-size:14px;font-weight:400}
-body.web-desktop-shell[data-browser-account] :is(#engine-room,[data-workspace-page],dialog) button:hover,body.web-desktop-shell[data-browser-account] :is(#engine-room,[data-workspace-page],dialog) .button:hover{background:#334137}
+@media (any-hover: hover){
+  body.web-desktop-shell[data-browser-account] :is(#engine-room,[data-workspace-page],dialog)
+    :is(button,a.button[href]):not(:disabled,[aria-disabled=true],[inert],[inert] *,.primary,.send-action,[aria-pressed=true]):hover{background-color:var(--proteus-control-hover)}
+}
 body.web-desktop-shell[data-browser-account] button.primary,body.web-desktop-shell[data-browser-account] .button.primary{background:var(--proteus-accent);border-color:var(--proteus-accent);color:#182414;font-weight:650}
 body.web-desktop-shell[data-browser-account] button.danger{color:#ffb3a4}
 body.web-desktop-shell[data-browser-account] input,body.web-desktop-shell[data-browser-account] select,body.web-desktop-shell[data-browser-account] textarea{padding:10px;border-radius:6px}

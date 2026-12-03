@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {ActivityStore} from '../src/services/telemetry/activity.js';
+import {notificationDeadline} from '../public/features/chats/notification-delivery.js';
 import {portableWebsiteNotification} from '../src/services/telemetry/website-notification.js';
 import {BrowserPermissions} from '../desktop/browser/browser-permissions.cjs';
 const detail={origin:'https://messages.example.test',windowId:'owner-window',tabId:'native-view',logicalTabId:'logical-tab',profileId:'profile',siteNotificationId:'site-event',title:'Messages · Actual website title',body:'Actual website message',hostId:'10000000-0000-4000-8000-000000000001',hostName:'Synthetic Mac'};
@@ -23,6 +24,22 @@ test('website forwarding waits for server support without dropping events or blo
 test('stale website alerts expire from forwarding instead of producing an old reconnect backlog',async t=>{
  let now=new Date(),attempts=0;const store=fixture(t,{clock:()=>now,identity:()=>({accountId:'account',workspaceId:'workspace',origin:'https://example.test'}),publish:async()=>{attempts++;throw Object.assign(Error('Server rollout pending'),{status:422});}});
  store.preferences({forwardWebsiteNotifications:true});store.websiteNotification(detail);await settled(store);assert.equal(attempts,1);assert.equal(store.data.outbox.length,1);now=new Date(now.getTime()+5*60000+1);await store.flush();assert.equal(attempts,1);assert.equal(store.data.outbox.length,0);assert.equal(store.notifications().items.length,1,'history remains after the live forwarding window expires');
+});
+test('a website timestamp survives storage and forwarding without turning delayed history into a fresh alert',async t=>{
+ const now=new Date(),occurredAt=new Date(now.getTime()-86400000).toISOString(),expiresAt=new Date(now.getTime()-500).toISOString(),published=[];
+ const store=fixture(t,{clock:()=>now,identity:()=>({accountId:'account',workspaceId:'workspace',origin:'https://example.test'}),publish:async value=>published.push(value)});
+ store.preferences({forwardWebsiteNotifications:true});
+ const item=store.websiteNotification({...detail,occurredAt,expiresAt});
+ await settled(store);
+ assert.equal(item.createdAt,now.toISOString());
+ assert.equal(item.occurredAt,occurredAt);
+ assert.equal(item.expiresAt,expiresAt);
+ assert.ok(notificationDeadline(item,now.getTime())<now.getTime());
+ assert.equal(published[0].occurredAt,occurredAt);
+ assert.equal(published[0].expiresAt,expiresAt);
+ assert.equal(published[0].silent,true);
+ assert.equal(published[0].browserIssue,undefined);
+ assert.equal(store.notifications().items[0].readAt,undefined);
 });
 test('matching site alerts forward once and activate the most recently used reporting tab',async t=>{
  const published=[],store=fixture(t,{identity:()=>({accountId:'account',workspaceId:'workspace',origin:'https://example.test'}),publish:async value=>published.push(value)});

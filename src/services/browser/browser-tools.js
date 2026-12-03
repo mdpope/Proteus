@@ -1,6 +1,8 @@
 import {terminalTools} from '../tools/terminal-agent.js';
 import {reminderTools} from '../life/reminder-tools.js';
 import {homeTools} from '../life/home-tools.js';
+import {navigationTools} from '../settings/navigation.js';
+import {providerPickerTools} from '../settings/provider-picker.js';
 import {scratchTools} from '../scratchpad/scratch-tools.js';
 import {browserObservation} from './browser-observation.js';
 import {updateTools} from '../updates/updates.js';
@@ -36,5 +38,5 @@ export function browserTools(browser, runId) {
       }
     }
   }];
-  return [tools.at(-1),...tools.slice(0,-1),...reminderTools(browser.reminders,runId),...homeTools(browser.homeControl,runId),...scratchTools(browser.scratchpad,runId)];
+  return [tools.at(-1),...tools.slice(0,-1),...navigationTools(browser.navigationPreferences),...providerPickerTools(browser.providerPickerPreferences),...reminderTools(browser.reminders,runId),...homeTools(browser.homeControl,runId),...scratchTools(browser.scratchpad,runId)];
 }

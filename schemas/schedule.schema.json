@@ -49,6 +49,7 @@
         "llama-cpp",
         "shared-llm",
         "openrouter",
+        "deepseek",
         "local-process"
       ]
     },

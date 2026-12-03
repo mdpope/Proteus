@@ -36,7 +36,16 @@ class BrowserActions {
     const list=items.length?items:[{id:'default',name:'Default'}];
     return [...list.filter(profile=>profile.id==='default'),...list.filter(profile=>profile.id!=='default')];
   }
-  menu(tab, params) {
+  contextMenu(tab, params) {
+    const parent=this.browser.window, contents=tab.view?.webContents;
+    const open=hit=>{if (!parent.isDestroyed() && this.browser.tabs.get(tab.id)===tab) this.menu(tab,params,hit)?.popup({window:parent});};
+    if(!contents||!params.frame||params.formControlType==='input-password')return open(null);
+    const {captureMenuText,lookup}=require('./lookup.cjs');
+    void Promise.all([captureMenuText(contents,params.x,params.y,params.frame),lookup]).then(([hit,definitions])=>{
+      open(hit&&{...hit,definitions});
+    }).catch(error=>this.send({type:'error',id:tab.id,message:error.message}));
+  }
+  menu(tab, params, hit = null) {
     const url = this.link(params.linkURL);
     // Capture ownership when the menu opens, before another surface can become active.
     const source={incognito:tab.incognito===true,profileId:tab.profileId,group:tab.group,parentId:tab.parentId||null,destination:tab.destination,workspaceName:tab.workspaceName,associationChatId:tab.associationChatId};
@@ -44,7 +53,17 @@ class BrowserActions {
     // Re-enter that tab's window before any async creation or selection occurs.
     const run = action => () => { if (this.browser.shuttingDown || !this.browser.tabs.has(tab.id)) return; Promise.resolve().then(()=>this.browser.withTabWindow?this.browser.withTabWindow(tab,action):action()).catch(error => this.send({type:'error',id:tab.id,message:error.message})); };
     const contents = tab.view?.webContents;
-    const groups = [];
+    const groups = [], parent=this.browser.window;
+    const valid=()=>!this.browser.shuttingDown&&!parent.isDestroyed()&&!tab.closePromise&&this.browser.tabs.get(tab.id)===tab&&tab.view?.webContents===contents&&!contents.isDestroyed();
+    if (hit && valid()) {
+        const {openLookup}=require('./lookup.cjs');
+        const {googleLookupURL,lookupLabel}=hit.definitions;
+        groups.push([{label:lookupLabel(hit.text).replaceAll('&','&&'),click:run(()=>openLookup({
+          parent,appOrigin:this.browser.appOrigin,contents,hit,valid,sourceBounds:tab.view.getBounds(),palette:this.browser.options.errorPalette?.(),
+          search:()=>this.browser.withTabWindow(tab,()=>this.browser.createLinkedTab(tab,googleLookupURL(hit.text),source,'select-tab'))
+            .catch(error=>this.send({type:'error',message:error.message}))
+        }))}]);
+    }
     const imageItems = this.imageItems(tab, params, source, run);
     if (url) {
       const profiles = source.incognito ? [] : this.profileItems().map(profile => ({

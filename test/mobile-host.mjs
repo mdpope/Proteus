@@ -60,6 +60,9 @@ const app = await startServer({ home, port: 0, timers: false, providers: { copil
   }
 }, codex:{status:async()=>({available:false,models:[]}),quota:syntheticQuota(41)},claude:{status:async()=>({available:false,models:[]}),quota:syntheticQuota(88)} } });
 let failScratchAcknowledgement = false;
+let nativeContextFixture, nativeContextChanges=0;
+const nativeContextFolder=path.join(home,'context-fixture');
+let nativeContextInstruction;
 const delayedHistoryScopes=new Set(),failedHistoryScopes=new Set(),executeForHistoryFixture=app.remote.execute.bind(app.remote);
 app.remote.execute=async(peer,method,args)=>{
  if(delayedHistoryScopes.has(args.id)&&method==='tabs.history'){await new Promise(resolve=>setTimeout(resolve,30000));throw Error('Synthetic delayed history unavailable');}
@@ -77,6 +80,18 @@ await app.remote.configure({ label: 'Build Mac', enabled: true, mode: 'external'
 await until(() => app.remote.status === 'online', 20_000);
 const receive = app.remote.receive.bind(app.remote);
 app.remote.receive = async (...args) => { try { return await receive(...args); } catch (error) { console.log('Synthetic protocol rejection: ' + error.message); throw error; } };
+const commandForContextFixture=app.remote.command.bind(app.remote);
+app.remote.command=async(peer,request)=>{
+ if(nativeContextFixture && request.method==='chat.start' && request.args.name==='Native context refresh fixture'){
+  nativeContextFixture.startIds.push(request.id);
+  console.log('Native context fixture Send scope '+JSON.stringify({workspaceId:request.args.workspaceId,projectId:request.args.projectId,selectedIds:request.args.selectedIds,includeDefaults:request.args.includeDefaults}));
+ }
+ if(nativeContextFixture && request.method==='chat.context.refresh'){
+  nativeContextFixture.refreshes++;
+  await new Promise(resolve=>setTimeout(resolve,500));
+ }
+ return commandForContextFixture(peer,request);
+};
 if(process.env.PROTEUS_TEST_PROTOCOL_TRACE==='1'){
  const command=app.remote.command.bind(app.remote),counts=new Map();
  app.remote.command=async(peer,message)=>{const method=message.method;counts.set(method,(counts.get(method)||0)+1);console.log('Synthetic command '+method+' '+counts.get(method));try{return await command(peer,message);}catch(error){console.log('Synthetic command error '+method+' '+error.message);throw error;}};
@@ -270,12 +285,45 @@ const fixture = http.createServer(async (req, res) => {
     res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,user-scalable=yes"><title>${title} browser page</title><h1>${title} browser page</h1><p>Load ${count}</p><p id="page-scale"></p><a href="/browser/${first?'two':third?'two':'three'}">${third?'Previous':'Next'} browser page</a><script>function scaleStatus(){const text='Page scale '+visualViewport.scale.toFixed(2),label=document.getElementById('page-scale');if(label.textContent!==text)label.textContent=text}visualViewport.addEventListener('resize',scaleStatus);scaleStatus()</script>`);return;
   }
   if (req.url === '/latest') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ context: app.engine.listRuns()[0]?.schedule.context, reasoningEffort: app.engine.listRuns()[0]?.schedule.reasoningEffort, contextTier: app.engine.listRuns()[0]?.schedule.contextTier, queuedMessages: app.engine.listRuns()[0]?.queuedMessages })); return; }
+  if(req.url==='/new-chat-context-fixture/change'){
+    nativeContextFixture={startIds:[],refreshes:0,existing:app.engine.listRuns().map(run=>run.id)};
+    fs.writeFileSync(nativeContextInstruction,'# Updated synthetic native instructions '+(++nativeContextChanges)+'\n');
+    try {
+      await app.buildChatSchedule({workspaceId:app.context.get().workspaceId,provider:'rehearsal',prompt:'Confirm the fixture source is stale'});
+      res.writeHead(500);res.end('Fixture source was recaptured before Send');return;
+    } catch(error) {
+      if (error.code!=='CHAT_CONTEXT_STALE') { res.writeHead(500);res.end(error.message);return; }
+    }
+    res.end('Edited fixture source');return;
+  }
+  if(req.url==='/new-chat-context-fixture/state'){
+    const runs=app.engine.listRuns().filter(run=>!nativeContextFixture.existing.includes(run.id));
+    const hash=crypto.createHash('sha256').update(fs.readFileSync(nativeContextInstruction)).digest('hex');
+    res.setHeader('Content-Type','application/json');res.end(JSON.stringify({startIds:nativeContextFixture.startIds,refreshes:nativeContextFixture.refreshes,prompts:runs.map(run=>run.schedule.prompt),hasCurrentSource:runs[0]?.schedule.context.entries.some(entry=>entry.path===nativeContextInstruction&&entry.hash===hash)}));return;
+  }
   if(req.url==='/recovery-status'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({attempts:recoveryAttempts,status:recoveryRun?.status,queue:recoveryRun?.queuedMessages,retry:recoveryRun?.capacityRetry}));return;}
   if (!req.url.startsWith('/pair')) { res.writeHead(404); res.end(); return; }
   const target = req.url.includes('host=second') ? second : app;
+  if(req.url.includes('contextRefresh=1') && !nativeContextInstruction){
+    fs.mkdirSync(nativeContextFolder);
+    fs.writeFileSync(path.join(nativeContextFolder,'AGENTS.md'),'# Native paired context fixture\nBefore refresh');
+    nativeContextInstruction=fs.realpathSync(path.join(nativeContextFolder,'AGENTS.md'));
+    await app.workspaceProjects.sources({action:'add',path:nativeContextFolder,expectedRevision:app.workspaceProjects.read().revision},app.engine);
+    const catalog=app.context.get(),source=catalog.entries.find(entry=>entry.path===nativeContextInstruction);
+    if(!source){res.writeHead(500);res.end('Missing registered fixture instruction');return;}
+    app.context.mutate(config=>{config.workspaces.find(row=>row.id===catalog.workspaceId).modes[source.id]='universal';},catalog.revision);
+  }
   const projectIDs = req.url.includes('projects=1') ? await seedProjectFixture() : {};
   // Every native test starts with an idle synthetic runner, including after a failed test.
   for (const run of target.engine.listRuns()) if (['running', 'queued', 'awaiting_input'].includes(run.status)) target.engine.cancel(run.id);
+  if (req.url.includes('subagentTranscript=1') && projectIDs.chatIds?.length) {
+    const run = target.engine.getRun(projectIDs.chatIds[0]);
+    const events = Array.from({length: 55}, (_, index) => ({role: index % 2 ? 'user' : 'assistant', text: `Agent event ${index + 1}`, sequence: index, at: run.createdAt}));
+    events.push({role: 'tool', text: 'Long tool output fixture', sequence: 55, at: run.createdAt});
+    events.push({role: 'assistant', text: '## Newest formatted response\n\n```text\nfinal_marker\n```', sequence: 56, at: run.createdAt});
+    run.subagents = [{id: 'native-transcript-agent', name: 'Fixture reader', status: 'completed', eventStart: 0, eventCount: events.length, events}];
+    target.engine.persist(run);
+  }
   if (req.url.includes('folderApproval=1') && projectIDs.chatIds?.length) {
     const run = target.engine.getRun(projectIDs.chatIds[0]);
     run.status = 'awaiting_input';

@@ -10,6 +10,10 @@
 .adaptive-composer>.composer-footer,.adaptive-composer .remote-composer-primary{display:flex;align-items:center;flex-wrap:nowrap!important;gap:8px;justify-content:initial;margin-top:6px}
 .adaptive-composer .composer-models{display:flex;flex:1;align-items:center;flex-wrap:nowrap;gap:12px;min-width:0;overflow:visible}
 .adaptive-composer .model-controls{display:flex;align-items:center;gap:12px;margin:0;flex:none}
+.adaptive-composer .composer-models:has(.model-price:not([hidden])),
+.adaptive-composer .model-controls:has(.model-price:not([hidden])){flex-wrap:wrap;min-width:0}
+.adaptive-composer .model-controls:has(.model-price:not([hidden])){flex:1 1 auto}
+.model-price{grid-column:1/-1;flex:1 1 100%;margin:0;font-size:.75rem;color:var(--soft,var(--muted));line-height:1.45;overflow-wrap:anywhere}
 .adaptive-composer .model-field{position:relative;isolation:isolate;flex:1;min-width:60px;margin:0;display:block}
 .adaptive-composer .model-controls .model-field{flex:none}
 .adaptive-composer .model-field::before{content:"";position:absolute;inset:-4px -5px;border-radius:7px;background:var(--proteus-control-hover,#ffffff0d);opacity:0;pointer-events:none;z-index:-1}
@@ -145,6 +149,22 @@
 .internet-search-composer textarea{min-height:240px;max-height:calc(80dvh - 100px);resize:vertical}
 .new-chat-tab-panel .internet-search-composer textarea{min-height:min(240px,40dvh)}
 
-.subagent-toggle{margin-left:auto}.subagent-panel{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}.subagent-panel[hidden]{display:none}.subagent-tabs{display:flex;gap:6px;overflow-x:auto;padding:8px 0;flex-shrink:0}.subagent-tabs button{white-space:nowrap}.subagent-tabs [aria-selected=true]{background:var(--accent);color:var(--bg)}.subagent-transcript{overflow:auto;min-height:0;flex:1}.subagent-transcript pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.subagent-toggle{margin-left:auto}
+.subagent-panel{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.subagent-panel[hidden],.subagent-parent-hidden{display:none!important}
+.subagent-toolbar,.subagent-tabs{display:flex;align-items:center;gap:6px}
+.subagent-toolbar{padding-block:6px;flex-shrink:0}
+.subagent-toolbar button{white-space:nowrap}
+.subagent-tabs{min-width:0;overflow-x:auto}
+.subagent-tabs [aria-pressed=true]{background:var(--proteus-accent);color:var(--proteus-bg)}
+.subagent-latest{margin-inline-start:auto}
+.subagent-task{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-block:4px 8px}
+.subagent-transcript{overflow:auto;overflow-anchor:none;min-height:0;flex:1;padding:2px 4px 10px;scrollbar-gutter:stable}
+.subagent-status:empty{display:none}
+.subagent-transcript .message .text{white-space:normal}
+.subagent-transcript pre,.subagent-transcript .text pre{max-height:none;overflow:visible;white-space:pre-wrap;overflow-wrap:anywhere}
+.subagent-tool-output{padding:12px;margin:0}
+.remote-chat-main>.subagent-panel{height:clamp(220px,calc(100dvh - 320px),85dvh)}
+.remote-chat-main.docked-chat>.subagent-panel{grid-row:1 / -1;height:100%}
 
 .message-playback{flex-wrap:wrap}.message-playback select{max-width:min(220px,100%);min-width:0}

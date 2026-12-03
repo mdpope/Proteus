@@ -27,7 +27,10 @@ test('new nested folders and Markdown use selected directory without overwriting
  const nested=f.files.createFolder({rootId:f.id,directory:'Notes',name:'Trips'});assert.equal(nested.directory,'Notes/Trips');
  const created=f.files.createMarkdown({rootId:f.id,directory:nested.directory,name:'Plans',content:'# Plans\n\nDraft'});
  assert.equal(created.relativePath,'Notes/Trips/Plans.md');assert.equal(created.content,'# Plans\n\nDraft');assertPrivate(created.file,0o600);
- assert.equal(f.files.read({rootId:f.id,file:created.relativePath}).content,created.content);
+ const read=f.files.read({rootId:f.id,file:created.relativePath});
+ assert.equal(read.content,created.content);
+ assert.equal(created.mediaType,'text/markdown');assert.equal(read.mediaType,created.mediaType);
+ assert.ok(read.identity);assert.equal(read.identity,created.identity);
  assert.throws(()=>f.files.createMarkdown({rootId:f.id,directory:nested.directory,name:'Plans.md',content:'overwrite'}),/already exists/);
  assert.equal(fs.readFileSync(created.file,'utf8'),created.content);assert.throws(()=>f.files.createFolder({rootId:f.id,name:'Notes'}),/already exists/);
 });

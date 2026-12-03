@@ -1,6 +1,6 @@
 {
   "name": "proteus",
-  "version": "0.2.48",
+  "version": "0.2.49",
   "buildRevision": "source",
   "private": true,
   "description": "A local control room for scheduled AI work and resumable conversations.",
@@ -28,7 +28,7 @@
     "ios:build": "node scripts/apple-build.mjs build",
     "ios:test": "node scripts/apple-build.mjs test",
     "terminal:build": "node scripts/build-terminal.mjs",
-    "postinstall": "node scripts/prepare-pty.mjs && node scripts/prepare-extensions.mjs",
+    "postinstall": "node scripts/prepare-pty.mjs && node scripts/prepare-extensions.mjs && node scripts/prepare-scroll-contact.mjs",
     "package:linux": "node scripts/package-linux.mjs",
     "test:linux": "node test/linux-current.mjs",
     "package:windows": "node scripts/package-windows.mjs",
@@ -109,6 +109,6 @@
   },
   "updatesProtocol": 1,
   "dataCompatibility": 1,
-  "releaseDate": "2026-11-27",
-  "releaseName": "Nov 27"
+  "releaseDate": "2026-11-30",
+  "releaseName": "Nov 30"
 }

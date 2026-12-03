@@ -13,7 +13,7 @@ import {privateTemporaryDirectory} from '../src/shared/private-paths.cjs';
 test('configured Windows toolchain has one child PATH with inherited search locations preserved',()=>{
  const original={Path:'C:\\Windows\\System32;C:\\Git\\cmd',PATH:'C:\\Legacy',SystemRoot:'C:\\Windows',OTHER:'retained'};
  const result=builder.buildEnvironment({node:'C:\\Private Tools\\node.exe',git:'C:\\Git\\cmd\\git.exe'},original,'win32');
- assert.deepEqual(result,{SystemRoot:'C:\\Windows',OTHER:'retained',PATH:'C:\\Private Tools;C:\\Git\\cmd;C:\\Legacy;C:\\Windows\\System32'});
+ assert.deepEqual(result,{SystemRoot:'C:\\Windows',OTHER:'retained',PATH:'C:\\Private Tools;C:\\Git\\cmd;C:\\Legacy;C:\\Windows\\System32',PATHEXT:'.COM;.EXE;.BAT;.CMD'});
  assert.equal(original.Path,'C:\\Windows\\System32;C:\\Git\\cmd');assert.equal(original.PATH,'C:\\Legacy');
 });
 test('a lifecycle child finds the configured node with no developer executable on inherited PATH',()=>{

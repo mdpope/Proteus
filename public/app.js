@@ -38,19 +38,19 @@ import {createWindowRestore,step as restoreStep,failedChildInfo,mergeOpenedTabs}
 import {previewRelativeAge,previewChatActivity} from './shared/navigation/preview-navigation.js';
 import {previewApprovalChoices,previewPermissionNames} from './shared/navigation/preview-permissions.js';
 import {downloadsChanged} from './features/browser/browser-downloads.js';
-import {normalizeContentTabHistory,contentTabMetadata,acknowledgesBrowserNavigation,contentTabOrder,contentTabViews,documentSessionMetadata,documentAssociationMetadata} from './models/content-tab-descriptor.js';
+import {normalizeContentTabHistory,contentTabMetadata,acknowledgesBrowserNavigation,contentTabOrder,contentTabViews,indexContentTabViews,documentSessionMetadata,documentAssociationMetadata} from './models/content-tab-descriptor.js';
 import {chatLink,parseChatLink} from './features/chats/chat-links.js';
 import {computerName} from './services/remote/computer-identity.js';
 import {initWorkspaces,renderWorkspaces,renderWorkspace,reconcileWorkspaceLabels,openWorkspace,openWorkspaceChat,openRemoteProject,workspaceOwners,refreshWorkspaceOwners,loadWorkspaceOwnerTabs,recentWorkspaces,sendChatToWorkspace,moveChatToWorkspace,createWorkspace,deleteWorkspace} from './features/workspaces/desktop-workspaces.js';
 import {workspaceIcon,workspaceCatalog} from './features/workspaces/workspace-ui.js';
 import {isLoopbackPreview} from './features/chats/chat-previews.js';
-import {initAttention,attentionItems,announceAttention,openAttentionItem,renderAttention} from './features/chats/attention.js';
+import {initAttention,attentionItems,announceAttention,announceLiveAttention,installNotificationButton,openAttentionItem,renderAttention} from './features/chats/attention.js';
 import {initBrowserNotifications,recordBrowserIssue} from './features/browser/browser-notifications.js';
-import { installTabSwipe } from './shared/navigation/tab-swipe.js';
 import { installPageFind } from './shared/ui/page-find.js';
 import {chatType} from './features/chats/chat-types.js';
 import {mountChatComposer,mountNewChatComposer} from './features/chats/chat-composer.js';
-import {renderRunDetails,updateRunContext,mcpConnectionRows,approvalDetails,bindAutoSourceRefresh,bindChatFolderTrust} from './features/chats/chat-details.js';
+import {changedChatSource,mountNewChatContext} from './features/chats/new-chat-context.js';
+import {renderRunDetails,updateRunContext,updateDeepSeekCosts,mcpConnectionRows,approvalDetails,bindAutoSourceRefresh,bindChatFolderTrust} from './features/chats/chat-details.js';
 import {createToast} from './shared/ui/toast.js';
 import {mountInternetSearch} from './features/settings/internet-search.js';
 import {selectChatType,selectScheduleChats} from './features/chats/chats-index.js';
@@ -74,13 +74,15 @@ import { initBrowserOverview, showBrowserOverview, isBrowserOverviewOpen } from 
 import { browserTarget, renderBrowserHome } from './features/browser/browser-home.js';
 import {openContentScopes} from './features/workspaces/content-scopes.js';
 import {beginNewTabInput,chooseNewTabProfile,newTabBrowserProfile,newTabProfileChanging,withNewTabInput} from './features/browser/new-tab-input.js';
-import {inferenceProviderChoices,modelsForInferenceChoice} from './features/chats/provider-choices.js';
+import {emptyProviderPicker,inferenceProviderChoices,modelsForInferenceChoice,pickerProviderName,providerPickerShows} from './features/chats/provider-choices.js';
+import {mountProviderPicker} from './features/settings/provider-picker.js';
 import { browserAddress, updateAgentAccess, bindBrowserHistoryButton, browserSurfaceIdentity, browserSurfaceRevision, selectBrowserSurface } from './features/browser/browser-toolbar.js';
 import { bindBrowserAddressMenu } from './features/browser/browser-address-menu.js';
 import { bindTabEdges, bindTabReorder, reorderById, revealNewTabs, revealWholeTab, resetTabReveals, neighborAfterRemoval, successorAfterClose } from './shared/navigation/tab-interactions.js';
 import {bindDocumentZoom,imageZoomView} from './shared/ui/content-zoom.js';
 import { initializeViewPositions, rememberView, restoreView, restoreDocumentView, flushViewPositions } from './shared/navigation/view-position.js';
 import { showContextMenu, copyContextText } from './features/workspaces/context-menu.js';
+import {capturedLookup,installLookupMenus,showLookup} from './shared/ui/lookup-popover.js';
 import { requestPresentation, mountStructured } from './features/chats/tool-presentation.js';
 import { placeTabAfter,destinationSections,revealTabDestination } from './shared/navigation/tab-placement.js';
 import { conversation, forgetConversation, captureConversationPosition, restoreConversationPosition } from './features/chats/conversation.js';
@@ -88,9 +90,10 @@ import { mountAttachmentPicker, restoreSentAttachments, selectedAttachments, cle
 import {providerUsesModel} from './features/chats/model-choices.js';
 import {mountFileReferenceDraft,draftFileReferences,confirmFileReferenceSend,clearFileReferences,openFileReference} from './features/chats/file-references.js';
 import {mountScreenshotTray} from './features/tools/screenshot-tray.js';
-import {mountOpenRouterSettings} from './features/settings/openrouter.js';
+import {clearProviderAPIKeyDraft, mountAPIKeyProviderSettings, mountOpenRouterSettings} from './features/settings/openrouter.js';
 import {openRouterCostText} from './features/chats/openrouter-models.js';
-import { renderProviderAuth } from './features/settings/provider-auth.js';
+import {bindDeepSeekPricing} from './features/chats/deepseek-pricing.js';
+import { renderProviderAuthPanels } from './features/settings/provider-auth.js';
 import {mountSharedInference} from './features/settings/shared-inference.js';
 import { renderRemote } from './services/remote/remote.js';
 import { initOmi, renderOmi } from './features/tools/omi.js';
@@ -391,7 +394,7 @@ async function api(url, data, options={}) {
   if(workspaceClosing)throw new Error('Proteus is closing.');
   if(data&&(/^\/api\/chat$/.test(url)||/^\/api\/runs\/[^/]+\/(send|reply|resume|answer-question)$/.test(url)))data={...data,inputOrigin:data.inputOrigin||{client:'desktop',windowId:desktopWindowId,viewId:state.tab}};
   const response = await fetch(url, data === undefined ? options : { ...options, method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(data) });
-  const result = await response.json(); if (!response.ok) {const error=new Error(result.error || response.statusText);error.status=response.status;if(typeof result.code==='string')error.code=result.code;throw error;} return result;
+  const result = await response.json(); if (!response.ok) {const error=new Error(result.error || response.statusText);error.status=response.status;if(typeof result.code==='string')error.code=result.code;if(result.details)error.details=result.details;throw error;} return result;
 }
 const localHistories=new Map(), historyRequests=new Map(), historyGenerations=new Map(), localSendAttempts=new Map();
 function releaseChatView(tab){
@@ -450,8 +453,8 @@ async function refreshState(force = false) {
   const workspaceNamesChanged = JSON.stringify(oldNames) !== JSON.stringify(newNames);
   const router = data.providerStatuses?.openrouter, cached = state.data?.providerStatuses?.openrouter;
   if (router?.available && cached?.models && cached.checkedAt === router.checkedAt) router.models = cached.models;
-  const providerAvailability=statuses=>JSON.stringify(Object.entries(statuses||{}).map(([id,catalog])=>[id,catalog?.available!==false,!!catalog?.error,catalog?.models?.length||0]));
-  const providersChanged=!!state.data&&providerAvailability(state.data.providerStatuses)!==providerAvailability(data.providerStatuses);
+  const providerAvailability=statuses=>JSON.stringify(Object.entries(statuses||{}).map(([id,catalog])=>[id,catalog?.available!==false,!!catalog?.error,catalog?.models?.length||0,catalog?.configured,catalog?.credentialConfigured,catalog?.authenticationRequired]));
+  const providersChanged=!!state.data&&(providerAvailability(state.data.providerStatuses)!==providerAvailability(data.providerStatuses)||JSON.stringify(state.data.settings.preferences?.providerPicker)!==JSON.stringify(data.settings.preferences?.providerPicker));
   state.data = data;
   // Open new-chat surfaces cache provider routes; let them re-evaluate after a sign-in.
   if(providersChanged)document.dispatchEvent(new CustomEvent('proteus:provider-statuses'));
@@ -725,7 +728,7 @@ function renderRemindersPage(container=$('#main')){
  if(standaloneReminders?.key!==key){standaloneReminders?.view.destroy();const host=document.createElement('section');standaloneReminders={key,host};container.replaceChildren(host);standaloneReminders.view=mountReminders(host,{scopes:reminderScopes,linkFor:reminderLink,onOpenRecord:(id,listId)=>newReminderTab(null,null,{id,listId,feature:'reminders'}),contentTabs:featureContentTabs?.adapter('reminders'),isCurrent:()=>JSON.stringify(state.data.life?.identity)===key,read:reminderRead,write:(action,input,idempotencyKey)=>reminderWrite(action,input,idempotencyKey,identity)});featureContentTabs?.register('reminders',standaloneReminders.view);}
  else container.replaceChildren(standaloneReminders.host);
 }
-window.addEventListener('pagehide',()=>{for(const view of scratchViews.values()){view.persist();void view.leave();}});
+window.addEventListener('pagehide',()=>{document.querySelectorAll('form[data-api-key-provider]').forEach(clearProviderAPIKeyDraft);for(const view of scratchViews.values()){view.persist();void view.leave();}});
 function render({preserveTeamBrowser=false,sidebarOnly=false}={}) {
   preserveTeamBrowser=preserveTeamBrowser&&(state.tabs.find(tab=>tab.id===state.tab)?.type==='team'||state.page==='team'&&state.tab==='overview')&&canPreserveTeamBrowser();
   const data = state.data; if (!data) return;
@@ -733,6 +736,8 @@ function render({preserveTeamBrowser=false,sidebarOnly=false}={}) {
   reconcilePreviewChatPlacement();
   const outgoingBrowserRevision=browserSurfaceRevision();if(!preserveTeamBrowser&&!sidebarOnly)selectBrowserSurface();
   const main=$('#main');rememberView(main,main.dataset.viewKey);const nextViewKey=state.tab==='overview'?'page:'+state.page:'tab:'+state.tab;
+  const showingProviders=state.tab==='overview'&&(state.page==='providers'||state.page==='engine'&&state.engineSection==='providers');
+  if(!sidebarOnly&&!showingProviders)main.querySelectorAll('form[data-api-key-provider]').forEach(clearProviderAPIKeyDraft);
   if(!sidebarOnly)for(const view of scratchViews.values())if(view.host.isConnected)view.capture();
   if(main.dataset.viewKey!==nextViewKey)pageFind.close();main.dataset.viewKey=nextViewKey;
   restoreFeatureTabs();syncMessageContext();
@@ -1104,6 +1109,7 @@ function renderRun(id) {
     write($('[data-usage-note]'),runUsageNote(run));
     write($('[data-last-chat-message]'),time(lastChatMessageAt(run)));
     write($('[data-openrouter-cost]'),openRouterCostText(run.openRouterCost,run.status));
+    updateDeepSeekCosts(previousDetails,run);
     updateRunContext(previousDetails,run.contextUsage);
     return;
   }
@@ -1198,19 +1204,46 @@ function quotaCards(quota) {
   }).join('');
 }
 function renderProviders() {
+  const main=$('#main');
+  const previousKeyForms=new Map([...main.querySelectorAll('form[data-api-key-provider]')].map(form=>[form.dataset.apiKeyProvider,form]));
+  const top=previousKeyForms.size?main.scrollTop:null;
+  const focus=document.activeElement;
+  const focusedKeyForm=focus?.closest('form[data-api-key-provider]');
+  const keyOptions={api,toast,refresh:()=>refresh(true),openExternal:url=>window.desktop?window.desktop.openExternal(url):window.open(url,'_blank','noopener')};
   const sharedSettings=document.querySelector('[data-shared-inference]');
+  const pickerSettings=main.querySelector('[data-provider-picker]')||document.createElement('section');
+  const focusedPickerControl=pickerSettings.querySelector(':focus');
   const statuses=state.data.providerStatuses || {copilot:state.data.providerStatus};
-  const mounted=new Map([...document.querySelectorAll('[data-provider-auth]')].map(node=>[node.dataset.providerAuth,node]));
-  $('#main').innerHTML=`<div class="heading"><div><div class="eyebrow">Bring your own engine</div><h1>Providers</h1><div class="muted">Separate sign-ins and live capabilities for each provider.</div></div></div><div class="grid">${[['copilot','Copilot'],['codex','Codex'],['claude','Claude'],['llama-cpp','llama.cpp'],['shared-llm','Shared models'],...(statuses.mtplx?[['mtplx','MTPLX · local preview']]:[])].map(([id,name])=>{
-    const p=statuses[id];return `<section class="card"><div class="heading"><h2>${name}</h2>${badge(p?.available?'Connected':p?'Unavailable':'Not checked')}</div><p class="note">${id==='shared-llm'?'Uses enabled models on paired computers over the encrypted relay. '+escape(p?.capabilities?.context||'Add a shared provider below.') : id==='llama-cpp'?'Uses your configured llama.cpp server. HTTPS, API keys and a private server CA are supported. '+escape(p?.capabilities?.context||'Start the server, then refresh models.') : id==='mtplx'?'Uses the running MTPLX server on this Mac. '+escape(p?.capabilities?.context||'Local reasoning, tools and media capabilities are reported by this computer.') : id==='copilot'?'Uses the official Copilot SDK and your Copilot account. '+escape(p?.fusion?.note||''):id==='codex'?'Uses the installed Codex CLI and its existing sign-in. Run codex login on this computer if needed.':'Uses the installed Claude Code CLI and its sign-in. Claude desktop and CLI authentication may be separate.'}</p><div class="actions"><button data-refresh-provider="${id}">Refresh connection & models</button>${p?.authenticationCommand&&!p?.available?`<button data-copy-provider-login="${id}">Copy sign-in command</button>`:''}</div><div data-provider-auth="${id}"></div>${p?.error?`<p class="banner">${escape(p.error)}</p>`:''}<p class="note">${p?.checkedAt?'Checked '+escape(time(p.checkedAt)):'Not checked'} · refreshes at launch and every five minutes</p><p class="note">${['mtplx','llama-cpp','shared-llm'].includes(id)?'Local inference; subscription allowance is not reported. Actual token usage appears in chat Details.':'View allowance and reset details in Engine Room → Usage.'}</p><ul class="nextlist">${(p?.models || []).map(m=>`<li><span>${escape(m.name||m.id)}</span><div><code>${escape(m.id)}</code><div class="note">Effort: ${escape(m.controls?.reasoningEfforts?.join(', ') || 'Not reported')}<br>${(m.controls?.contextTiers || []).map(t=>escape(contextSize(t))).join('<br>')}<br>Speed: ${escape((m.controls?.serviceTiers || []).map(t=>t.name||t.id).join(', ') || 'Provider default')}</div></div></li>`).join('')}</ul>${id==='codex'?'<p class="note">Selected instructions and skills are supplied as context. Agent prompts work when they do not declare editor-specific tool filters. Codex grants MCP access per selected server; each provider has separate workspace approvals. Chats remain with their original provider.</p>':''}</section>`;
+  const markup=`<div class="heading"><div><div class="eyebrow">Bring your own engine</div><h1>Providers</h1><div class="muted">Separate sign-ins and live capabilities for each provider.</div></div></div><div class="grid">${[['copilot','Copilot'],['codex','Codex'],['claude','Claude'],['llama-cpp','llama.cpp'],['shared-llm','Shared models'],...(statuses.mtplx?[['mtplx','MTPLX · local preview']]:[])].map(([id,name])=>{
+    const p=statuses[id];
+    const inlineClaudeSignIn = id==='claude' && (p?.authenticationRequired===true || ['Sign in to Claude Code from Engine Room.', 'Sign in to Claude Code on this computer with claude auth login. The Claude app account is separate.'].includes(p?.error));
+    const authPanel=`<div data-provider-auth="${id}"></div>`;
+    return `<section class="card"><div class="heading"><h2>${name}</h2>${badge(p?.available?'Connected':p?'Unavailable':'Not checked')}</div><p class="note">${id==='shared-llm'?'Uses enabled models on paired computers over the encrypted relay. '+escape(p?.capabilities?.context||'Add a shared provider below.') : id==='llama-cpp'?'Uses your configured llama.cpp server. HTTPS, API keys and a private server CA are supported. '+escape(p?.capabilities?.context||'Start the server, then refresh models.') : id==='mtplx'?'Uses the running MTPLX server on this Mac. '+escape(p?.capabilities?.context||'Local reasoning, tools and media capabilities are reported by this computer.') : id==='copilot'?'Uses the official Copilot SDK and your Copilot account. '+escape(p?.fusion?.note||''):id==='codex'?'Uses the installed Codex CLI and its existing sign-in. Run codex login on this computer if needed.':'Uses Claude Code for chats on this computer.'}</p>${id==='claude'?authPanel:''}<div class="actions"><button data-refresh-provider="${id}">Refresh connection & models</button>${id!=='claude'&&p?.authenticationCommand&&!p?.available?`<button data-copy-provider-login="${id}">Copy sign-in command</button>`:''}</div>${id==='claude'?'':authPanel}${p?.error&&!inlineClaudeSignIn?`<p class="banner">${escape(p.error)}</p>`:''}<p class="note">${p?.checkedAt?'Checked '+escape(time(p.checkedAt)):'Not checked'} · refreshes at launch and every five minutes</p><p class="note">${['mtplx','llama-cpp','shared-llm'].includes(id)?'Local inference; subscription allowance is not reported. Actual token usage appears in chat Details.':'View allowance and reset details in Engine Room → Usage.'}</p><ul class="nextlist">${(p?.models || []).map(m=>`<li><span>${escape(m.name||m.id)}</span><div><code>${escape(m.id)}</code><div class="note">Effort: ${escape(m.controls?.reasoningEfforts?.join(', ') || 'Not reported')}<br>${(m.controls?.contextTiers || []).map(t=>escape(contextSize(t))).join('<br>')}<br>Speed: ${escape((m.controls?.serviceTiers || []).map(t=>t.name||t.id).join(', ') || 'Provider default')}</div></div></li>`).join('')}</ul>${id==='codex'?'<p class="note">Selected instructions and skills are supplied as context. Agent prompts work when they do not declare editor-specific tool filters. Codex grants MCP access per selected server; each provider has separate workspace approvals. Chats remain with their original provider.</p>':''}</section>`;
   }).join('')}</div>`;
-  for(const container of document.querySelectorAll('[data-provider-auth]')){const id=container.dataset.providerAuth,old=mounted.get(id);if(['mtplx','llama-cpp','shared-llm'].includes(id))continue;if(old){container.replaceWith(old);continue;}renderProviderAuth(container,id,{api,openExternal:url=>window.desktop.openExternal(url),onConnected:async providerId=>{await api('/api/provider',{provider:providerId,force:true});await refresh(true);}});}
+  renderProviderAuthPanels(main,markup,{api,providerStatuses:statuses,openExternal:window.desktop?url=>window.desktop.openExternal(url):undefined,onConnected:async providerId=>{await api('/api/provider',{provider:providerId,force:true});await refresh(true);}});
+  pickerSettings.dataset.providerPicker='';pickerSettings.classList.add('card');
+  main.querySelector('.grid').before(pickerSettings);
+  pickerSettings.updateProviderPicker??=mountProviderPicker(pickerSettings,{api,escape,onSaved:next=>{
+    const settings=state.data.settings;
+    state.data.settings={...settings,revision:next.revision,preferences:{...settings.preferences,providerPicker:next.preferences}};
+    document.dispatchEvent(new CustomEvent('proteus:provider-statuses'));
+    void refresh(true);
+  }});
+  pickerSettings.updateProviderPicker(statuses,state.data.settings,focusedPickerControl);
   if(Object.hasOwn(statuses,'openrouter')){
     const status=statuses.openrouter, card=document.createElement('section');
     card.className='card';
     card.innerHTML=`<div class="heading"><h2>OpenRouter</h2>${badge(status?.available?'Connected':status?.credentialConfigured?'Needs attention':'Connect')}</div><div data-openrouter-settings></div>${status?.connectionError?`<p class="note">${escape(status.connectionError)}</p>`:''}`;
     $('#main > .grid').append(card);
-    mountOpenRouterSettings(card.querySelector('[data-openrouter-settings]'),status,{api,toast,refresh:()=>refresh(true),openExternal:url=>window.desktop?window.desktop.openExternal(url):window.open(url,'_blank','noopener')});
+    mountOpenRouterSettings(card.querySelector('[data-openrouter-settings]'),status,keyOptions,previousKeyForms.get('openrouter'));
+  }
+  if(Object.hasOwn(statuses,'deepseek')){
+    const status=statuses.deepseek, card=document.createElement('section');
+    card.className='card';
+    card.innerHTML=`<div class="heading"><h2>DeepSeek</h2>${badge(status?.available?'Connected':status?.credentialConfigured?'Needs attention':'Connect')}</div><div data-deepseek-settings></div>${status?.connectionError?`<p class="note">${escape(status.connectionError)}</p>`:''}<ul class="nextlist">${(status?.models||[]).map(model=>`<li><div><strong>${escape(model.name||model.id)}</strong><br><code>${escape(model.id)}</code><p class="note" data-deepseek-rate></p>${model.controls?.reasoningEfforts?.length?`<small class="note">Thinking effort: ${escape(model.controls.reasoningEfforts.map(id=>model.controls.reasoningEffortLabels?.[id]||id).join(', '))}</small>`:''}${model.controls?.serviceTiers?.length?`<small class="note">Speed: ${escape(model.controls.serviceTiers.map(tier=>tier.name||tier.id).join(', '))}</small>`:''}</div></li>`).join('')}</ul>`;
+    main.querySelector('.grid').append(card);
+    mountAPIKeyProviderSettings(card.querySelector('[data-deepseek-settings]'),'deepseek',status,keyOptions,previousKeyForms.get('deepseek'));
+    card.querySelectorAll('[data-deepseek-rate]').forEach((node,index)=>bindDeepSeekPricing(node,status.models[index].pricing));
   }
   const sharedRoot=sharedSettings||document.createElement('section');sharedRoot.dataset.sharedInference='';sharedRoot.classList.add('card');$('#main').append(sharedRoot);if(!sharedSettings)void mountSharedInference(sharedRoot,{api,escape,toast});
   document.querySelectorAll('[data-copy-provider-login]').forEach(button=>button.onclick=async()=>{
@@ -1222,6 +1255,9 @@ function renderProviders() {
     toast('Sign-in command copied. Run it in Terminal, then refresh this provider.');
   });
   document.querySelectorAll('[data-refresh-provider]').forEach(button=>button.onclick=async()=>{button.disabled=true;try{await api('/api/provider',{provider:button.dataset.refreshProvider,force:true});await refresh(true);}catch(e){toast(e.message);button.disabled=false;}});
+  for(const form of previousKeyForms.values())if(!form.isConnected)clearProviderAPIKeyDraft(form);
+  if(focusedKeyForm?.isConnected)(focus.hidden||focus.disabled?focusedKeyForm.elements.key:focus).focus({preventScroll:true});
+  if(top!==null)main.scrollTop=top;
 }
 async function manageMcp(run) {
   const canLogin=state.data.mcpLoginProviders?.includes(run.schedule.provider)===true;
@@ -1318,33 +1354,62 @@ async function chatDialog(onCreated=null,guard=()=>{},draft={},surface=null) {
   let root;const prefix=surface?.prefix||'chat',attachmentKey=surface?.attachmentKey||'new-chat';
   const $=selector=>selector==='#dialog'?root:root?.querySelector(surface?selector.replaceAll('#chat-','#'+prefix+'-').replaceAll('#dialog-submit','#'+prefix+'-submit').replaceAll('#close-dialog','#'+prefix+'-cancel'):selector);
   const mount=surface?.mount||showDialog;
-  try{state.data.context=await api('/api/context?workspaceId='+encodeURIComponent(draft.form?.workspace||draft.workspaceId||state.data.context.defaultWorkspaceId));}catch(error){toast(error.message);return;}
-  let context=state.data.context;const profile=context.workspaces.find(w=>w.id===(draft.form?.workspace||draft.workspaceId||context.defaultWorkspaceId))||context.workspaces[0];
+  let context;
+  try{context=await api('/api/context?workspaceId='+encodeURIComponent(draft.form?.workspace||draft.workspaceId||state.data.context.defaultWorkspaceId));}catch(error){toast(error.message);return;}
+  const profile=context.workspaces.find(w=>w.id===(draft.form?.workspace||draft.workspaceId||context.defaultWorkspaceId))||context.workspaces[0];
   let added=(draft.form?.roots||'').split('\n').filter(path=>path&&![profile.cwd,...profile.additionalDirectories].includes(path)),catalogGeneration=0,catalogReady=false,syncRoutes=()=>{};
-  root=mount(`<h2>Start a new chat</h2><div class="new-chat-grid"><label>Workspace<select id="chat-workspace">${context.workspaces.map(w=>`<option value="${escape(w.id)}" ${w.id===profile.id?'selected':''}>${escape(w.name)}</option>`).join('')}</select></label></div><div class="new-chat-grid"><label>Starting folder<select id="chat-cwd"></select></label><label>Chat name (optional)<input id="chat-title" maxlength="200" placeholder="A name can be chosen automatically"></label></div><details class="new-chat-folders"><summary>Workspace folders</summary><ul id="chat-folder-list"></ul><button type="button" id="chat-add-folder" aria-label="Add folders for this chat">＋ Add folders for this chat</button><p class="note" id="chat-folder-status">Added folders apply only to this chat.</p><textarea id="chat-roots" hidden></textarea></details>${contextPicker(draft.selection?.selectedIds||[],prefix,{...profile.defaults,...draft.selection,workspaceId:profile.id,catalog:()=>context})}<section class="composer new-chat-composer"><label class="sr-only" for="chat-prompt">Message</label><textarea id="chat-prompt" rows="4" placeholder="What would you like to work on?"></textarea><div class="new-chat-toolbar"><div id="chat-attachments"></div><label>Provider<select id="chat-provider"><option value="">Select provider first</option><option value="copilot">Copilot</option><option value="codex">Codex</option><option value="claude">Claude</option><option value="openrouter">OpenRouter</option><option value="llama-cpp">llama.cpp</option><option value="shared-llm">Shared models</option>${state.data.providerStatuses?.mtplx?'<option value="mtplx">MTPLX</option>':''}<option value="rehearsal">Local rehearsal</option></select></label><label id="chat-model-label" hidden>Model${modelPicker(prefix+'-model','','')}</label>${modelControls(prefix+'-model',{})}</div><p id="chat-catalog-status" class="note" role="status"></p><div class="new-chat-submit"><button class="primary" id="dialog-submit" disabled>Start chat</button></div></section><div class="actions"><button id="close-dialog">Cancel</button></div>`,async()=>{
-    await guard();if(!catalogReady||!$('#chat-provider').value||(!$('#chat-prompt').value.trim()&&!selectedAttachments(attachmentKey).length&&!draftFileReferences(attachmentKey).length))throw new Error('Choose a provider and available model, then enter a message.');
+  let contextRecovery, workspaceLoading=false, workspaceRequest=0, submitting=false;
+  const contextFields=()=>{
+    const workspaceId=$('#chat-workspace').value;
+    return {workspaceId,...(previewEnabled(state)?{projectId:$('#chat-project')?.value||draft.projectId||workspaceProjectsCatalog(state).defaultProjectIds?.[workspaceId]}:{}),workspace:{cwd:$('#chat-cwd').value,additionalDirectories:lines($('#chat-roots').value)},...contextSelection(prefix)};
+  };
+  root=mount(`<h2>Start a new chat</h2><div class="new-chat-grid"><label>Workspace<select id="chat-workspace">${context.workspaces.map(w=>`<option value="${escape(w.id)}" ${w.id===profile.id?'selected':''}>${escape(w.name)}</option>`).join('')}</select></label></div><div class="new-chat-grid"><label>Starting folder<select id="chat-cwd"></select></label><label>Chat name (optional)<input id="chat-title" maxlength="200" placeholder="A name can be chosen automatically"></label></div><details class="new-chat-folders"><summary>Workspace folders</summary><ul id="chat-folder-list"></ul><button type="button" id="chat-add-folder" aria-label="Add folders for this chat">＋ Add folders for this chat</button><p class="note" id="chat-folder-status">Added folders apply only to this chat.</p><textarea id="chat-roots" hidden></textarea></details>${contextPicker(draft.selection?.selectedIds||[],prefix,{...profile.defaults,...draft.selection,workspaceId:profile.id,catalog:()=>context,retainSelection:true})}<section class="composer new-chat-composer"><label class="sr-only" for="chat-prompt">Message</label><textarea id="chat-prompt" rows="4" placeholder="What would you like to work on?"></textarea><div class="new-chat-toolbar"><div id="chat-attachments"></div><label>Provider<select id="chat-provider"><option value="">Select provider first</option><option value="copilot">Copilot</option><option value="codex">Codex</option><option value="claude">Claude</option><option value="openrouter">OpenRouter</option><option value="llama-cpp">llama.cpp</option><option value="shared-llm">Shared models</option>${state.data.providerStatuses?.mtplx?'<option value="mtplx">MTPLX</option>':''}<option value="rehearsal">Local rehearsal</option></select></label><label id="chat-model-label" hidden>Model${modelPicker(prefix+'-model','','')}</label>${modelControls(prefix+'-model',{})}</div><p id="chat-catalog-status" class="note" role="status"></p><div class="new-chat-submit"><button class="primary" id="dialog-submit" disabled>Start chat</button></div></section><div class="actions"><button id="close-dialog">Cancel</button></div>`,async()=>{
+    if(contextRecovery?.blocking||workspaceLoading)return;
+    if(!catalogReady||!$('#chat-provider').value||(!$('#chat-prompt').value.trim()&&!selectedAttachments(attachmentKey).length&&!draftFileReferences(attachmentKey).length))throw new Error('Choose a provider and available model, then enter a message.');
     const providerId=$('#chat-provider').value,model=$('#chat-model').value;if(providerId!=='rehearsal'&&!state.data.providerStatuses?.[providerId]?.models?.some(m=>m.id===model))throw new Error('Choose an available model.');
-    const references=await confirmFileReferenceSend(attachmentKey,'local','The new chat on '+computerName(state.data.hostName));
-    const messageId=crypto.randomUUID(),draftId=crypto.randomUUID();const delivery=await prepareLocalAttachments({key:attachmentKey,providerId,destination:computerName(state.data.hostName)+' · new chat',draftId,messageId,mediaTypes:state.data.attachmentMediaTypes||{},post:api});
-    const run=await api('/api/chat',{...(surface?.tab?sharedSetupArgs(surface.tab):{}),workspaceId:$('#chat-workspace').value,...(previewEnabled(state)?{projectId:$('#chat-project')?.value||draft.projectId||workspaceProjectsCatalog(state).defaultProjectIds?.[$('#chat-workspace').value]}:{}),workspace:{cwd:$('#chat-cwd').value,additionalDirectories:lines($('#chat-roots').value)},provider:providerId,model,name:$('#chat-title').value.trim(),...modelSelection(prefix+'-model'),prompt:$('#chat-prompt').value,...contextSelection(prefix),...references,...(delivery||{})});clearAttachments(attachmentKey);clearFileReferences(attachmentKey);if(onCreated)await onCreated({id:run.id,type:'run',label:run.title});await refresh();if(!onCreated&&(!previewEnabled(state)||!openPreviewChat(run)))runTab(run);
+    const args={...(surface?.tab?{...sharedSetupArgs(surface.tab),inputOrigin:{client:'desktop',windowId:desktopWindowId,viewId:surface.tab.id}}:{}),...contextFields(),provider:providerId,model,name:$('#chat-title').value.trim(),...modelSelection(prefix+'-model'),prompt:$('#chat-prompt').value};
+    submitting=true;validate();
+    try {
+      await guard();
+      const references=await confirmFileReferenceSend(attachmentKey,'local','The new chat on '+computerName(state.data.hostName));
+      const messageId=crypto.randomUUID(),draftId=crypto.randomUUID();const delivery=await prepareLocalAttachments({key:attachmentKey,providerId,destination:computerName(state.data.hostName)+' · new chat',draftId,messageId,mediaTypes:state.data.attachmentMediaTypes||{},post:api});
+      let run;
+      try { run=await api('/api/chat',{...args,...references,...(delivery||{})}); }
+      catch(error){const problem=changedChatSource(error);if(!problem)throw error;if(alive()&&$('#chat-workspace').value===args.workspaceId)contextRecovery.warn(problem);return;}
+      clearAttachments(attachmentKey);clearFileReferences(attachmentKey);if(onCreated)await onCreated({id:run.id,type:'run',label:run.title});await refresh();if(!onCreated&&(!previewEnabled(state)||!openPreviewChat(run)))runTab(run);
+    } finally { submitting=false;validate(); }
   });
   $('#chat-prompt').value=draft.prompt||'';$('#chat-title').value=draft.title||'';
   const dialog=$('#dialog');dialog.classList.add('new-chat-dialog');dialog.addEventListener('close',()=>dialog.classList.remove('new-chat-dialog'),{once:true});
   const alive=()=>dialog.open&&dialog.isConnected&&!!$('#chat-provider');
   const fields=dialog.querySelector('[data-model-picker="'+prefix+'-model"]');fields.hidden=true;
-  const validate=()=>{if(!alive())return;const p=$('#chat-provider').value;$('#dialog-submit').disabled=!catalogReady||!p||(p!=='rehearsal'&&!$('#chat-model').value)||(!$('#chat-prompt').value.trim()&&!selectedAttachments(attachmentKey).length&&!draftFileReferences(attachmentKey).length);};
+  const validate=()=>{if(!alive())return;const p=$('#chat-provider').value;$('#dialog-submit').disabled=submitting||workspaceLoading||!!contextRecovery?.blocking||!catalogReady||!p||(p!=='rehearsal'&&!$('#chat-model').value)||(!$('#chat-prompt').value.trim()&&!selectedAttachments(attachmentKey).length&&!draftFileReferences(attachmentKey).length);const destination=$('#chat-destination');if(destination)destination.disabled=submitting;$('#chat-workspace').disabled=!!draft.lockWorkspace||submitting;};
   const workspace=()=>context.workspaces.find(w=>w.id===$('#chat-workspace').value);
   const folders=()=>{const w=workspace();return [...new Set([w.cwd,...w.additionalDirectories,...added])];};
   const updateRoots=()=>{$('#chat-roots').value=folders().filter(p=>p!==$('#chat-cwd').value).join('\n');$('#chat-context')?.updatePreview?.();};
   const drawFolders=()=>{const w=workspace(),paths=folders(),selected=$('#chat-cwd').value;$('#chat-cwd').innerHTML=paths.map(p=>`<option value="${escape(p)}">${escape(p)}</option>`).join('');$('#chat-cwd').value=paths.includes(selected)?selected:w.cwd;$('#chat-folder-list').innerHTML=paths.map(p=>`<li><span>${escape(p)} <small>${added.includes(p)?'Added for this chat':'Workspace folder'}</small></span>${added.includes(p)?`<button data-remove-chat-folder="${escape(p)}" aria-label="Remove added folder">Remove</button>`:''}</li>`).join('');dialog.querySelectorAll('[data-remove-chat-folder]').forEach(button=>button.onclick=()=>{const p=button.dataset.removeChatFolder;if($('#chat-cwd').value===p)$('#chat-folder-status').textContent='Starting folder reset to the workspace default.';added=added.filter(x=>x!==p);drawFolders();});updateRoots();};
   $('#chat-add-folder').onclick=async()=>{try{if(!window.desktop?.choosePaths)throw new Error('Open the desktop app to choose additional folders.');const paths=await window.desktop.choosePaths({kind:'folder',multiple:true});if(!alive())return;added=[...new Set([...added,...paths.filter(p=>!folders().includes(p))])];drawFolders();}catch(error){toast(error.message);}};
   if(previewEnabled(state)){const label=document.createElement('label');label.innerHTML='Project<select id="'+prefix+'-project"></select>';$('#chat-workspace').closest('.new-chat-grid').append(label);const fill=()=>{const selected=draft.projectId||workspaceProjectsCatalog(state).defaultProjectIds?.[$('#chat-workspace').value];$('#chat-project').innerHTML=(workspaceProjectsCatalog(state).projects||[]).filter(p=>p.workspaceId===$('#chat-workspace').value).map(p=>`<option value="${escape(p.id)}" ${p.id===selected?'selected':''}>${escape(p.name)}</option>`).join('');$('#chat-project').disabled=!!draft.projectId;};fill();$('#chat-workspace').addEventListener('change',fill);}
-  $('#chat-workspace').onchange=async()=>{try{const id=$('#chat-workspace').value;context=state.data.context=await api('/api/context?workspaceId='+encodeURIComponent(id));if(!alive()||$('#chat-workspace').value!==id)return;const defaults=state.data.context.workspaces.find(w=>w.id===id)?.defaults||{};$('#chat-context').outerHTML=contextPicker(defaults.selectedIds||[],prefix,{...defaults,workspaceId:id,catalog:()=>context});bindContextPicker(prefix,{catalog:()=>context,setCatalog:value=>context=value,workspace:()=>({id:$('#chat-workspace').value,cwd:$('#chat-cwd').value,additionalDirectories:lines($('#chat-roots').value)})});$('#chat-cwd').value='';added=[];drawFolders();}catch(e){toast(e.message);}};$('#chat-cwd').onchange=updateRoots;
-  bindContextPicker(prefix,{catalog:()=>context,setCatalog:value=>context=value,workspace:()=>({id:$('#chat-workspace').value,cwd:$('#chat-cwd').value,additionalDirectories:lines($('#chat-roots').value)})});drawFolders();
+  const pickerOptions={catalog:()=>context,setCatalog:value=>context=value,retainSelection:true,workspace:()=>({id:$('#chat-workspace').value,cwd:$('#chat-cwd').value,additionalDirectories:lines($('#chat-roots').value)}),refresh:()=>{if(!workspaceLoading&&!submitting)return contextRecovery.run();}};
+  $('#chat-workspace').onchange=async()=>{
+    const id=$('#chat-workspace').value, request=++workspaceRequest, previous=context.workspaceId||profile.id;
+    workspaceLoading=true;contextRecovery.scopeChanged();validate();
+    try{
+      const next=await api('/api/context?workspaceId='+encodeURIComponent(id));
+      if(!alive()||request!==workspaceRequest||$('#chat-workspace').value!==id)return;
+      context=next;
+      const defaults=context.workspaces.find(w=>w.id===id)?.defaults||{};
+      $('#chat-context').outerHTML=contextPicker(defaults.selectedIds||[],prefix,{...defaults,workspaceId:id,catalog:()=>context,retainSelection:true});
+      bindContextPicker(prefix,pickerOptions);$('#chat-cwd').value='';added=[];drawFolders();
+    }catch(error){if(alive()&&request===workspaceRequest){$('#chat-workspace').value=previous;contextRecovery.scopeChanged();toast(error.message);}}
+    finally{if(request===workspaceRequest){workspaceLoading=false;validate();}}
+  };$('#chat-cwd').onchange=updateRoots;
+  bindContextPicker(prefix,pickerOptions);drawFolders();
   $('.new-chat-toolbar').append($('#dialog-submit'));$('.new-chat-submit')?.remove();
   const picker=mountAttachmentPicker({key:attachmentKey,host:$('#chat-attachments'),textarea:$('#chat-prompt'),provider:()=>$('#chat-provider').value,mediaTypes:state.data.attachmentMediaTypes||{},notify:toast,onChange:validate});
   mountFileReferenceDraft({key:attachmentKey,ownerId:'local',host:$('#chat-attachments'),textarea:$('#chat-prompt'),onChange:validate,notify:toast});
   mountNewChatComposer(dialog.querySelector(".new-chat-composer"));
+  contextRecovery=mountNewChatContext({composer:dialog.querySelector('.new-chat-composer'),surface,ownerId:state.data.hostId||'local',alive,active:()=>surface?.active()??alive(),selection:contextFields,refresh:args=>api('/api/chat/context/refresh',args),accept:result=>{if(result.catalog)$('#chat-context').updateCatalog(result.catalog);surface?.capture();},picker:()=>$('#chat-context'),toast,changed:validate});validate();
   // Restore the model before populating its live controls, then restore saved
   // mode/effort values against those populated options. Empty pre-catalog selects
   // cannot accept the saved values, and must not erase them during restoration.
@@ -1352,14 +1417,28 @@ async function chatDialog(onCreated=null,guard=()=>{},draft={},surface=null) {
   $('#chat-model').addEventListener('change',validate);$('#chat-prompt').addEventListener('input',validate);
   // Project navigation is shared with production; only the actual isolated
   // preview offers its isolated provider configuration.
-  if(state.data?.desktopPreview?.enabled){for(const option of [...$('#chat-provider').options])if(!['codex','mtplx','openrouter','rehearsal'].includes(option.value))option.remove();$('#chat-provider').value=draft.form?.provider||'codex';}
-
   const providerInput=$('#chat-provider'),routeInput=document.createElement('select');
+  for(const id of new Set([...Object.keys(state.data.providerStatuses||{}),draft.form?.provider])){
+    if(id&&id!=='local-process'&&![...providerInput.options].some(option=>option.value===id))providerInput.add(new Option(pickerProviderName(id),id));
+  }
+  if(state.data?.desktopPreview?.enabled){
+    for(const option of [...providerInput.options])if(!['','codex','mtplx','openrouter','rehearsal',draft.form?.provider].includes(option.value))option.remove();
+    const preferences=state.data.settings.preferences?.providerPicker;
+    providerInput.value=draft.form?.provider||(providerPickerShows('codex',state.data.providerStatuses?.codex,preferences)?'codex':'');
+  }
   routeInput.id=prefix+'-provider-route';routeInput.setAttribute('aria-label','Provider');
   // Route availability is recomputed from the latest provider statuses so a sign-in
   // completed elsewhere (for example in the Engine Room) unlocks this open draft.
   let routeChoices=[];
-  const drawRoutes=(selected=routeInput.value)=>{routeChoices=inferenceProviderChoices(state.data.providerStatuses||{}, {ownerLabel:computerName(state.data.hostName),ownerId:state.data.hostId||state.data.remote?.hostId||'',selected}).filter(choice=>[...providerInput.options].some(option=>option.value===choice.provider));routeInput.innerHTML='<option value="">Select provider first</option>'+routeChoices.map(choice=>`<option value="${escape(choice.id)}">${escape(choice.label)}${choice.available?'':' · unavailable'}</option>`).join('');if(routeChoices.some(choice=>choice.id===selected))routeInput.value=selected;};
+  const drawRoutes=(selected=routeInput.value)=>{
+    routeChoices=inferenceProviderChoices(state.data.providerStatuses||{}, {ownerLabel:computerName(state.data.hostName),ownerId:state.data.hostId||state.data.remote?.hostId||'',selected,preferences:state.data.settings.preferences?.providerPicker}).filter(choice=>[...providerInput.options].some(option=>option.value===choice.provider));
+    routeInput.innerHTML='<option value="">'+(routeChoices.length?'Select provider first':'No providers shown')+'</option>'+routeChoices.map(choice=>`<option value="${escape(choice.id)}">${escape(choice.label)}${choice.available?'':' · unavailable'}</option>`).join('');
+    routeInput.title=routeChoices.length?'':emptyProviderPicker;
+    const status=$('#chat-catalog-status');
+    if(!routeChoices.length)status.textContent=emptyProviderPicker;
+    else if(status.textContent===emptyProviderPicker)status.textContent='';
+    if(routeChoices.some(choice=>choice.id===selected))routeInput.value=selected;
+  };
   drawRoutes(draft.form?.['provider-route']||draft.form?.provider||'');
   const providerField=providerInput.closest('.model-field,label');providerInput.hidden=true;providerInput.after(routeInput);dialog.append(providerInput);if(providerField)providerField.hidden=false;
   const applyRoute=()=>{const choice=routeChoices.find(choice=>choice.id===routeInput.value),modelInput=$('#chat-model');modelInput.dataset.sourceHost=choice?.sourceHost||'';modelInput.dataset.sourceProvider=choice?.sourceProvider||'';modelInput.dataset.sourceUnavailable=String(choice?.available===false);providerInput.value=choice?.provider||'';return choice;};
@@ -1474,7 +1553,12 @@ function renderTextDocument(tab,markdown){
     pdfURL:()=>'/api/workspace-explorer/pdf?'+new URLSearchParams({...binding,file:markdown.relativePath}),
     externalLink:url=>openMessageLink(url,directory),
     open:async target=>{if(target.kind==='folder')throw Error('This link points to a folder. Open Files to browse it.');const value=await api('/api/workspace-explorer/preview',{...binding,file:target.path});const existing=state.tabs.find(row=>row.type==='markdown'&&row.parentId===tab.parentId&&(row.file||row.markdown?.file)===value.file);openTab({id:existing?.id||'markdown:'+value.file,type:'markdown',label:target.name,parentId:tab.parentId,workspaceId:binding.workspaceId,markdown:value});},
-    onError:error=>toast(error.message)});
+    onRetry:()=>{
+      if(state.tab!==tab.id)return;
+      disposeTextDocument?.();disposeTextDocument=null;delete main.dataset.textDocument;
+      tab.markdown={file:markdown.file,workspaceId:binding.workspaceId};
+      void renderMarkdown();
+    },onError:error=>toast(error.message)});
   disposeTextDocument=()=>{const position=view.position(),draft=view.draft();if(position)tab.documentState={file:markdown.relativePath,...position,...(draft?{draft}:{})};view.dispose();saveWorkspace();};
 }
 async function renderMarkdown() {
@@ -1553,24 +1637,36 @@ function scopeParent(scope){
  const visible=new Set();let current=state.tabs.find(tab=>tab.id===state.tab);while(current&&!visible.has(current.id)){visible.add(current.id);current=state.tabs.find(tab=>tab.id===current.parentId);}
  return matches.find(tab=>tab.id===scope.parentId)||matches.find(tab=>visible.has(tab.id))||matches.find(tab=>!tab.parentId)||matches[0];
 }
+function sharedBrowserId(tab){
+  return tab.preview||tab.incognito||tab.info?.incognito ? null : tab.contentTabId||tab.id;
+}
 function sharedBrowserDescriptor(tab){
-  if(tab.incognito||tab.info?.incognito)return null;
+  const id=sharedBrowserId(tab);
+  if(!id)return null;
   const info=tab.info||tab,title=tab.customTitle||tab.label||tab.title||'New tab',browserURL=tab.remotePreviewURL||info.sharedURL||info.url||tab.url||'',entry=info.history?.entries?.[info.history.index];
   const privateLocal=info.privateLocal||syncableTabURL(browserURL)===null;
   const url=privateLocal?(syncableTabURL(entry?.url||'')||tab.lastSharedURL||''):browserURL;
   const sharedTitle=privateLocal?(tab.customTitle||entry?.title||tab.lastSharedTitle||'New tab'):title;
   if(!privateLocal){tab.lastSharedURL=url;tab.lastSharedTitle=sharedTitle;}
-  return {id:tab.contentTabId||tab.id,type:'browser',...(tab.newChatDraft?{setup:{kind:tab.newChatDraft.chatType==='internet'?'internet':'chat'}}:{}),...contentTabMetadata({...tab,...info,hidden:tab.hidden}),navigationPending:info.navigationPending===true||tab.pendingOpen===true,title:sharedTitle,...(tab.customTitle?{customTitle:tab.customTitle}:{}),profileId:info.profileId||tab.profileId||'default',url,...(info.history?{history:info.history}:{})};
+  return {id,type:'browser',...(tab.newChatDraft?{setup:{kind:tab.newChatDraft.chatType==='internet'?'internet':'chat'}}:{}),...contentTabMetadata({...tab,...info,hidden:tab.hidden}),navigationPending:info.navigationPending===true||tab.pendingOpen===true,title:sharedTitle,...(tab.customTitle?{customTitle:tab.customTitle}:{}),profileId:info.profileId||tab.profileId||'default',url,...(info.history?{history:info.history}:{})};
 }
 async function descriptorFor(tab,parent){
   if(tab.type==='unavailable')return {...tab.unavailableDescriptor,...contentTabMetadata(tab),title:tab.customTitle||tab.label||tab.unavailableDescriptor.title};
   if(tab.preview)return null;
-  const title=tab.customTitle||tab.label||tab.title||'New tab',named={...contentTabMetadata(tab),...(tab.customTitle?{customTitle:tab.customTitle}:{})};
   if(tab.type==='browser'||tab.browserId)return sharedBrowserDescriptor(tab);
+  const title=tab.customTitle||tab.label||tab.title||'New tab',named={...contentTabMetadata(tab),...(tab.customTitle?{customTitle:tab.customTitle}:{})};
   if(['workspace','main'].includes(parent?.type)&&['run','remote-run'].includes(tab.type)&&(!tab.hostId||tab.hostId===parent?.hostId))return {id:'chat:'+(tab.runId||tab.id),type:'chat',chatId:tab.runId||tab.id,title,navigationPending:tab.pendingOpen===true,...named};
   if(tab.type==='terminal'&&tab.terminal?.id)return tab.clientTerminalView?null:{id:'terminal:'+tab.terminal.id,type:'terminal',terminalId:tab.terminal.id,title,...named};
   if(tab.type==='remote-document'){if(tab.hostId&&parent?.hostId!==tab.hostId)return null;return {id:'document:'+tab.documentId,type:'document',title,...named,documentId:tab.documentId,...(tab.runId?{chatId:tab.runId}:{}),mediaType:tab.mediaType||'text/markdown'};}
-  if(tab.type==='markdown'&&['run','workspace','main','team'].includes(parent?.type)){const file=tab.markdown?.file||tab.file;if(!file)return null;const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode((parent.type==='workspace'?(parent.projectId?'project:'+parent.projectId:'workspace:'+parent.workspaceId):parent.type==='main'?'main':parent.type==='team'?'team':parent.runId||parent.id)+'\0'+file));const documentId=tab.contentTabId?.startsWith('document:')?tab.contentTabId.slice(9):[...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');tab.contentTabId='document:'+documentId;return {id:'document:'+documentId,type:'document',title,...named,documentId,...(tab.associationChatId?{chatId:tab.associationChatId}:{}),mediaType:/\.html?$/i.test(file)?'text/html':'text/markdown'};}
+  if(tab.type==='markdown'&&['run','workspace','main','team'].includes(parent?.type)){
+    const file=tab.markdown?.file||tab.file;if(!file)return null;
+    if(!tab.contentTabId?.startsWith('document:')){
+      const scope=parent.type==='workspace'?(parent.projectId?'project:'+parent.projectId:'workspace:'+parent.workspaceId):parent.type==='main'?'main':parent.type==='team'?'team':parent.runId||parent.id;
+      const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(scope+'\0'+file));
+      if(!tab.contentTabId?.startsWith('document:'))tab.contentTabId='document:'+Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+    }
+    return {id:tab.contentTabId,type:'document',title,...named,documentId:tab.contentTabId.slice(9),...(tab.associationChatId?{chatId:tab.associationChatId}:{}),mediaType:/\.html?$/i.test(file)?'text/html':'text/markdown'};
+  }
   return null;
 }
 const contentTabSync=createTabSynchronizer({navigation:true,explicitCloseOnly:true,syncOrder:scope=>!scope.hostId,pendingStorage:desktopWindowId==='main'?localStorage:{getItem:key=>localStorage.getItem('window:'+desktopWindowId+':'+key),setItem:(key,value)=>localStorage.setItem('window:'+desktopWindowId+':'+key,value),removeItem:key=>localStorage.removeItem('window:'+desktopWindowId+':'+key)},
@@ -1599,9 +1695,11 @@ const contentTabSync=createTabSynchronizer({navigation:true,explicitCloseOnly:tr
   acknowledge:async(scope,descriptors)=>{
     const parent=scopeParent(scope);if(scope.scope!=='team'&&(!parent||parent.connectionPaused))return;
     const list=scope.scope==='team'?teamState().tabs:state.tabs.filter(tab=>!tab.connectionPaused&&tab.parentId===parent.id);
+    const savedById=new Map(descriptors.map(item=>[item.id,item]));
     for(const tab of list){
       if(tab.type!=='browser'||tab.remotePreviewURL||tab.restoreFailed)continue;
-      const current=await descriptorFor(tab,scope.scope==='team'?{type:'team',id:null}:parent),descriptor=descriptors.find(item=>item.id===current?.id);
+      if(!(tab.info||tab).navigationPending&&!tab.pendingOpen)continue;
+      const current=await descriptorFor(tab,parent),descriptor=savedById.get(current?.id);
       if(!acknowledgesBrowserNavigation(current,descriptor))continue;
       const info=await window.desktop.browser({action:'apply-history',id:tab.browserId||tab.id,url:descriptor.url,history:descriptor.history,title:descriptor.history.entries[descriptor.history.index]?.title||descriptor.title,expectedURL:current.url,expectedEntryId:current.history.currentEntryId});
       if(tab.info)tab.info=info;else Object.assign(tab,{url:info.url,history:info.history,nativeTitle:info.title,navigationPending:info.navigationPending});
@@ -1612,18 +1710,41 @@ const contentTabSync=createTabSynchronizer({navigation:true,explicitCloseOnly:tr
     const parent=scopeParent(scope);if(scope.scope!=='team'&&(!parent||parent.connectionPaused))return;
     applyingContentTabs++;let changed=false;
     try{
-      const list=scope.scope==='team'?teamState().tabs:state.tabs.filter(tab=>!tab.connectionPaused&&tab.parentId===parent.id);
+      const list=scope.scope==='team'?[...teamState().tabs]:state.tabs.filter(tab=>!tab.connectionPaused&&tab.parentId===parent.id);
       const ids=new Set(descriptors.map(tab=>tab.id));
-      const descriptorId=async tab=>scope.scope==='team'?(tab.contentTabId||tab.id):(await descriptorFor(tab,parent))?.id;
+      const descriptorId=tab=>{
+        if(scope.scope==='team')return tab.contentTabId||tab.id;
+        if(tab.type==='browser')return sharedBrowserId(tab);
+        return descriptorFor(tab,parent).then(value=>value?.id);
+      };
+      const local=await indexContentTabViews(list,descriptorId);
+      const capturedById=new Map(captured.map(item=>[item.id,item]));
+      const preservedNavigation=new Set(preservedNavigationIds);
       const preserved=new Set(preservedIds),order=ids=>contentTabOrder(ids.filter(id=>!preserved.has(id)));
-      const currentIds=[];if(!scope.hostId)for(const tab of list)currentIds.push(await descriptorId(tab));
-      const currentOrder=order(currentIds),orderChangedDuringRequest=currentOrder.join('\0')!==order(captured.map(tab=>tab.id)).join('\0');
-      const capturedIds=new Set(captured.map(item=>item.id));
-      for(const tab of list.slice()){const id=await descriptorId(tab);if(!shouldRemoveCapturedTab(id,ids,capturedIds,{membershipOnly,removedIds,preservedIds,pendingOpen:tab.pendingOpen===true}))continue;const currentDescriptor=await descriptorFor(tab,parent);if(scope.scope!=='team'&&tab.parentId!==parent.id)continue;if(['run','remote-run'].includes(tab.type))await releaseChatChildViews(tab);if((tab.type==='browser'||tab.browserId)&&!tab.restoreFailed)await window.desktop.browser({action:'close',presentationOnly:true,id:tab.browserId||tab.id});if(tab.type==='remote-document')forgetRemoteDocument(tab.id);if(scope.scope==='team'){if(teamState().active===tab.id)teamState().active=neighborAfterRemoval(teamState().tabs,tab);teamState().tabs=teamState().tabs.filter(item=>item!==tab);}else{const replacement=tabAfterClose(tab);if(state.tab===tab.id)state.tab=replacement;if(selectedChildren.get(parent.id)===tab.id)selectedChildren.set(parent.id,replacement);state.tabs=state.tabs.filter(item=>item!==tab);}changed=true;}
-      if(!membershipOnly)for(const descriptor of descriptors){let tab;for(const candidate of list){if(await descriptorId(candidate)===descriptor.id){tab=candidate;break;}}
+      const currentOrder=order(local.ids),orderChangedDuringRequest=currentOrder.join('\0')!==order([...capturedById.keys()]).join('\0');
+      for(const [index,tab] of list.entries()){
+        const id=local.ids[index];
+        if(!shouldRemoveCapturedTab(id,ids,capturedById,{membershipOnly,removedIds,preservedIds,pendingOpen:tab.pendingOpen===true}))continue;
+        if(await descriptorId(tab)!==id||scope.scope!=='team'&&tab.parentId!==parent.id)continue;
+        if(['run','remote-run'].includes(tab.type))await releaseChatChildViews(tab);
+        if((tab.type==='browser'||tab.browserId)&&!tab.restoreFailed)await window.desktop.browser({action:'close',presentationOnly:true,id:tab.browserId||tab.id});
+        if(tab.type==='remote-document')forgetRemoteDocument(tab.id);
+        if(scope.scope==='team'){
+          if(teamState().active===tab.id)teamState().active=neighborAfterRemoval(teamState().tabs,tab);
+          teamState().tabs=teamState().tabs.filter(item=>item!==tab);
+        }else{
+          const replacement=tabAfterClose(tab);
+          if(state.tab===tab.id)state.tab=replacement;
+          if(selectedChildren.get(parent.id)===tab.id)selectedChildren.set(parent.id,replacement);
+          state.tabs=state.tabs.filter(item=>item!==tab);
+        }
+        changed=true;
+      }
+      if(!membershipOnly)for(const descriptor of descriptors){
+        let tab=local.byId.get(descriptor.id)?.[0];
         // A tab closed/moved after the request snapshot must not be recreated
         // from that older owner response. Its close is published on the next pass.
-        if(!tab&&captured.some(item=>item.id===descriptor.id))continue;
+        if(!tab&&capturedById.has(descriptor.id))continue;
         if(!tab){if(descriptor.type==='browser'){const info=await window.desktop.browser({action:'create',contentTabId:descriptor.id,group:scope.scope==='team'?'team':'main',restore:true,mirror:true,unloaded:true,hidden:!!descriptor.hidden,parentId:parent?.id,profileId:descriptor.profileId||'default',url:scope.hostId&&isLoopbackPreview(descriptor.url)?'':descriptor.url,history:scope.hostId&&isLoopbackPreview(descriptor.url)?undefined:descriptor.history,title:descriptor.title,associationChatId:descriptor.associationChatId,persist:descriptor.persist,openedAt:descriptor.openedAt,lastTouchedAt:descriptor.lastTouchedAt,lastActivityAt:descriptor.lastActivityAt});if(!['team','main'].includes(scope.scope)&&!state.tabs.includes(parent)){await window.desktop.browser({action:'close',presentationOnly:true,id:info.id});return;}tab=scope.scope==='team'?{id:'team:'+crypto.randomUUID(),type:'browser',browserId:info.id,profileId:info.profileId||descriptor.profileId||'default',url:info.url,history:info.history,nativeTitle:info.title,title:descriptor.title,loaded:false}:{id:info.id,type:'browser',label:descriptor.title,parentId:parent.id,info};}
           else if(descriptor.type==='chat'&&['workspace','project','main'].includes(scope.scope))tab={id:parent.id?parent.id+':chat:'+descriptor.chatId:descriptor.chatId,type:scope.hostId?'remote-run':'run',...(scope.hostId?{hostId:scope.hostId}:{}),runId:descriptor.chatId,parentId:parent.id,label:descriptor.title};
           else if(descriptor.type==='terminal')tab={id:(parent.id||'main')+':terminal:'+descriptor.terminalId,type:'terminal',...(scope.hostId?{hostId:scope.hostId}:{}),parentId:parent.id,label:descriptor.title,terminal:{id:descriptor.terminalId}};
@@ -1645,7 +1766,7 @@ const contentTabSync=createTabSynchronizer({navigation:true,explicitCloseOnly:tr
         // Preserve edits made while the request was in flight; they are sent next.
         if(tab.pendingOpen){delete tab.pendingOpen;changed=true;}
         const current=await descriptorFor(tab,parent);
-        const initial=captured.find(item=>item.id===descriptor.id);
+        const initial=capturedById.get(descriptor.id);
         if(initial&&JSON.stringify(current)!==JSON.stringify(initial))continue;
         if(descriptor.type==='browser'){
           const info=tab.info||tab;
@@ -1662,13 +1783,13 @@ const contentTabSync=createTabSynchronizer({navigation:true,explicitCloseOnly:tr
           // Hydrate every retained local alias, including a newly materialized view.
           // Missing window metadata must not be published back as loss of origin.
           const binding=documentAssociationMetadata(descriptor);
-          for(const view of new Set([tab,...list.filter(view=>view.contentTabId===descriptor.id)]))if(view.type==='markdown'&&!view.associationChatId&&binding.associationChatId){Object.assign(view,binding);changed=true;}
+          for(const view of new Set([tab,...(local.byId.get(descriptor.id)||[])]))if(view.type==='markdown'&&!view.associationChatId&&binding.associationChatId){Object.assign(view,binding);changed=true;}
         }
         if(tab.hidden!==!!descriptor.hidden){await setTabVisibility(tab,!!descriptor.hidden);changed=true;}
         for(const field of ['openedAt','lastTouchedAt','lastActivityAt'])if(descriptor[field]&&tab[field]!==descriptor[field]){tab[field]=descriptor[field];changed=true;}
         if(descriptor.type==='browser'&&!!(tab.info?.persist||tab.persist)!==!!descriptor.persist){const info=await window.desktop.browser({action:'persist',id:tab.browserId||tab.id,enabled:!!descriptor.persist,passive:true});if(tab.info)tab.info=info;else tab.persist=!!descriptor.persist;changed=true;}
         if((tab.customTitle||tab.label||tab.title)!==descriptor.title||tab.customTitle!==descriptor.customTitle){tab.customTitle=descriptor.customTitle;if(scope.scope==='team')tab.title=descriptor.title;else tab.label=descriptor.title;changed=true;}
-        if(descriptor.type==='browser'&&!preservedNavigationIds.includes(descriptor.id)&&!tab.remotePreviewURL&&(JSON.stringify(normalizeContentTabHistory(tab.info?.history||tab.history))!==JSON.stringify(normalizeContentTabHistory(descriptor.history))||(tab.info?.sharedURL||tab.sharedURL||tab.info?.url||tab.url||'')!==descriptor.url||((tab.info?.loaded===false||tab.loaded===false)&&(tab.info?.title||tab.nativeTitle||tab.title)!==(descriptor.history?.entries[descriptor.history.index]?.title||descriptor.title)))){
+        if(descriptor.type==='browser'&&!preservedNavigation.has(descriptor.id)&&!tab.remotePreviewURL&&(JSON.stringify(normalizeContentTabHistory(tab.info?.history||tab.history))!==JSON.stringify(normalizeContentTabHistory(descriptor.history))||(tab.info?.sharedURL||tab.sharedURL||tab.info?.url||tab.url||'')!==descriptor.url||((tab.info?.loaded===false||tab.loaded===false)&&(tab.info?.title||tab.nativeTitle||tab.title)!==(descriptor.history?.entries[descriptor.history.index]?.title||descriptor.title)))){
           const localURL=tab.info?.url||tab.url||'';
           const discardPending=discardPendingNavigation&&discardPendingIds.includes(descriptor.id);
           if((tab.info?.privateLocal||tab.privateLocal||localURL&&syncableTabURL(localURL)===null)&&!discardPending)continue;
@@ -1676,22 +1797,24 @@ const contentTabSync=createTabSynchronizer({navigation:true,explicitCloseOnly:tr
           if(tab.info)tab.info=info;else Object.assign(tab,{url:info.url,history:info.history,nativeTitle:info.title});changed=true;
         }
       }
-      if(!scope.hostId){
-        const full=scope.scope==='team'?teamState().tabs:state.tabs;
-        const relevant=[];for(const tab of full)if(scope.scope==='team'||tab.parentId===parent.id){const id=await descriptorId(tab);if(ids.has(id))relevant.push({tab,id});}
-        // Older sessions can contain distinct local views for one shared descriptor.
-        // Keep every view in stable local order; one descriptor must not erase an alias.
-        const ordered=descriptors.flatMap(item=>relevant.filter(entry=>entry.id===item.id).map(entry=>entry.tab));const positions=full.map((tab,index)=>relevant.some(entry=>entry.tab===tab)?index:-1).filter(index=>index>=0);
-        // Native commands above yield to clicks, drags and other scope updates. Check
-        // again immediately before replacement so a late user reorder cannot be undone.
-        const latestOrder=[];for(const tab of full)if(scope.scope==='team'||tab.parentId===parent.id){const id=await descriptorId(tab);if(id)latestOrder.push(id);}
-        const orderChangedDuringApply=order(latestOrder).join('\0')!==order(currentOrder.filter(id=>ids.has(id)).concat(descriptors.filter(item=>!currentOrder.includes(item.id)).map(item=>item.id))).join('\0');
-        if(!orderChangedDuringRequest&&!orderChangedDuringApply&&positions.some((position,index)=>full[position]!==ordered[index])){
-          positions.forEach((position,index)=>full[position]=ordered[index]);
-          // Files is a window-local view. The owner orders the published documents
-          // and has no Files descriptor to represent this local insertion anchor.
-          for(const tab of ordered)if(tab.filePlacementAnchor)placeTabAfter(full,tab.id,tab.filePlacementAnchor);
-          changed=true;
+      if(!scope.hostId&&!orderChangedDuringRequest){
+        const allTabs=()=>scope.scope==='team'?teamState().tabs:state.tabs;
+        const inScope=tab=>scope.scope==='team'||tab.parentId===parent.id;
+        const views=allTabs().filter(inScope),ending=await indexContentTabViews(views,descriptorId);
+        // Native calls and resolving a legacy document ID can yield to a local move.
+        const full=allTabs(),latest=full.filter(inScope);
+        const stable=latest.length===views.length&&latest.every((view,index)=>view===views[index]);
+        const previousIds=new Set(currentOrder);
+        const expected=currentOrder.filter(id=>ids.has(id)).concat(descriptors.filter(tab=>!previousIds.has(tab.id)).map(tab=>tab.id));
+        if(stable&&order(ending.ids).join('\0')===order(expected).join('\0')){
+          // All local aliases of an owner tab keep their relative order.
+          const ordered=descriptors.flatMap(tab=>ending.byId.get(tab.id)||[]),members=new Set(ordered);
+          const positions=[];for(const [index,tab] of full.entries())if(members.has(tab))positions.push(index);
+          if(positions.length===ordered.length&&positions.some((position,index)=>full[position]!==ordered[index])){
+            positions.forEach((position,index)=>full[position]=ordered[index]);
+            for(const tab of ordered)if(tab.filePlacementAnchor)placeTabAfter(full,tab.id,tab.filePlacementAnchor);
+            changed=true;
+          }
         }
       }
       if(changed){saveWorkspace();renderTabs();renderChatSubtabs();void refreshMountedWorkspaceTabs().catch(error=>console.debug('Tab list refresh:',error.message));if(state.page==='team'&&state.tab==='overview')renderTeamTools({preserveBrowser:true});}
@@ -1958,9 +2081,11 @@ async function swipeTab(direction,browserId=null){
   const team=browserId&&ownsTeamBrowser(browserId)?teamState().tabs.find(tab=>tab.browserId===browserId):null;
   const tab=team||state.tabs.find(tab=>tab.id===(browserId||state.tab));
   if(browserId&&!team&&state.tab!==browserId)return;
+  const origin=swipeSelection();
   tabSwipeBusy=true;tabSwipeInput?.suppress();
   try {
     const browserInfo=tab?.type==='browser'||team?(await window.desktop.browser({action:'list'})).find(info=>info.id===(team?.browserId||tab.id)):null;
+    if(swipeSelection()!==origin)return;
     if(direction==='forward'){
       if(browserInfo?.canGoForward){await window.desktop.browser({action:'forward',id:browserInfo.id});return;}
       const saved=swipeClosedTabs.at(-1);if(!saved)return;
@@ -1982,9 +2107,21 @@ async function swipeTab(direction,browserId=null){
   }catch(error){toast(error.message);}
   finally{tabSwipeBusy=false;void window.desktop?.browser({action:'swipe-reopen',enabled:swipeClosedTabs.length>0}).catch(()=>{});}
 }
-if(window.desktop)tabSwipeInput=installTabSwipe({selection:swipeSelection,available:direction=>!tabSwipeBusy&&(direction==='forward'?(swipeClosedTabs.length>0||state.tabs.find(tab=>tab.id===state.tab)?.info?.canGoForward):['run','remote-run','browser'].includes(state.tabs.find(tab=>tab.id===state.tab)?.type)),navigate:swipeTab});
+if(window.desktop)tabSwipeInput=window.proteusTabSwipe?.install({
+  selection:swipeSelection,
+  available(direction){
+    const tab=state.tabs.find(item=>item.id===state.tab);
+    return !tabSwipeBusy&&(direction==='forward' ? swipeClosedTabs.length>0||Boolean(tab?.info?.canGoForward) : ['run','remote-run','browser'].includes(tab?.type));
+  },
+  label(direction){
+    const info=state.tabs.find(item=>item.id===state.tab)?.info;
+    return direction==='back' ? (info?.canGoBack?'Back':'Close tab') : (info?.canGoForward?'Forward':'Reopen tab');
+  },
+  navigate:swipeTab
+});
 function renderTabs() {
   if(!state.data)return; // Early profile/browser callbacks wait for the first owner state.
+  tabSwipeInput?.checkSelection();
   const signature=JSON.stringify([browserProfileMenu(),state.tab,visibleRootTabs().map(tab=>[tab.id,tab.type,browserLabel(tab),tab.info?.url,browserTabIcon(tab.info,escape),tab.info?.audioPlaying,tab.info?.audioMuted]),state.tabs.find(tab=>tab.id===state.tab)?.parentId]);
   if($('#tabs').dataset.signature===signature)return;
   $('#tabs').dataset.signature=signature;
@@ -1994,7 +2131,7 @@ function renderTabs() {
   $('#tabs').innerHTML=brand+'<div class="tab-list">'+visibleRootTabs().map(tab=>`<div data-tab-container="${escape(tab.id)}" ${tab.linkedInsertion?'data-linked-insertion':''} class="tabitem ${state.tab===tab.id||(previewEnabled(state)?previewTopId(state.tabs.find(active=>active.id===state.tab),state):state.tabs.find(active=>active.id===state.tab)?.parentId)===tab.id?'selected':''}"><button data-tab="${escape(tab.id)}" title="${escape(tab.info?.url || tab.label)}">${navigationIcon(tab.type==='reminder'?reminderIcon:tab.type==='scratch'?scratchIcon:tab.type==='workspace'?workspaceIcon:tab.type==='browser' ? browserTabIcon(tab.info,escape) : (['run','remote-run'].includes(tab.type)||(tab.type==='overview'&&state.page==='runs'))?pairedBubbles:tab.type==='team'?'☷':tab.type==='engine'||(tab.type==='overview'&&state.page==='engine')?'⚙':tab.type==='files'?fileIcon('folder'):tab.type==='markdown'?'▤':tab.type==='life'?'♡':tab.type==='terminal'?'⌘':'◷')} &nbsp;${escape(browserLabel(tab))}</button>${tab.type==='browser'?browserAudioIcon(tab.info):''}${`<button class="tabclose" aria-label="Close ${escape(tab.label || 'tab')}" data-close="${escape(tab.id)}">${tabCloseIcon}</button>`}</div>`).join('')+'</div><div class="tab-actions"><button id="all-tabs-overview" class="tab-create" aria-label="App tab overview" title="App tab overview">'+tabOverviewIcon+'</button><details id="tab-add-menu" class="tab-add-menu"><summary class="tab-create" aria-label="Add tab" title="Add tab">'+tabAddIcon+'</summary><div class="tab-add-options">'+addTabMenuItems('main')+'</div></details></div>';
   if(linuxWindowChrome.html){$('#tabs').insertAdjacentHTML('afterbegin',linuxWindowChrome.html);linuxWindowChrome.mount($('#tabs'));}
   if(state.data.desktopPreview?.enabled)$('#topbar-home strong').textContent='Proteus Preview';
-  if(!window.desktop?.windowPreview)$('#topbar-home').onclick=()=>navigate('home');$('#all-tabs-overview').onclick=()=>void showBrowserOverview('main');
+  if(!window.desktop?.windowPreview)$('#topbar-home').onclick=()=>navigate('home');$('#all-tabs-overview').onclick=()=>void showBrowserOverview('main');installNotificationButton($('#all-tabs-overview'));
   const list=$('#tabs .tab-list');if(list){list.scrollLeft=tabScrollLeft;revealNewTabs(list,'main','.tabitem',node=>node.dataset.tabContainer);list.onscroll=()=>{tabScrollLeft=list.scrollLeft;};cleanupMainEdges=bindTabEdges(list);bindTabReorder(list,'.tabitem',node=>node.dataset.tabContainer,(source,target,after)=>reorderVisibleTabs(source,target,after));}
 
   $('#tabs').querySelectorAll('[data-tab-container]').forEach(item=>item.onclick=event=>{if(event.target.closest('[data-close]'))return;state.tab=restoreTabSelection(state.tabs,item.dataset.tabContainer,selectedChildren,{projects:previewEnabled(state)});const tab=state.tabs.find(t=>t.id===state.tab);if(!tab)return;if(!previewEnabled(state))tab.lastTouchedAt=new Date().toISOString();if(tab.type==='schedule')schedule(tab.id);else if(tab.type==='browser')selectBrowserTab(tab.info);else render();});
@@ -2342,6 +2479,34 @@ async function manageWorkspaceTab(action,id,placement){const tab=state.tabs.find
 }else if(['up','down'].includes(action)){const siblings=state.tabs.filter(item=>item.parentId===tab.parentId),index=siblings.indexOf(tab),other=siblings[index+(action==='up'?-1:1)];if(other){const a=state.tabs.indexOf(tab),b=state.tabs.indexOf(other);[state.tabs[a],state.tabs[b]]=[state.tabs[b],state.tabs[a]];}}saveWorkspace();renderTabs();renderChatSubtabs();}
 function selectedText(){return window.getSelection()?.toString()||'';}
 function selectContents(node){const range=document.createRange();range.selectNodeContents(node);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);}
+let editableLookup;
+function desktopLookupOrigin(event,target) {
+  const page=state.page, selected=state.tab, group=target.closest('.team-main')?'team':'main';
+  const team=group==='team'?teamState():null;
+  const anchor=target.closest('[data-tab-container],[data-chat-subtab],[data-team-tab]');
+  const id=team ? anchor?.dataset.teamTab||team.active : anchor?.dataset.tabContainer||anchor?.dataset.chatSubtab||selected;
+  const view=(team?.tabs||state.tabs).find(tab=>tab.id===id);
+  const feature=!team&&(featureContentTabs?.owner(id)||(['reminders','scratchpad'].includes(page)?page:null));
+  const parentId=!team&&(view?.parentId||(view?.type==='workspace'?view.id:null));
+  const info=view?.info||view;
+  const valid=()=>view ? (team?teamState().tabs:state.tabs).some(tab=>tab.id===id&&!tab.hidden&&!tab.navigationClosed) : state.tab===selected&&state.page===page;
+  return {valid,search:async url=>{
+    const created=await window.desktop.browser({action:'create',url,explicitParent:true,group,parentId:parentId||null,profileId:info?.profileId,incognito:info?.incognito===true});
+    if (!valid()) {await window.desktop.browser({action:'close',id:created.id});return;}
+    if (team) {selectTeamBrowser(created,id,{created:true});openFeatureTab('team');return;}
+    if (feature) {
+      const tab=state.tabs.find(item=>item.id===created.id)||{id:created.id,type:'browser',label:created.title||'Google',info:created,pendingOpen:true};
+      if(!state.tabs.includes(tab))state.tabs.push(tab);
+      featureContentTabs.adopt(feature,tab);state.page=featurePage(feature);openTab(tab,id);
+      return;
+    }
+    selectBrowserTab(created,id,{created:true});
+  }};
+}
+if(window.desktop?.browser) {
+  installLookupMenus({captureOrigin:desktopLookupOrigin,menu:(event,items)=>showContextMenu(event,items,toast),nativeEdits:true});
+  document.addEventListener('contextmenu',event=>{editableLookup=capturedLookup(event);},true);
+}
 async function openContextLink(href,external=false,origin={}){if(parseChatLink(href))return openChatLink(href);const url=new URL(href,location.href);if(!['https:','http:'].includes(url.protocol))throw new Error('Only HTTP and HTTPS links can open as browser tabs.');if(external){await window.desktop.openLink(url.href);return;}const {parentId,afterId,group,profileId}=origin;const info=await window.desktop.browser({action:'create',url:url.href,parentId,group,profileId});if(group==='team'){selectTeamBrowser(info,afterId);openFeatureTab('team');}else openTab({id:info.id,type:'browser',label:info.title||url.host,info,...(parentId?{parentId}:{})},afterId);}
 document.addEventListener('dblclick',event=>{
  const strip=event.target.closest('#tabs .tab-list,#chat-subtabs .chat-subtab-list');
@@ -2601,6 +2766,7 @@ async function refreshCurrentTab(){
  if(tab.type==='run'||tab.type==='workspace')await refresh(true);
 }
 window.desktop?.onBrowserAction?.(value=>{
+  if(value.type==='lookup-renderer'){if(editableLookup?.text===value.text)showLookup(editableLookup);editableLookup=null;return;}
   if(['select-tab','tab-swipe'].includes(value.type))projectFollower.human();
   if(value.type==='universal-search'){universalSearch.open();return;}
   if(value.type==='refresh-current-tab'){void refreshCurrentTab().catch(error=>toast(error.message));return;}
@@ -2615,7 +2781,7 @@ window.desktop?.onBrowserAction?.(value=>{
   else if(value.type==='select-tab')selectBrowserTab(value.info,value.afterId,{created:value.created===true});
   else if(value.type==='chat-link'){const parent=selectedChatParent();if(parent?.type==='workspace')void newWorkspaceChat(parent,false,value.url);else void chatDialog(null,()=>{},{prompt:value.url});}
   else if(value.type==='site-notification'){void refresh(true);}
-  else if(value.type==='site-permission'){if(state.data){state.data.attention=[...(state.data.attention||[]).filter(item=>item.id!==value.item.id),value.item];announceAttention();}}
+  else if(value.type==='site-permission'){if(state.data){state.data.attention=[...(state.data.attention||[]).filter(item=>item.id!==value.item.id),value.item];announceLiveAttention(value.item);announceAttention();}}
   else if(value.type==='load-error'){
     if(!value.notificationId)void recordBrowserIssue({kind:'load-error',tabId:value.id,...(value.logId?{logId:value.logId}:{}),title:'Browser page could not load',body:value.message}).catch(()=>{});
     toast({message:value.message,actions:[
@@ -2862,7 +3028,7 @@ initBrowserNotifications({api,refresh,notify:message=>toast(message),review:item
  if(!contentTabSync.hasConflict(scope)){await contentTabSync.sync(scope);if(!contentTabSync.hasConflict(scope))throw Error('This scope has no active history conflict. Its pending data was preserved; reopen the original tab to refresh its status.');}
  await contentTabSync.resolve(scope,preserve?{preserve:tabs=>preservePendingBrowserTabs(scope,tabs)}:undefined);
 },browser:async(id,action)=>{const tab=[...state.tabs,...teamState().tabs].find(tab=>tab.id===id||tab.browserId===id||tab.contentTabId===id);if(!tab)throw Error('This browser tab is no longer open in its original window.');const native=tab.browserId||tab.id;if(action==='reload'){await window.desktop.browser({action:'reload',id:native});return;}selectOverview({id:tab.id,team:teamState().tabs.includes(tab)});}});
-initAttention({state,api,toast,time,refresh,openLifeDestination:async target=>{if(target.kind!=='reminder')navigate('life');await openLifeDestination(target);},loadChats:loadChatsIndex,openBrowser:info=>openTab({id:info.id,type:'browser',label:info.title||'Browser',parentId:info.parentId,info}),chats:()=>attentionChats(state.data?.runs||[]),openChat:openIndexedChat,renderChats:container=>renderChatsIndex(true,true,{container}),connections:section=>navigate('engine',section),openPage:()=>navigate('attention')});
+initAttention({state,api,toast,time,refresh,openHistory:()=>navigate('engine','notifications'),openLifeDestination:async target=>{if(target.kind!=='reminder')navigate('life');await openLifeDestination(target);},loadChats:loadChatsIndex,openBrowser:info=>openTab({id:info.id,type:'browser',label:info.title||'Browser',parentId:info.parentId,info}),chats:()=>attentionChats(state.data?.runs||[]),openChat:openIndexedChat,renderChats:container=>renderChatsIndex(true,true,{container}),connections:section=>navigate('engine',section),openPage:()=>navigate('attention')});
 initChatsIndex({moveChat:moveChatToWorkspace,copyLink:copyChatLink,sendToWorkspace:sendChatToWorkspace,state,api,escape,toast,time,showDialog,openLocal:runTab,openRemote:openRemoteChat,onDeleted:reconcileDeletedChat,rename:renameChat,onIndexChanged:()=>{const running=$('[data-page="runs"] .count');if(running&&state.data)running.textContent=runningChats(state.data.runs);const count=$('[data-page="attention"] .count');if(count&&state.data)count.textContent=attentionItems().length;}});
 initTeamTools({renameContentTab,openTeamFiles:callback=>callback({...fileBrowserTab(),id:'files-view:'+crypto.randomUUID()}),renderTeamFiles:renderFileBrowser,closeTeamResource:async tab=>{if(tab.type==='scratch'){await disposeScratchTab(tab);}if(tab.type==='reminder'){const view=reminderViews.get(tab.id);if(view&&!view.controller.canClose())return false;view?.controller.destroy();reminderViews.delete(tab.id);}return true;},openTeamReminder:callback=>newReminderTab(null,callback),renderTeamReminder:renderReminderTab,openTeamScratch:callback=>newScratchTab(null,callback),renderTeamScratch:renderScratchTab,closeTeamMembership:async tab=>{const descriptor=await descriptorFor(tab,{type:'team',id:null});if(descriptor)contentTabSync.close({scope:'team',id:windowScopeId('team')},descriptor.id);},retryTeamUnavailable:async tab=>{const document=await api('/api/content-tabs',{action:'document',scope:'team',id:windowScopeId('team'),documentId:tab.unavailableDescriptor.documentId,metadataOnly:true});Object.assign(tab,{type:'markdown',file:document.file,markdown:document,label:tab.title});delete tab.unavailableDescriptor;delete tab.unavailableReason;saveWorkspace();renderTeamTools();},hideTeamBrowser:async tab=>{await setTabVisibility(tab,true);await saveWorkspace();},state,api,escape,toast,time,lines,showDialog,browserTarget,fillBrowserLogin,timezone:()=>state.data.settings.timezone,onChange:saveWorkspace,transferTeamTab:(tab,copy)=>transferTabDialog({...tab,id:tab.browserId||tab.id,type:tab.browserId?'browser':tab.type,label:tab.title,customTitle:tab.customTitle,info:{url:tab.url,agentControlling:tab.agentControlling}},copy,tab),openTeamTerminal:(callback,guard)=>openTerminalDialog(null,callback,guard),renderTeamRemoteDocument:(tab,container)=>renderRemoteDocument(tab,{container,active:()=>container.isConnected&&teamState().active===tab.id}),renderTeamAgentTerminal:async(tab,container)=>{await loadRunView(tab.runId);if(container.isConnected&&teamState().active===tab.id)renderAgentTerminal(container,localHistories.get(tab.runId));},renderTeamTerminal:renderTerminal,disposeTeamTerminal:disposeTerminalUi,openTeamMarkdown:(callback,guard)=>openMarkdownPicker('open',null,callback,guard),openTeamLink:async(source,cwd)=>{try{const kind=ProteusMarkdown.linkKind(source);if(kind==='web'){const info=await window.desktop.browser({action:'create',url:source,group:'team'});selectTeamBrowser(info);renderTeamTools();}else if(kind==='file'){const file=decodeURIComponent(new URL(source,'file://'+cwd.replace(/\/$/,'')+'/').pathname);if(/\.(md|markdown|base)$/i.test(file)){const markdown=await api('/api/markdown',{file});const tab={id:'markdown:'+file,type:'markdown',label:file.split('/').pop(),file,markdown};const current=teamState();const old=current.tabs.find(item=>item.id===tab.id);if(old)Object.assign(old,tab);else current.tabs.push(tab);current.active=tab.id;saveWorkspace();renderTeamTools();}else await window.desktop.openPath(file);}else if(kind==='mail'){await navigator.clipboard.writeText(source.slice(7));toast('Email address copied.');}}catch(error){toast(error.message);}}});
 initEngineRoom({openLifeDestination:async target=>{if(target.kind!=='reminder')openFeatureTab('life');await openLifeDestination(target);},showDialog,openRemoteChat,openUpdateChat:async run=>{await refresh();const current=state.data.runs.find(item=>item.id===run.id)||run;if(!previewEnabled(state)||!openPreviewChat(current))runTab(current);},openBrowser:info=>openTab({id:info.id,type:'browser',label:info.title||'Browser',info}),state,api,escape,toast,time,manageMcp,providers:renderProviders,connections:()=>renderRemote({api,escape,toast}),setup:renderSettings,resourceChanged:(action,id)=>{if(action==='close')state.tabs=state.tabs.filter(tab=>tab.id!==id);saveWorkspace();},openAccount:()=>window.desktop?.openExternal(new URL('/security',state.data.life?.websiteOrigin||'https://proteus.example').href)});

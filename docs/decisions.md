@@ -1,3 +1,33 @@
+## 2026-11-30 — Price DeepSeek requests on the executing computer
+
+DeepSeek's authenticated model list determines which models an account can select. Its public model and pricing tables supply the capabilities and rates that the list omits. The owner joins those sources by the model ID. It computes each request's USD estimate from published prices, the applicable tariff window and the provider's reported usage. This lets a single chat cover multiple models or prices without repricing its earlier turns. Clients receive the amounts and their provenance. The API key stays in the executing computer's protected store. [DeepSeek provider](providers.md#deepseek)
+
+## 2026-11-30 — Trust Life to serve encrypted message history
+
+The first Instant Messages release includes individual chats, private groups and Message yourself. Each conversation can open in its own tab. A newly signed-in device can retrieve its account’s authorized history while the user's other devices are offline. Life is trusted to decrypt messages and attachments. Encrypt transport and storage so copies of Life and relay files and backups alone cannot decrypt content. The proposed architecture gives the messaging service access to a separately managed key and uses the existing relay for live delivery. [Messaging design and trust boundary](2026-11-30-instant-messages.md#where-decryption-happens)
+
+Computer-file attachments expire 30 days after the server accepts the message. This covers uploads, clipboard files and copies from Scratchpad or Workspace Files. Keep the message and an expired filename after deleting the shared file, previews and file key. An inline Scratch written in the composer is message content. [Retention design](2026-11-30-instant-messages.md#thirty-day-retention-for-computer-attachments)
+
+## 2026-11-30 — Use MeshCentral for Proteus Remote Desktop
+
+Keep the branded support experience in Proteus. Run MeshCentral alongside the existing relay and configure its full address per Life deployment. The device owner decides who may request sessions and who may manage it. The named recipient accepts an email-addressed Life invitation. Authorized chat agents follow the same device policy. A separately updatable companion starts with an enabled Proteus installation, stops on tray Quit, and stays reachable through an app upgrade after its own health check. [Approved design and acceptance](2026-11-30-release-plan.md#n30-21--integrate-meshcentral-remote-desktop-with-proteus)
+
+## 2026-11-30 — Confirm two-finger navigation after a pause
+
+Back and Forward share one preference across desktop app tabs and embedded pages. Use **Engine Room → Application → Navigation**, with a 100 ms default and a 50–400 ms range. A Mac trackpad can report a physical lift. Windows, Linux and remote tools may deliver only horizontal wheel events, so the cue accepts a small same-direction nudge after the pause. Enter also works. A quiet interval alone can follow an accidental overscroll. An authorized chat can read and update the owner's preference using `proteus_navigation`. [Decision and acceptance](2026-11-30-release-plan.md#n30-24--pause-before-a-two-finger-swipe-changes-tabs-or-browser-history)
+
+## 2026-11-30 — Reuse private release storage across build and upgrade chats
+
+The default for controllers and designated desktop builders is the existing private staging beside the Proteus data home. Authorize routine release-file operations once for the intended owner and pairing. Each artifact still has its own transfer ID and verified pin. Build and upgrade chats use the owner service for package handling. A source-editing chat can use a saved working-folder grant for its checkout. An alternate private volume is a per-computer exception for a builder that needs it. [Standing release instructions](release-process.md#release-storage-for-build-and-upgrade-chats) · [Implementation and acceptance scope](2026-11-30-release-plan.md#n30-14--complete-a-controller-to-builder-release-exchange-without-github)
+
+## 2026-11-29 — Chat access to every Proteus setting and action
+
+An authorized agent in a chat must be able to discover and read all Proteus state and resources, configure every option, and perform every action Proteus supports. This is a product requirement for existing and future features across desktop, web, iPhone and iPad. It includes settings owned by an individual device or window even when the chat runs on another computer.
+
+The account, computer or client that owns the operation enforces the user's permissions. An agent can use an existing grant or request the access it needs in chat. Access management itself is in scope. The user decides requests to expand the agent's authority, and credential setup uses the owner's secure entry or credential reference. [Nov 30 coverage and acceptance](2026-11-30-release-plan.md#n30-16--give-chat-agents-access-to-every-proteus-setting-and-action)
+
+Connected-computer sharing follows the same rule. From a chat, an agent can request that the sharing owner enable or disable one named capability for one paired device. A trusted human decision authorizes that change and the owner returns the resulting effective state. For attended remote support, the person at the endpoint decides when to share and can end the session. Unattended management is a separate, revocable enrollment. [Sharing acceptance](2026-11-30-release-plan.md#n30-16--give-chat-agents-access-to-every-proteus-setting-and-action)
+
 ## 2026-11-27 — Controller and native-builder responsibilities
 
 The controller freezes an exact private commit. An explicitly enabled builder receives that source and returns native results over the existing encrypted connection. Both endpoints bind a ticket to the release, commit, bytes, hash, peer and direction. Builders retain their ordinary tool and folder permissions. The controller reviews returned changes in an isolated checkout and signs and publishes accepted platform artifacts. Installed consumers use the signed catalog.

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {subagentJournal,subagentSummaries,subagentPage} from '../src/services/chats/subagents.js';
+import {mergeAgentPage} from '../public/features/chats/subagent-view.js';
 const fixture=()=>{const run={providerSessionId:'parent'};return {run,journal:subagentJournal(run,'codex')};};
 const spawn=(journal,parent,id)=>journal.codex({method:'item/completed',params:{threadId:parent,item:{type:'collabAgentToolCall',tool:'spawnAgent',id:'spawn-'+id,senderThreadId:parent,receiverThreadIds:[id],agentsStates:{[id]:{status:'running'}},prompt:'Synthetic delegated task'}}});
 test('authoritative thread-start lineage permits early child requests before spawn completion',()=>{
@@ -42,6 +43,42 @@ test('Copilot lifecycle and messages are recorded as child output without parent
  assert.equal(j.copilot({type:'subagent.started',agentId:'child',data:{agentDisplayName:'Planner',agentDescription:'Plan synthetic task'}}),true);
  assert.equal(j.copilot({type:'assistant.message',agentId:'child',id:'m',data:{content:'Child output'}}),true);
  j.copilot({type:'subagent.completed',agentId:'child',data:{}});assert.equal(run.subagents[0].status,'completed');assert.equal(run.subagents[0].events[0].text,'Child output');assert.equal(j.copilot({type:'assistant.message',data:{content:'Parent'}}),false);
+});
+test('a Copilot reply retains its first-token position when a tool finishes before the final text',()=>{
+ const run={providerSessionId:'parent'}, journal=subagentJournal(run,'copilot');
+ const send=(type,id,data)=>journal.copilot({type,id,data,agentId:'child'});
+ send('subagent.started','spawn',{agentDisplayName:'Builder'});
+ send('user.message','prompt',{content:'Review the change'});
+ send('assistant.message_delta','delta',{messageId:'reply',deltaContent:'Reviewing'});
+ send('tool.execution_complete','read',{toolName:'Read file',result:{content:'file content'}});
+ const child=run.subagents[0];
+ const live=subagentPage(run,child.id);
+ assert.deepEqual(live.events.map(event=>event.sequence),[1,3]);
+ assert.deepEqual(live.liveOrder.reply,{sequence:2});
+ send('assistant.message','done',{messageId:'reply',content:'Reviewed.'});
+ send('assistant.message','done',{messageId:'reply',content:'Reviewed.'});
+ const settled=subagentPage(run,child.id);
+ assert.deepEqual(settled.events.toSorted((a,b)=>a.sequence-b.sequence).map(event=>[event.role,event.text]),[
+  ['user','Review the change'],['assistant','Reviewed.'],['tool','file content']
+ ]);
+ assert.deepEqual(settled.liveMessages,{});
+ assert.deepEqual(settled.liveOrder,{});
+ assert.equal(subagentSummaries(run)[0].liveOrder,undefined);
+});
+test('loading earlier pages keeps the current tail, and expired offsets stay outside retained history',()=>{
+ const state={id:'child',events:new Map(),floor:0};
+ const page=(start,texts,fields)=>({id:'child',eventStart:start,events:texts.map(text=>({text})),...fields});
+ mergeAgentPage(state,page(3,['three','four'],{retainedStart:1,eventCount:5,earlier:3,liveMessages:{reply:'latest'}}));
+ assert.equal(state.earlier,3);
+ mergeAgentPage(state,page(1,['one','two','older copy of three'],{eventCount:4,earlier:null,liveMessages:{reply:'stale'}}),true);
+ assert.equal(state.earlier,null);
+ assert.equal(state.events.size,4);
+ assert.deepEqual(state.live,{reply:'latest'});
+ assert.equal(state.events.get(3).text,'three');
+ mergeAgentPage(state,page(4,['four','five'],{retainedStart:2,eventCount:6,earlier:4}));
+ assert.equal(state.events.get(5).text,'five');
+ assert.equal(state.events.has(1),false);
+ assert.equal(state.earlier,null);
 });
 test('Claude Agent use records lineage and routes its transcript without exposing reasoning',()=>{
  const run={providerSessionId:'session'},j=subagentJournal(run,'claude');

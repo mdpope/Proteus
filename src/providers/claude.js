@@ -263,10 +263,10 @@ export class ClaudeProvider {
     try{
       const result=await client.initialize();const account=result.account||{};
       const available=claudeAccountAvailable(account);
-      status={provider:'claude',authenticationMode,authenticationCommand,available,models:(result.models||[]).map(m=>claudeModel(m,result)),error:available?null:tokenEnvironment?'The separate Claude setup token is unavailable. Replace it in Keychain or switch authentication modes.':'Sign in to Claude Code on this computer with claude auth login. The Claude app account is separate.',capabilities:{steering:true,steeringMode:this.options.steerMode==='interrupt'?'interrupt-and-continue':'queued',context:'Selected instructions and skills; native Claude sessions; tool approvals through Proteus.'}};
+      status={provider:'claude',authenticationMode,authenticationCommand,authenticationRequired:!available&&!tokenEnvironment,available,models:(result.models||[]).map(m=>claudeModel(m,result)),error:available?null:tokenEnvironment?'The separate Claude setup token is unavailable. Replace it in Keychain or switch authentication modes.':'Sign in to Claude Code from Engine Room.',capabilities:{steering:true,steeringMode:this.options.steerMode==='interrupt'?'interrupt-and-continue':'queued',context:'Selected instructions and skills; native Claude sessions; tool approvals through Proteus.'}};
     }catch(error){status={provider:'claude',authenticationMode,authenticationCommand,available:false,models:[],error:tokenEnvironment?'Claude could not initialize with the separate setup token. Check the token or update Claude Code.':error.message};}
     try{await client.close();}catch(error){this.cleanupClients.add(client);this.cleanupError=error;status={...status,available:false,error:error.message};}
-    if(this.cleanupError)status={...status,available:false,error:this.cleanupError.message};
+    if(this.cleanupError)status={...status,available:false,authenticationRequired:false,error:this.cleanupError.message};
     return status;
   }
   async steer(run,prompt,attachments=[]){if(this.activeRunId!==run.id||!this.activeSteer)throw Error('Claude is still starting or this turn ended. Queue this message.');return this.activeSteer(prompt,attachments);}

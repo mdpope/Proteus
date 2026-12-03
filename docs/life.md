@@ -6,6 +6,14 @@ Desktop, iPhone and iPad use the authenticated Proteus website API. Only the web
 accesses its database. Native app screens remain native; no website iframe supplies their records.
 Life is independent of the selected execution computer and remains available when that host sleeps.
 
+**Planned Instant Messages.** Enabling it in Life settings adds a dedicated Proteus sidebar feature and a tab type for individual, group and self conversations. The design covers friend invitations, presence, and encrypted history that follows a Life account across devices. [Design review and layout preview](2026-11-30-instant-messages.md)
+
+## Browsing reminders
+
+A fresh Reminders view shows open items in due-date order, earliest first, with undated items last. The current clients show 100 items per page. **Date added** puts the oldest first. **Title** and **List** sort alphabetically.
+
+**Planned for Nov 30.** The next batch will load automatically at the bottom of the list. Choosing **Date added** will show the newest first, **Due date** the most overdue then the soonest upcoming, and **Title** A to Z. Each field will offer both directions. In **All Items**, use the list picker to filter by list. [Release plan](2026-11-30-release-plan.md#n30-19--load-reminders-on-scroll-and-choose-the-sort-direction)
+
 ## Move reminders from Apple Reminders
 
 In Proteus desktop, open **Reminders → Import reminders → Export from Apple Reminders on a Mac**.

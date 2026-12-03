@@ -329,7 +329,7 @@ private struct OpenRouterModelPicker: View {
                     Text(title(item)).font(.subheadline.weight(.semibold))
                     Text(id).font(.caption).foregroundStyle(.secondary)
                     if case .number(let input) = item["pricing"]["input"], case .number(let output) = item["pricing"]["output"] {
-                        Text("\(openRouterUSD(input * 1_000_000)) input · \(openRouterUSD(output * 1_000_000)) output per 1M tokens")
+                        Text("\(modelUSD(input * 1_000_000)) input · \(modelUSD(output * 1_000_000)) output per 1M tokens")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -345,9 +345,81 @@ private struct OpenRouterModelPicker: View {
     }
 }
 
-private func openRouterUSD(_ amount: Double) -> String {
+private func modelUSD(_ amount: Double) -> String {
     let currency = FloatingPointFormatStyle<Double>.Currency(code: "USD").precision(.fractionLength(2...8))
     return amount > 0 && amount < 0.00000001 ? "<" + currency.format(0.00000001) : currency.format(amount)
+}
+
+enum NativeDeepSeekBilling {
+    static func cost(_ value: JSON, status: String) -> String {
+        let requests = value["requests"].int
+        let reported = value["reportedRequests"].int
+        let estimated = value["estimatedRequests"].int
+        guard reported + estimated > 0, case .number(let amount) = value["usd"], amount.isFinite, amount >= 0 else {
+            if requests == 0 { return "—" }
+            return ["queued", "running", "awaiting_input"].contains(status) ? "Awaiting cost data" : "Cost unavailable"
+        }
+        let provenance = estimated > 0 ? (reported > 0 ? "includes estimates" : "estimated") : "provider-reported"
+        let partial = reported + estimated < requests ? " · partial" : ""
+        return modelUSD(amount) + " USD · " + provenance + partial
+    }
+
+    private static func rates(_ value: JSON) -> String? {
+        let names = ["cached input", "uncached input", "output"]
+        let amounts = ["inputHit", "inputMiss", "output"].compactMap { field -> Double? in
+            guard case .number(let amount) = value[field], amount.isFinite, amount >= 0 else { return nil }
+            return amount
+        }
+        guard amounts.count == names.count else { return nil }
+        return zip(amounts, names).map { modelUSD($0.0) + " " + $0.1 }.joined(separator: " · ")
+    }
+
+    private static func intervals(_ value: JSON) -> [(start: Date, end: Date, period: String)] {
+        value["periods"].array.compactMap { projection in
+            guard let start = ProviderAllowance.date(projection["from"].string),
+                  let end = ProviderAllowance.date(projection["until"].string), start < end else { return nil }
+            return (start, end, projection["period"].string)
+        }
+    }
+
+    private static func period(_ value: JSON, now: Date) -> String {
+        if case .array = value["periods"] {
+            return intervals(value).first { $0.start <= now && now < $0.end }?.period ?? "unknown"
+        }
+        guard let expiry = ProviderAllowance.date(value["validUntil"].string), now < expiry else { return "unknown" }
+        return value["period"].string
+    }
+
+    static func timelineDates(_ value: JSON, now: Date = .now) -> [Date] {
+        let boundaries: [Date]
+        if case .array = value["periods"] {
+            boundaries = intervals(value).flatMap { [$0.start, $0.end] }
+        } else {
+            boundaries = ProviderAllowance.date(value["validUntil"].string).map { [$0] } ?? []
+        }
+        return [now] + Set(boundaries.filter { $0 > now }).sorted()
+    }
+
+    static func pricing(_ value: JSON, now: Date = .now) -> String {
+        let peak = rates(value["peak"])
+        let offPeak = rates(value["offPeak"])
+        let activePeriod = period(value, now: now)
+        if activePeriod == "peak", let peak { return "Peak · " + peak + " per 1M tokens (USD)" }
+        if activePeriod == "off-peak", let offPeak { return "Off-peak · " + offPeak + " per 1M tokens (USD)" }
+        let reference = [peak.map { "Peak: " + $0 }, offPeak.map { "Off-peak: " + $0 }].compactMap { $0 }.joined(separator: ". ")
+        return reference.isEmpty ? "Pricing period unknown. Token rates unavailable." : "Pricing period unknown. USD per 1M tokens. " + reference
+    }
+}
+
+private struct NativeDeepSeekPricing: View {
+    let pricing: JSON
+    var body: some View {
+        TimelineView(.explicit(NativeDeepSeekBilling.timelineDates(pricing))) { _ in
+            Text(NativeDeepSeekBilling.pricing(pricing))
+                .font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("deepseek-model-pricing")
+        }
+    }
 }
 
 // Match the desktop and web pickers for both current and older owner catalogs.
@@ -373,7 +445,8 @@ struct ProviderModelPicker: View {
     private var providerName: String { nativeProviderName(provider) }
     private var models: [JSON] { catalog["models"].array }
     var disabled = false
-    private var controls: JSON { models.first { $0["id"].string == model }?["controls"] ?? .null }
+    private var selected: JSON { models.first { $0["id"].string == model } ?? .null }
+    private var controls: JSON { selected["controls"] }
     private var efforts: [String] { controls["reasoningEfforts"].array.map(\.string) }
     // Provider-advertised labels (Copilot Fusion tiers) replace opaque effort IDs.
     private func effortLabel(_ id: String) -> String { let label = controls["reasoningEffortLabels"][id].string; return label.isEmpty ? id : label }
@@ -389,6 +462,7 @@ struct ProviderModelPicker: View {
             ForEach(models, id: \.self) { Text($0["name"].string.isEmpty ? $0["id"].string : "\($0["name"].string) · \($0["id"].string)").tag($0["id"].string) }
         }.disabled(disabled).accessibilityIdentifier("model-picker")
         }
+        if provider == "deepseek", selected != .null { NativeDeepSeekPricing(pricing: selected["pricing"]) }
         if modelControlVisible(controls, choices: "reasoningEfforts", saved: effort) {
             Picker(effortTitle, selection: $effort) {
                 Text("Provider default" + (controls["defaultReasoningEffort"].string.isEmpty ? "" : " · " + effortLabel(controls["defaultReasoningEffort"].string))).tag("")
@@ -654,7 +728,10 @@ struct ComposerModelPicker: View {
     private var showsEffort: Bool { modelControlVisible(controls, choices: "reasoningEfforts", saved: effort) }
     private var showsContext: Bool { modelControlVisible(controls, choices: "contextTiers", saved: contextTier) }
     private var showsSpeed: Bool { modelControlVisible(controls, choices: "serviceTiers", saved: serviceTier) }
-    private var providerLabel: String { providerChoices.first { $0.id == providerRoute?.wrappedValue }.map(providerLabel) ?? nativeProviderName(provider) }
+    private var providerLabel: String {
+        if provider.isEmpty { return "Choose provider" }
+        return providerChoices.first { $0.id == providerRoute?.wrappedValue }.map(providerLabel) ?? nativeProviderName(provider)
+    }
     private var modelLabel: String { model.isEmpty ? "Choose model" : selected == .null ? "\(model) · unavailable" : modelName(selected) }
     private var effortValue: String { effort.isEmpty ? defaultEffortLabel : effortLabel(effort) }
     private var contextValue: String {
@@ -692,7 +769,7 @@ struct ComposerModelPicker: View {
     }
 
     private var compactOptions: some View {
-        let title = providerRoute == nil ? modelLabel : provider == "rehearsal" ? providerLabel : "\(providerLabel) · \(modelLabel)"
+        let title = providerRoute == nil ? modelLabel : (provider.isEmpty || provider == "rehearsal" ? providerLabel : "\(providerLabel) · \(modelLabel)")
         let detail = [showsEffort ? effortValue : nil, showsContext ? contextValue : nil, showsSpeed ? speedValue : nil]
             .compactMap { $0 }.joined(separator: " · ")
         return Button { showOptions() } label: {
@@ -713,7 +790,7 @@ struct ComposerModelPicker: View {
 
     @ViewBuilder private var optionButtons: some View {
         if providerRoute != nil { optionButton(.provider, title: providerLabel) }
-        if provider != "rehearsal" {
+        if !provider.isEmpty && provider != "rehearsal" {
             optionButton(.model, title: modelLabel)
             if showsEffort { optionButton(.effort, title: effortValue) }
             if showsContext { optionButton(.context, title: contextValue) }
@@ -752,12 +829,13 @@ struct ComposerModelPicker: View {
                         openSection = nil
                     }
                 }
-                if provider != "rehearsal" {
+                if !provider.isEmpty && provider != "rehearsal" {
                     if provider == "openrouter" {
                         OpenRouterModelPicker(model: Binding(get: { model }, set: chooseModel), models: models)
                     } else {
                         section(.model, selected: model, choices: modelChoices, select: chooseModel)
                     }
+                    if provider == "deepseek", selected != .null { NativeDeepSeekPricing(pricing: selected["pricing"]) }
                     if showsEffort {
                         section(.effort, selected: effort, choices: choices([("", defaultEffortLabel)] + efforts.map { ($0, effortLabel($0)) }, keeping: effort)) { effort = $0 }
                     }
@@ -1031,7 +1109,7 @@ struct NativeChatUsageView: View {
     private var openRouterCostLabel: String {
         let charge = run["openRouterCost"]
         if charge["reportedRequests"].int > 0, case .number(let usd) = charge["usd"] {
-            return openRouterUSD(usd) + " USD" + (charge["reportedRequests"].int < charge["requests"].int ? " · partial" : "")
+            return modelUSD(usd) + " USD" + (charge["reportedRequests"].int < charge["requests"].int ? " · partial" : "")
         }
         if charge["requests"].int == 0 { return "—" }
         return ["running", "awaiting_input"].contains(run["status"].string) ? "Awaiting reported cost" : "Cost unavailable"
@@ -1051,6 +1129,20 @@ struct NativeChatUsageView: View {
         VStack(spacing: 12) {
             if run["schedule"]["provider"].string == "openrouter" {
                 metric("OpenRouter cost · this run") { Text(openRouterCostLabel) }
+            }
+            if run["schedule"]["provider"].string == "deepseek" {
+                metric("DeepSeek cost · this run") { Text(NativeDeepSeekBilling.cost(run["deepSeekCost"], status: run["status"].string)) }
+                let turns = Array(run["turns"].array.enumerated()).filter { $0.element["deepSeekCost"]["requests"].int > 0 }
+                if !turns.isEmpty {
+                    DisclosureGroup("Costs by turn") {
+                        ForEach(turns, id: \.offset) { item in
+                            let turn = item.element
+                            metric("Turn \(item.offset + 1)") {
+                                Text(NativeDeepSeekBilling.cost(turn["deepSeekCost"], status: turn["activeSince"] == .null ? turn["status"].string : "running"))
+                            }
+                        }
+                    }
+                }
             }
             metric("Total AI runtime") { RuntimeTimerView(turns: run["turns"].array, total: true, showTitle: false, prominent: false, partial: run["timingPartial"].bool) }
             metric("Input tokens" + (partialClaudeInput ? " · partial" : "")) { Text(tokenValue("inputTokens")).font(.system(size: 18, weight: .medium)) }

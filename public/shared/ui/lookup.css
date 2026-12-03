@@ -1,0 +1,8 @@
+.proteus-lookup{position:fixed;z-index:600;box-sizing:border-box;width:min(360px,calc(100vw - 12px));max-height:min(300px,calc(100dvh - 12px));overflow:auto;padding:14px 16px;border:1px solid var(--lookup-border,var(--line,#526055));border-radius:10px;box-shadow:0 10px 26px #0006;background:var(--lookup-background,var(--panel,#25332b));color:var(--lookup-text,var(--text,#eff3ef));font:14px/1.4 system-ui;overflow-wrap:anywhere}
+.proteus-lookup h2{margin:0 0 7px;font-size:17px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.proteus-lookup p{margin:4px 0 6px}
+.proteus-lookup small,.proteus-lookup em{color:var(--lookup-muted,var(--muted,#acbaae))}
+.proteus-lookup button{display:inline-block;margin-top:9px;padding:5px 9px;border:1px solid var(--lookup-border,var(--line,#526055));border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.proteus-lookup button:hover,.proteus-lookup button:focus-visible{background:var(--lookup-accent,var(--accent,#bee6a1));color:var(--lookup-accentText,#142014)}
+.lookup-window{margin:0}
+.lookup-window .proteus-lookup{position:relative;width:100%;max-height:100dvh;border-radius:0;box-shadow:none}

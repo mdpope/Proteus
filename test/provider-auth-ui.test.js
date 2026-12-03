@@ -11,5 +11,6 @@ test('provider sign-in pages are exact HTTPS destinations without embedded crede
     'https://github.com/login/device?access_token=secret', 'https://github.com/login/device?code=secret',
   ]) assert.equal(allowedProviderAuthURL('copilot', url), null, url);
   assert.equal(allowedProviderAuthURL('claude', 'https://github.com/login/device'), null);
+  assert.equal(allowedProviderAuthURL('claude', 'https://claude.ai/oauth/authorize?state=synthetic'), null, 'Claude sign-in URL stays on its owner');
   assert.equal(allowedProviderAuthURL('unknown', 'https://github.com/login/device'), null);
 });

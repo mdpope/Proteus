@@ -57,13 +57,13 @@ export function mountChatComposer(composer,{textarea,models,actions,active=false
       }
       for(const button of models.querySelectorAll('button'))button.classList.add('model-refresh');
     }
-    for(const button of actions?.querySelectorAll('button')||[]){
+    for(const button of actions?.querySelectorAll('button:not([data-context-refresh]):not([data-check-start])')||[]){
       const originalLabel=button.getAttribute('aria-label')||button.textContent.trim();
       const identity=(button.id+' '+button.textContent).toLowerCase();
       const kind=/steer/.test(identity)?'steer':/cancel|stop/.test(identity)?'stop':active?'queue':'send';
       if(button.dataset.iconKind!==kind){button.innerHTML=icons[kind];button.dataset.iconKind=kind;}
       button.classList.add('icon-action',kind==='steer'?'steer-action':kind==='stop'?'stop-action':'send-action');
-      const label=button.dataset.steerMode==='interrupt-and-continue'?'Interrupt and steer Claude':button.hasAttribute('data-search-provider')?originalLabel:{send:'Send message',queue:'Queue message',steer:'Steer current turn',stop:'Stop current turn'}[kind];
+      const label=button.dataset.composerLabel||(button.dataset.steerMode==='interrupt-and-continue'?'Interrupt and steer Claude':button.hasAttribute('data-search-provider')?originalLabel:{send:'Send message',queue:'Queue message',steer:'Steer current turn',stop:'Stop current turn'}[kind]);
       button.setAttribute('aria-label',label);button.title=label;
     }
     updateSummary();schedule();

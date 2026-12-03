@@ -1,3 +1,45 @@
+## Nov 30 — 0.2.49
+
+- When instructions change before a new chat starts, choose **Refresh context** in the draft. Proteus checks the sources the selected computer will use, including selections from another workspace. The draft stays open for review and an explicit Send. [New Chat context](docs/context-loading.md#refreshing-a-new-chat)
+
+- Connect DeepSeek with an API key in Engine Room, choose from the executing computer’s model list and see current peak or off-peak pricing. Run Details shows the chat and turn costs with estimates and partial totals labeled. [DeepSeek](docs/providers.md#deepseek)
+- Reorder or hide providers in chat pickers. Each executing computer keeps its own preferences and can hide providers that have no connection configured.
+- Start Claude Code’s browser login with **Sign in to Claude**. The optional Mac setup-token section keeps its position and focus while Proteus checks the connection. [Claude Code](docs/providers.md#claude-code)
+
+- Fixed a recurring pause while scrolling with hundreds of dormant project tabs. The desktop now indexes local tab identities once when applying an owner update. Titles, history and close actions still reach unloaded tabs.
+
+- Browser tabs on iPhone and iPad retain live forms up to the configured open-page limit. Reselecting an iPad workspace returns to its last selected project tab. [Browser behavior](docs/browser.md)
+
+- Open chat-created Markdown tabs from current or older file records. Files with a missing media type are recognized by their Markdown extension. [Markdown acceptance](docs/2026-11-30-release-plan.md#n28-04--fix-the-blank-project-tab-when-a-chat-opens-markdown)
+
+- Read sub-agent progress using the chat’s Markdown formatting, with long tool output collapsed. Open an agent at its latest message, scroll up to pause following, and choose **Latest** to catch up. Loading earlier messages keeps newer replies and the current reading position. [Sub-agent reader](docs/chat-rendering.md#parent-scoped-agent-conversations-and-clipboard-input)
+
+- On desktop and web, choose **Lookup** for the word under the pointer or the current text selection. The dictionary popover offers Google search in a browser tab beside the originating view. [Nov 30 Lookup](docs/2026-11-30-release-plan.md#n30-28--look-up-words-anywhere-in-proteus)
+
+- Planned Life Instant Messages for one-to-one, group and self conversations across desktop, web and iOS. The demo formats messages and thread replies where you type. Code tools immediately show a dark editing area, and a **Source** icon toggles raw Markdown. The demo tray’s chat button attaches a screenshot to the selected message or thread. It also includes author-editable inline Scratches and attachment pickers for Scratchpad and Workspace Files. Computer attachments show days remaining and expire from relay storage after 30 days. Life authorizes access to encrypted history. [Design preview and key management](docs/2026-11-30-instant-messages.md)
+
+- Expired notifications stay in history. On desktop and web, open the notification panel to act on recent items over the current tab. Its button appears in the app’s top navigation bar, immediately left of Tab overview. [Notifications](docs/2026-11-30-release-plan.md#n30-25--keep-expired-notifications-in-history-and-stop-banner-replay)
+
+- Implemented the desktop two-finger navigation pause in source. Pause for 100 ms, then lift on a Mac trackpad or nudge farther in the same direction with wheel-only input, including remote sessions. Adjust the pause from 50 to 400 ms in Engine Room → Application → Navigation. [Demo and Nov 30 plan](docs/2026-11-30-release-plan.md#n30-24--pause-before-a-two-finger-swipe-changes-tabs-or-browser-history)
+
+- Clickable app controls use the theme’s hover color, including the overview and add buttons on both tab strips. [Button hover](docs/2026-11-30-release-plan.md#n30-23--highlight-clickable-app-buttons-on-hover)
+
+- Reproduced America First’s pre-login HTTP 403 in Proteus and a fresh Electron session on Mac. Safari displayed the User ID form. Local testing also found that returning to the default site mode clears the page’s browser-brand list. Both findings and the system-browser workaround are in the release plan. [America First sign-in](docs/2026-11-30-release-plan.md#n30-22--restore-access-to-america-first-sign-in-on-mac)
+
+- Selected MeshCentral for the planned Remote Desktop feature. The design demo covers Life invitations, viewer tabs, chat access and the support service’s tray and upgrade behavior. [Design demo](docs/design/2026-11-30/remote-desktop.html) · [Nov 30 plan](docs/2026-11-30-release-plan.md#n30-21--integrate-meshcentral-remote-desktop-with-proteus)
+
+- Reproduced the Mac browser tab that stays in the project window after Close, and added user-approved on/off requests for each connected-computer sharing feature to the chat controls plan. [Browser tab diagnosis](docs/2026-11-30-release-plan.md#n30-20--close-a-desktop-browser-tab-after-its-page-disappears) · [Sharing controls](docs/2026-11-30-release-plan.md#n30-16--give-chat-agents-access-to-every-proteus-setting-and-action)
+
+- Recorded the standing build and upgrade chat instructions for private release storage. The plan includes repeat transfers from fresh chats using saved permissions on macOS, Windows and Linux. [Release storage](docs/release-process.md#release-storage-for-build-and-upgrade-chats)
+
+- Added automatic loading on scroll and per-field sort directions to the Reminders plan for desktop, web, iPhone and iPad. [Reminders plan](docs/2026-11-30-release-plan.md#n30-19--load-reminders-on-scroll-and-choose-the-sort-direction)
+
+- The Nov 30 plan uses the workspace’s current primary folder as the default for new Files tabs opened from the workspace or any of its projects. [Workspace files plan](docs/2026-11-30-release-plan.md#n30-18--select-the-primary-workspace-folder-in-new-files-tabs)
+
+- Recorded the iPad bug that opens Projects when returning to a workspace tab. The planned correction restores the workspace’s last project and tab. [Navigation plan](docs/2026-11-30-release-plan.md#n30-17--restore-the-last-project-and-tab-when-returning-to-an-ipad-workspace-tab)
+
+- Recorded the requirement for agents to read Proteus state, configure every setting and perform every supported action from chat with the user's permission. [Nov 30 scope](docs/2026-11-30-release-plan.md#n30-16--give-chat-agents-access-to-every-proteus-setting-and-action)
+
 ## Nov 27 — 0.2.48 in development
 
 - Chat composers show adjustable settings for the selected model. The controls blend into the composer, with one combined menu on iPhone. Selected files and workspace references sit above the message on desktop and web.

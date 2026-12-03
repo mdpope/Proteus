@@ -11,6 +11,10 @@ Dragging between Files windows on that owner moves the selection. Existing desti
 before mutation; roots, linked paths and protected control metadata cannot be changed through it.
 Batch failure returns completed results and stops, so the client must refresh rather than retry.
 
+Use the **Folder** dropdown on desktop and web to switch between the current workspace’s configured folders. On iPhone and iPad, tap the current folder name to open **Workspace folders**. The picker shows unavailable folders as disabled.
+
+**Planned for Nov 30.** Opening a new Files tab from a workspace or any of its projects will select that workspace’s current primary folder on desktop, web, iPhone and iPad. Returning to an existing tab will keep its browsing location. [Release plan](2026-11-30-release-plan.md#n30-18--select-the-primary-workspace-folder-in-new-files-tabs)
+
 Markdown uses the existing Markdown-it renderer, including relative links, wiki links, bounded
 Obsidian raster embeds and referenced local raster images. External images remain blocked.
 Plain text/source files are displayed as text. PDFs load Chromium/Electron's built-in viewer only

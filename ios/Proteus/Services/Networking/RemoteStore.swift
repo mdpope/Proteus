@@ -110,6 +110,7 @@ struct RemoteHostInfo: Equatable {
     private(set) var operationsVerified = false
     private(set) var operationsObservedAt: Date? { didSet { if operationsObservedAt != oldValue { cacheRevision &+= 1 } } }
     var error: String?
+    var newChatContextRefreshes: Set<String> = []
     var selectedChat: String?
     @ObservationIgnored private var chatVisibilityManaged = false
     @ObservationIgnored private var visibleChat: (id: String, token: UUID)?

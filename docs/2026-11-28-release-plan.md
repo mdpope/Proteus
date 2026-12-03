@@ -2,6 +2,8 @@
 
 Planning only. Nov 27 (0.2.48) closed on November 29. [Nov 27 closeout](releases/2026-11-27/closeout.md)
 
+All eight items and their acceptance criteria are now in the [Nov 30 release plan](2026-11-30-release-plan.md). Record further issues there.
+
 ## N28-01 — Animate the desktop tab into its overview card
 
 Desktop 0.2.48 opens Tab overview with a 140 ms fade on the dialog. On iOS, the

@@ -1,9 +1,13 @@
+import {installNotificationsOverlay} from './notifications-overlay.js';
 import {successorAfterClose} from '../../../public/shared/navigation/tab-interactions.js';
 import {navIcon} from './navigation-icons.js';
 import {chatLink} from '../../../public/features/chats/chat-links.js';
 // The sidebar owns sections. The top strip contains only content the user opened.
 import {mount as mountMarkdown} from '../../../src/shared/markdown-renderer.js';
 import {openContextMenu} from './context-menu.js';
+import {installLookupMenus} from '../../../public/shared/ui/lookup-popover.js';
+import '../../../public/shared/ui/lookup.css';
+import {googleSearchAddress,launchLookupSearch,lookupSearchLink} from './lookup-browser.js';
 import {workspaceProjectsFor} from './shared-app.js';
 export function initShell(document=globalThis.document,window=globalThis.window) {
     const strip=document.querySelector('#shell-tabs'),account=document.body.dataset.browserAccount;
@@ -16,15 +20,29 @@ export function initShell(document=globalThis.document,window=globalThis.window)
     const validChat=tab=>tab&&/^[a-f0-9-]{36}$/i.test(tab.hostId||'')&&/^[a-zA-Z0-9_-]{1,100}$/.test(tab.id||'');
     let chats=[];try{const saved=JSON.parse(window.localStorage.getItem(chatKey));if(Array.isArray(saved))chats=saved.filter(validChat).slice(-32).map(({hostId,id,title})=>({hostId,id,title:chatTitle(title)}));}catch{}
     const validSchedule=tab=>tab&&/^[a-f0-9-]{36}$/i.test(tab.hostId||'')&&/^[a-z0-9][a-z0-9-]{0,79}$/.test(tab.id||'');
-    const cleanOrder=value=>{const seen=new Set();return (Array.isArray(value)?value:[]).flatMap(item=>{const tab=item==='browser-home'||item?.type==='browser'?{type:'browser'}:item?.type==='chat'&&validChat(item)?{type:'chat',hostId:item.hostId,id:item.id,title:chatTitle(item.title)}:item?.type==='workspace'&&validChat(item)?{type:'workspace',hostId:item.hostId,id:item.id,title:chatTitle(item.title)}:item?.type==='schedule'&&validSchedule(item)?{type:'schedule',hostId:item.hostId,id:item.id,title:String(item.title||'Schedule').slice(0,120)}:item?.type==='file'&&/^[a-f0-9-]{36}$/i.test(item.id||'')?{type:'file',id:item.id,name:String(item.name||'Markdown file').slice(0,120)}:null;if(!tab)return [];const key=['chat','schedule','workspace'].includes(tab.type)?`${tab.type}:${tab.hostId}:${tab.id}`:tab.type==='file'?`${tab.type}:${tab.id}`:tab.type;if(seen.has(key))return [];seen.add(key);return [tab];}).slice(0,40);};
+    const cleanOrder=value=>{const seen=new Set();return (Array.isArray(value)?value:[]).flatMap(item=>{const tab=item?.type==='search'&&/^[a-f0-9-]{36}$/i.test(item.id)&&googleSearchAddress(item.url)?{type:'search',id:item.id,url:googleSearchAddress(item.url)}:item==='browser-home'||item?.type==='browser'?{type:'browser'}:item?.type==='chat'&&validChat(item)?{type:'chat',hostId:item.hostId,id:item.id,title:chatTitle(item.title)}:item?.type==='workspace'&&validChat(item)?{type:'workspace',hostId:item.hostId,id:item.id,title:chatTitle(item.title)}:item?.type==='schedule'&&validSchedule(item)?{type:'schedule',hostId:item.hostId,id:item.id,title:String(item.title||'Schedule').slice(0,120)}:item?.type==='file'&&/^[a-f0-9-]{36}$/i.test(item.id||'')?{type:'file',id:item.id,name:String(item.name||'Markdown file').slice(0,120)}:null;if(!tab)return [];const key=['chat','schedule','workspace'].includes(tab.type)?`${tab.type}:${tab.hostId}:${tab.id}`:tab.id?`${tab.type}:${tab.id}`:tab.type;if(seen.has(key))return [];seen.add(key);return [tab];}).slice(0,40);};
     let order=[];try{order=cleanOrder(JSON.parse(window.localStorage.getItem(contentKey)));}catch{}
     const localFiles=new Map();let pendingFileId=null,activeFileId=null,cleared=false;
     let activeChat=null,activeSchedule=null,activeWorkspace=null,closingShellTabs=false;
     let active=document.body.dataset.shellSection;
-    if(active==='browser-home'&&!order.some(item=>item.type==='browser'))order.push({type:'browser'});
+    const selectedSearch=active==='browser-home'?order.find(item=>item.type==='search'&&item.id===new URLSearchParams(window.location.search).get('lookup')):null;
+    if(active==='browser-home'&&!selectedSearch&&!order.some(item=>item.type==='browser'))order.push({type:'browser'});
     for(const descriptor of order.filter(item=>item.type==='chat')){const chat=chats.find(item=>item.hostId===descriptor.hostId&&item.id===descriptor.id);if(chat){if(chat.title==='Chat')chat.title=descriptor.title;else descriptor.title=chat.title;}else chats.push({hostId:descriptor.hostId,id:descriptor.id,title:descriptor.title});}
     for(const chat of chats)if(!order.some(item=>item.type==='chat'&&item.hostId===chat.hostId&&item.id===chat.id))order.push({type:'chat',hostId:chat.hostId,id:chat.id,title:chat.title});
     const persist=()=>{if(cleared)return;try{window.localStorage.setItem(contentKey,JSON.stringify(order));}catch{}};persist();
+    const searchPage=id=>sections['browser-home'].url+'?lookup='+encodeURIComponent(id);
+    installLookupMenus({menu:openContextMenu,captureOrigin:(_event,target)=>{
+        const row=target.closest('.shell-tab[data-order-index]');
+        if(!row){const detail={target,origin:null};document.dispatchEvent(new CustomEvent('proteus:capture-lookup-origin',{detail}));if(detail.origin)return detail.origin;}
+        const at=order[Number((row||strip.querySelector('.selected[data-order-index]'))?.dataset.orderIndex)], section=active;
+        const valid=()=>at?order.includes(at):active===section;
+        return {valid,search:url=>{
+            const opened={type:'search',id:crypto.randomUUID(),url};
+            const index=at?order.indexOf(at)+1:0;order.splice(index,0,opened);persist();render();
+            launchLookupSearch(url);
+            strip.querySelector(`[data-order-index="${index}"] > a`)?.click();
+        }};
+    }});
     const saveChats=()=>{if(cleared)return;try{window.localStorage.setItem(chatKey,JSON.stringify(chats.slice(-32).map(({hostId,id,title})=>({hostId,id,title:chatTitle(title)}))));}catch{}};
     const saveScroll=()=>{try{window.sessionStorage.setItem(scrollKey,String(strip.scrollLeft));}catch{}};
     const updateFade=()=>{strip.classList.toggle('fade-left',strip.scrollLeft>2);strip.classList.toggle('fade-right',strip.scrollLeft+strip.clientWidth<strip.scrollWidth-2);};
@@ -68,7 +86,10 @@ export function initShell(document=globalThis.document,window=globalThis.window)
         for(const [orderIndex,descriptor] of order.entries()){
             if(descriptor.type==='browser'){
                 const section=sections['browser-home'];if(!section)continue;
-                const item=tab(section.label,section.url,active==='browser-home'&&!activeChat&&!activeSchedule&&!activeWorkspace,()=>closeTabs([descriptor]),section.label);item.querySelector('a').insertAdjacentHTML('afterbegin',navIcon('browser'));item.dataset.orderIndex=orderIndex;strip.append(item);
+                const item=tab(section.label,section.url,active==='browser-home'&&!selectedSearch&&!activeChat&&!activeSchedule&&!activeWorkspace,()=>closeTabs([descriptor]),section.label);item.querySelector('a').insertAdjacentHTML('afterbegin',navIcon('browser'));item.dataset.orderIndex=orderIndex;strip.append(item);
+            }else if(descriptor.type==='search'){
+                const item=tab('Google Search',searchPage(descriptor.id),descriptor.id===selectedSearch?.id,()=>closeTabs([descriptor]),'Google Search');
+                item.querySelector('a').insertAdjacentHTML('afterbegin',navIcon('browser'));item.dataset.orderIndex=orderIndex;strip.append(item);
             }else if(descriptor.type==='chat'){
                 const chat=chats.find(value=>value.hostId===descriptor.hostId&&value.id===descriptor.id);if(!chat)continue;
                 const selected=activeChat?.hostId===chat.hostId&&activeChat?.id===chat.id;
@@ -94,6 +115,11 @@ export function initShell(document=globalThis.document,window=globalThis.window)
         document.querySelectorAll('[data-shell-nav]').forEach(link=>{const selected=link.dataset.shellNav===active;link.classList.toggle('active',selected);if(selected)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
     }
     render();restoreScroll();
+    if(selectedSearch){
+        const browser=document.querySelector('#browser-home'),result=document.createElement('section'),title=document.createElement('h1');
+        title.textContent='Google Search';result.append(title,lookupSearchLink(selectedSearch.url));
+        if(browser){browser.hidden=true;browser.before(result);}
+    }
     const sidebar=document.querySelector('.sidebar'),resizer=document.querySelector('#shell-sidebar-resizer'),widthKey='proteus.sidebar-width.v1.'+account;
     const setWidth=value=>{const width=Math.max(190,Math.min(460,Math.round(value)));document.body.style.setProperty('--web-sidebar-width',width+'px');resizer?.setAttribute('aria-valuenow',String(width));return width;};
     let width=230;try{width=Number(localStorage.getItem(widthKey))||230;}catch{}setWidth(width);
@@ -107,6 +133,7 @@ export function initShell(document=globalThis.document,window=globalThis.window)
 
     document.addEventListener('proteus:default-status',event=>{const target=document.querySelector('#shell-default-status');if(target){target.dataset.status=event.detail.status;target.replaceChildren();const dot=document.createElement('span');dot.className='connection-dot';dot.setAttribute('aria-hidden','true');target.append(dot,document.createTextNode(event.detail.message));}});
     const overviewButton=document.createElement('button');overviewButton.type='button';overviewButton.className='shell-overview-button';overviewButton.innerHTML=navIcon('grid');overviewButton.setAttribute('aria-label','Tab overview');overviewButton.title='Tab overview';document.querySelector('#shell-add-menu')?.before(overviewButton);
+    installNotificationsOverlay(overviewButton,account);
     const overview=document.createElement('dialog');overview.className='shell-overview';overview.setAttribute('aria-label','Open tabs');document.body.append(overview);
     overview.addEventListener('click',event=>{if(event.target!==overview)return;const r=overview.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)overview.close();});
     overviewButton.onclick=()=>{
@@ -116,6 +143,7 @@ export function initShell(document=globalThis.document,window=globalThis.window)
         for(const descriptor of order){
             if(descriptor.type==='chat')continue;
             if(descriptor.type==='browser')add(overview,'Browse',sections['browser-home'].url);
+            if(descriptor.type==='search')add(overview,'Google Search',searchPage(descriptor.id));
             if(descriptor.type==='workspace'){
                 add(overview,descriptor.title,'/remote?view=workspaces&host='+encodeURIComponent(descriptor.hostId)+'&workspace='+encodeURIComponent(descriptor.id));
                 // Project home entries reach each project's Chats page in one step.

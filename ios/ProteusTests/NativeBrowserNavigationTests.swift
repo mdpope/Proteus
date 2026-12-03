@@ -3,9 +3,112 @@ import UIKit
 import WebKit
 import Network
 import XCTest
+import Darwin
 @testable import Proteus
 
 final class NativeBrowserNavigationTests: XCTestCase {
+    @MainActor func testSevenResidentTabsKeepLiveFormAndOnlyEvictForBudgetOrPressure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let shared = SharedAppStore(cacheWriter: NativeSharedCacheWriter(), cacheRoot: root, cacheKey: { nil })
+        let preference = "proteus.loaded-tab-limit"
+        let savedLimit = UserDefaults.standard.object(forKey: preference)
+        let server = try NativeNavigationHTTPFixture()
+        let address = try await server.start().appendingPathComponent("form")
+        defer {
+            server.stop()
+            shared.unloadBrowsers()
+            shared.flushCachedState()
+            UserDefaults.standard.set(savedLimit, forKey: preference)
+            try? FileManager.default.removeItem(at: root)
+        }
+        shared.loadedTabLimit = 7
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 620))
+        let oldHost = NativeBrowserHostView(frame: window.bounds)
+        let host = NativeBrowserHostView(frame: window.bounds)
+        window.addSubview(oldHost); window.addSubview(host)
+        reportBrowserFootprint("before loading", loaded: 0)
+        let main = "main", project = "project:synthetic:residency"
+        func open(_ scope: String, _ url: URL? = nil) throws -> (String, WKWebView) {
+            let id = try XCTUnwrap(shared.open(url, scope: scope))
+            return (id, shared.webView(try XCTUnwrap(shared.tabs(in: scope).first { $0.id == id })))
+        }
+        let (formID, form) = try open(project, address)
+        oldHost.mount(form)
+        shared.browserViewMounted(form, id: formID)
+        try await wait { !form.isLoading && form.title == "Unsubmitted form" }
+        _ = try await form.evaluateJavaScript("document.querySelector('input').value='unfinished draft'; document.querySelector('select').value='two'; window.scrollTo(0, 420)")
+        try await wait { form.scrollView.contentOffset.y >= 400 }
+        let initialPosition = form.scrollView.contentOffset.y
+        let navigation = try XCTUnwrap(form.navigationDelegate)
+        oldHost.unmount()
+        var backgroundIDs: [String] = []
+        for index in 0..<6 {
+            let (id, page) = try open(index.isMultiple(of: 2) ? main : project, address.appendingPathComponent(String(index + 2)))
+            host.mount(page); shared.browserViewMounted(page, id: id)
+            try await wait { !page.isLoading && page.title == "Unsubmitted form" }
+            host.unmount()
+            backgroundIDs.append(id)
+        }
+        shared.pruneBrowsers()
+        XCTAssertEqual(([formID] + backgroundIDs).filter(shared.isBrowserLoaded).count, 7)
+        XCTAssertTrue(form.navigationDelegate === navigation, "The dormant page still receives WebKit navigation and termination callbacks")
+        shared.persistForBackground()
+        XCTAssertEqual(([formID] + backgroundIDs).filter(shared.isBrowserLoaded).count, 7)
+
+        let returningForm = shared.webView(try XCTUnwrap(shared.tabs(in: project).first { $0.id == formID }))
+        XCTAssertTrue(returningForm === form)
+        oldHost.mount(returningForm)
+        host.mount(returningForm)
+        oldHost.unmount()
+        shared.browserViewMounted(returningForm, id: formID)
+        XCTAssertTrue(form.superview === host, "The old host cannot detach a reparented page")
+        let values = try await form.evaluateJavaScript("[document.querySelector('input').value, document.querySelector('select').value]") as? [String]
+        XCTAssertEqual(values, ["unfinished draft", "two"])
+        XCTAssertEqual(form.scrollView.contentOffset.y, initialPosition, accuracy: 2)
+        XCTAssertEqual(server.formLoadCount, 1)
+        reportBrowserFootprint("seven live pages", loaded: 7)
+
+        let (eighth, _) = try open(main)
+        shared.pruneBrowsers()
+        XCTAssertFalse(shared.isBrowserLoaded(backgroundIDs[0]), "The least recent dormant page is released as soon as the budget is exceeded")
+        XCTAssertEqual(([formID, eighth] + backgroundIDs).filter(shared.isBrowserLoaded).count, 7)
+        shared.loadedTabLimit = 3
+        try await wait { ([formID, eighth] + backgroundIDs).filter(shared.isBrowserLoaded).count == 3 }
+        reportBrowserFootprint("after lowering the budget", loaded: 3)
+        let (persisted, _) = try open(main)
+        shared.persistBrowser(persisted, enabled: true)
+        shared.relieveBrowserMemoryPressure()
+        XCTAssertTrue(shared.isBrowserLoaded(formID)); XCTAssertTrue(shared.isBrowserLoaded(persisted))
+        XCTAssertFalse(shared.isBrowserLoaded(eighth)); XCTAssertFalse(backgroundIDs.contains(where: shared.isBrowserLoaded))
+        XCTAssertEqual(shared.browserTabs.count, 9, "Reclaiming views must preserve all tab descriptors")
+        reportBrowserFootprint("after simulated memory pressure", loaded: 2)
+        shared.close(formID)
+        XCTAssertFalse(shared.isBrowserLoaded(formID)); XCTAssertNil(form.superview)
+        XCTAssertFalse(shared.browserTabs.contains { $0.id == formID })
+
+        let (terminated, view) = try open(main)
+        let pageNavigation = try XCTUnwrap((view as? NativeLinkWebView)?.pageNavigation)
+        pageNavigation.webViewWebContentProcessDidTerminate(view)
+        XCTAssertFalse(shared.isBrowserLoaded(terminated))
+        XCTAssertTrue(shared.browserTabs.contains { $0.id == terminated })
+    }
+
+    private func reportBrowserFootprint(_ stage: String, loaded: Int) {
+        // Current XCTest host process only. WebKit content/network/GPU processes
+        // have their own accounting and are outside this Mach task sample.
+        var info = task_vm_info_data_t()
+        let capacity = MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size
+        var count = mach_msg_type_number_t(capacity)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: capacity) { words in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), words, &count)
+            }
+        }
+        if result == KERN_SUCCESS {
+            print("Browser fixture app-process memory \(stage): loaded=\(loaded) physicalBytes=\(info.phys_footprint) residentBytes=\(info.resident_size)")
+        }
+    }
+
     @MainActor func testRapidBackThenForwardIgnoresOlderOwnerAndWebKitResults() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), key = RemoteCrypto.random()
         let shared = SharedAppStore(cacheWriter: NativeSharedCacheWriter(), cacheRoot: root, cacheKey: { key })
@@ -298,7 +401,9 @@ private final class NativeNavigationHTTPFixture: @unchecked Sendable {
     private let queue = DispatchQueue(label: "proteus.native-navigation-test")
     private let lock = NSLock()
     private var requests = 0
+    private var formLoads = 0
     var requestCount: Int { lock.lock(); defer { lock.unlock() }; return requests }
+    var formLoadCount: Int { lock.lock(); defer { lock.unlock() }; return formLoads }
     init() throws { listener = try NWListener(using: .tcp, on: .any) }
     func start() async throws -> URL {
         listener.newConnectionHandler = { [weak self] connection in
@@ -306,12 +411,21 @@ private final class NativeNavigationHTTPFixture: @unchecked Sendable {
             connection.start(queue: self.queue)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
                 guard let self else { connection.cancel(); return }
-                self.lock.lock(); self.requests += 1; self.lock.unlock()
                 let request = String(decoding: data ?? Data(), as: UTF8.self)
-                let body = "<!doctype html><title>Device landing</title><button>Trusted button</button>"
+                let isFirstForm = request.hasPrefix("GET /form ")
+                let isForm = isFirstForm || request.hasPrefix("GET /form/")
+                self.lock.lock(); self.requests += 1; if isFirstForm { self.formLoads += 1 }; self.lock.unlock()
+                let body = isForm
+                    ? """
+                    <!doctype html><meta name="viewport" content="width=device-width">
+                    <title>Unsubmitted form</title><form><label>Draft <input></label>
+                    <select><option value="one">One</option><option value="two">Two</option></select></form>
+                    <div style="height:2400px"></div>
+                    """
+                    : "<!doctype html><title>Device landing</title><button>Trusted button</button>"
                 let response = request.hasPrefix("GET /redirect ")
                     ? "HTTP/1.1 302 Found\r\nLocation: /landing\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    : "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                    : "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
                 connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
             }
         }

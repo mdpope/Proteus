@@ -4,6 +4,9 @@
 // rich chat, (2) the same chat while a reply streams and (3) a heavy local page in a project
 // browser tab. Add --sustained for a two-minute, fixed-content browser run with
 // per-process working-set samples and a check that dormant tabs stay unloaded.
+// --sustained-only skips the other workloads. --api-timing correlates API replies
+// with long tasks. --content-timing additionally counts content-tab reconciliation
+// calls and times JSON.parse separately in the disposable shell.
 import {_electron as electron} from 'playwright';import assert from 'node:assert/strict';import http from 'node:http';
 import fs from 'node:fs';import path from 'node:path';import {createRequire} from 'node:module';
 import {sidebarFixture} from './preview-sidebar-fixture.mjs';import {atomicJSON} from '../src/shared/files.js';
@@ -23,8 +26,55 @@ function transcript(){
 }
 const page=(count=900)=>'<!doctype html><meta charset="utf-8"><title>Synthetic heavy article</title><style>body{margin:0 auto;max-width:880px;font:17px/1.6 system-ui;padding:20px}article{border-bottom:1px solid #ddd;padding:12px 0}.card{display:grid;grid-template-columns:120px 1fr;gap:12px;border-radius:10px;box-shadow:0 2px 10px #0002;padding:12px;margin:10px 0}.thumb{height:90px;border-radius:8px;background:linear-gradient(135deg,#9c6,#369)}</style>'+Array.from({length:count},(_,i)=>`<article><h2>Synthetic article section ${i}</h2><p>${'Readable synthetic paragraph text for scrolling measurement. '.repeat(5)}</p><div class="card"><div class="thumb"></div><div><strong>Card ${i}</strong><p>${'Secondary synthetic description. '.repeat(3)}</p></div></div></article>`).join('');
 const stats=intervals=>{const sorted=[...intervals].sort((a,b)=>a-b),pick=q=>sorted.length?+sorted[Math.min(sorted.length-1,Math.floor(q*sorted.length))].toFixed(1):null;return {frames:intervals.length,p50:pick(.5),p95:pick(.95),p99:pick(.99),max:sorted.length?+sorted.at(-1).toFixed(1):null,over25ms:intervals.filter(v=>v>25).length,over50ms:intervals.filter(v=>v>50).length};};
-const recorder=()=>{const scroller=()=>document.querySelector('.conversation')||document.scrollingElement;window.__scrollProfile={frames:[],stamps:[],longTasks:[],run:true,origin:performance.now(),startTop:scroller().scrollTop,travel:0,lastTop:scroller().scrollTop};let last=performance.now();const tick=t=>{const top=scroller().scrollTop;window.__scrollProfile.travel+=Math.abs(top-window.__scrollProfile.lastTop);window.__scrollProfile.lastTop=top;window.__scrollProfile.frames.push(t-last);window.__scrollProfile.stamps.push(t-window.__scrollProfile.origin);last=t;if(window.__scrollProfile.run)requestAnimationFrame(tick);};requestAnimationFrame(t=>{last=t;requestAnimationFrame(tick);});try{window.__scrollProfile.observer=new PerformanceObserver(list=>{for(const entry of list.getEntries())window.__scrollProfile.longTasks.push(+entry.duration.toFixed(1));});window.__scrollProfile.observer.observe({type:'longtask'});}catch{}};
-const collect=()=>{window.__scrollProfile.run=false;window.__scrollProfile.observer?.disconnect();const p=window.__scrollProfile,worst=p.frames.map((v,i)=>[+v.toFixed(1),+p.stamps[i].toFixed(0)]).sort((a,b)=>b[0]-a[0]).slice(0,4);return {frames:p.frames.slice(2),stamps:p.stamps.slice(2),longTasks:p.longTasks,travel:Math.round(p.travel),worst};};
+const recorder = (inspectLongFrames = false) => {
+ const scroller = () => document.querySelector('.conversation') || document.scrollingElement;
+ const startTop = scroller().scrollTop;
+ const profile = window.__scrollProfile = {frames:[], stamps:[], longTasks:[], taskTimes:[], run:true,
+  origin:performance.now(), startTop, travel:0, lastTop:startTop};
+ let last = performance.now();
+ const tick = time => {
+  const top = scroller().scrollTop;
+  profile.travel += Math.abs(top - profile.lastTop);
+  profile.lastTop = top;
+  profile.frames.push(time - last);
+  profile.stamps.push(time - profile.origin);
+  last = time;
+  if (profile.run) requestAnimationFrame(tick);
+ };
+ requestAnimationFrame(time => { last = time; requestAnimationFrame(tick); });
+ if (globalThis.PerformanceObserver?.supportedEntryTypes?.includes('longtask')) {
+  profile.observer = new PerformanceObserver(list => {
+   for (const entry of list.getEntries()) {
+    profile.longTasks.push(+entry.duration.toFixed(1));
+    profile.taskTimes.push(Math.round(entry.startTime - profile.origin));
+   }
+  });
+  profile.observer.observe({type:'longtask'});
+ }
+ if (inspectLongFrames && globalThis.PerformanceObserver?.supportedEntryTypes?.includes('long-animation-frame')) {
+  profile.longFrames = [];
+  profile.frameObserver = new PerformanceObserver(list => {
+   for (const frame of list.getEntries()) {
+    const scripts = frame.scripts.map(script => ({name:script.sourceFunctionName || script.invoker,
+     source:script.sourceURL?.split('?')[0].split('/').slice(-2).join('/'), char:script.sourceCharPosition,
+     ms:Math.round(script.duration), syncLayoutMs:Math.round(script.forcedStyleAndLayoutDuration)}));
+    profile.longFrames.push({startMs:Math.round(frame.startTime - profile.origin), ms:Math.round(frame.duration),
+     renderMs:frame.renderStart ? Math.round(frame.startTime + frame.duration - frame.renderStart) : null, scripts});
+   }
+  });
+  profile.frameObserver.observe({type:'long-animation-frame'});
+ }
+};
+const collect = () => {
+ const p = window.__scrollProfile;
+ p.run = false;
+ p.observer?.disconnect();
+ p.frameObserver?.disconnect();
+ const worst = p.frames.map((duration,i) => [+duration.toFixed(1), Math.round(p.stamps[i])])
+  .sort((a,b) => b[0] - a[0]).slice(0,4);
+ return {frames:p.frames.slice(2), stamps:p.stamps.slice(2), longTasks:p.longTasks, taskTimes:p.taskTimes,
+  travel:Math.round(p.travel), worst, longFrames:p.longFrames};
+};
 const metricNames=['LayoutCount','RecalcStyleCount','LayoutDuration','RecalcStyleDuration','ScriptDuration','TaskDuration'];
 async function metrics(cdp){const {metrics}=await cdp.send('Performance.getMetrics');return Object.fromEntries(metrics.filter(m=>metricNames.includes(m.name)).map(m=>[m.name,m.value]));}
 const delta=(a,b)=>Object.fromEntries(metricNames.map(name=>[name,name.endsWith('Duration')?+((b[name]-a[name])*1000).toFixed(1):b[name]-a[name]]));
@@ -38,8 +88,67 @@ const server=http.createServer((request,r)=>{r.writeHead(200,{'Content-Type':'te
 // (credentials, pairing, cookies, extensions and terminals excluded; schedules disabled). The
 // largest copied chat is opened inside its project. Without it, synthetic fixtures are used.
 const liveIndex=process.argv.indexOf('--live-copy'),liveRoot=liveIndex>0?path.resolve(process.argv[liveIndex+1]):null;
-const sustainedRequested=process.argv.includes('--sustained');
+const isolatedRequested=process.argv.includes('--sustained-only');
+const sustainedRequested=isolatedRequested||process.argv.includes('--sustained');
+const durationIndex=process.argv.indexOf('--sustained-ms');
+const sustainedMs=durationIndex>0?Number(process.argv[durationIndex+1]):120000;
+if(!Number.isSafeInteger(sustainedMs)||sustainedMs<5000)throw Error('The sustained duration must be at least 5000 ms.');
+// The API trace captures timings and call sites from the disposable synthetic shell.
+const apiTiming=process.argv.includes('--api-timing');
+if(apiTiming&&(!sustainedRequested||liveRoot))throw Error('API timing requires the synthetic sustained run.');
+const contentTiming=process.argv.includes('--content-timing');
+if(contentTiming&&!apiTiming)throw Error('Content timing requires API timing.');
 if(sustainedRequested&&liveRoot)throw Error('The sustained memory fixture requires synthetic tabs.');
+function instrumentContentApply(source){
+ const start=source.indexOf('    applyingContentTabs++;let changed=false;');
+ const end=source.indexOf('    }finally{applyingContentTabs--;}',start);
+ if(start<0||end<0)throw Error('Unable to locate the content-tab apply function for the fixture.');
+ const probe=`
+    const diagnostic=window.__scrollAPI?.applies;
+    const timing={scope:scope.scope,descriptors:descriptors.length,captured:captured.length,start:performance.now(),descriptorCalls:0,identityCalls:0};
+    function profiledDescriptor(tab,parent){timing.descriptorCalls++;return descriptorFor(tab,parent);}
+ `;
+ const apply=source.slice(start,end).replaceAll('descriptorFor(', 'profiledDescriptor(');
+ const instrumented=apply.includes('const descriptorId=async tab=>')
+  ? apply.replace('const descriptorId=async tab=>', 'const descriptorId=async tab=>{timing.identityCalls++;return ')
+    .replace('(await profiledDescriptor(tab,parent))?.id;', '(await profiledDescriptor(tab,parent))?.id;};')
+  : apply.replace('const descriptorId=tab=>{', 'const descriptorId=tab=>{timing.identityCalls++;');
+ if(!instrumented.includes('timing.identityCalls++'))throw Error('Unable to instrument the content-tab identity lookup.');
+ return source.slice(0,start)+probe+instrumented+
+  source.slice(end).replace('    }finally{applyingContentTabs--;}', '    }finally{if(diagnostic){timing.end=performance.now();diagnostic.push(timing);}applyingContentTabs--;}');
+}
+const observeAPI=(exposeParser)=>{
+ const fetch=window.fetch,requests=[];
+ window.__scrollAPI={requests,applies:[],restore:()=>{window.fetch=fetch;}};
+ window.fetch=async function(input,...options){
+  if(typeof input!=='string'||!input.startsWith('/api/'))return fetch.call(this,input,...options);
+  const call={path:input.split('?')[0],stack:new Error().stack.split('\n').slice(2,9),start:performance.now()};
+  if(call.path==='/api/content-tabs'&&typeof options[0]?.body==='string'){
+   const {action,scope}=JSON.parse(options[0].body);
+   Object.assign(call,{action,scope});
+  }
+  requests.push(call);
+  const response=await fetch.call(this,input,...options);
+  call.headersAt=performance.now();
+  call.bytes=Number(response.headers.get('content-length'))||null;
+  const json=response.json;
+  response.json=async function(){
+   call.parseStart=performance.now();
+   let value;
+   if(exposeParser){
+    const body=await response.text();
+    call.chars=body.length;
+    call.parserStart=performance.now();
+    value=JSON.parse(body);
+    call.parserEnd=performance.now();
+   }else value=await json.call(this);
+   call.parseEnd=performance.now();
+   call.items=Array.isArray(value)?{rows:value.length}:Object.fromEntries(Object.entries(value||{}).filter(([,items])=>Array.isArray(items)).map(([key,items])=>[key,items.length]));
+   return value;
+  };
+  return response;
+ };
+};
 async function prepareTarget(){
  if(liveRoot){
   const home=path.join(liveRoot,'app-data'),runs=path.join(home,'runs');
@@ -66,6 +175,15 @@ try{
  // Restored sessions can open several windows; profile the one showing the selected chat.
  await app.firstWindow({timeout:liveRoot?120000:30000});let host;for(let attempt=0;attempt<120&&!host;attempt++){for(const candidate of app.windows())if(await candidate.locator('.conversation [data-key^="event-"]').count().catch(()=>0)){host=candidate;break;}if(!host)await new Promise(r=>setTimeout(r,500));}
  assert.ok(host,'The selected chat did not render');const errors=[];host.on('pageerror',e=>errors.push(e.message));await host.waitForTimeout(liveRoot?6000:1500);
+ if(contentTiming){
+  const url=new URL('/app.js',host.url());
+  await host.route(candidate=>candidate.pathname===url.pathname&&candidate.origin===url.origin,async route=>{
+   const response=await route.fetch();
+   await route.fulfill({response,body:instrumentContentApply(await response.text())});
+  });
+  await host.reload();
+  await host.locator('.conversation [data-key^="event-"]').first().waitFor({timeout:30000});
+ }
  const cdp=await host.context().newCDPSession(host);await cdp.send('Performance.enable');
  const appPath=await app.evaluate(({app})=>app.getAppPath());
  // Main-process loop delay and wheel input share one harness in the Electron main process.
@@ -74,7 +192,8 @@ try{
  const scrollChat=async(label,{streaming=false}={})=>{
   const box=await host.locator('.conversation').boundingBox();const x=Math.round(box.x+box.width/2),y=Math.round(box.y+box.height/2);
   await host.locator('.conversation').evaluate(node=>{node.scrollTop=Math.max(0,node.scrollHeight-node.clientHeight-4000);});await host.waitForTimeout(400);
-  await startMain();const before=await metrics(cdp);await host.evaluate(recorder);
+  await startMain();const before=await metrics(cdp);
+  await host.evaluate(recorder);
   const main=await app.evaluate(async({},{x,y,streaming,chatId,appPath})=>{
    const harness=globalThis.__scrollHarness,engine=process.mainModule.require(appPath+'/desktop/main.cjs').getService().engine,run=engine.runs.get(chatId);
    harness.histogram.reset();harness.histogram.enable();let maxGap=0,last=performance.now();const gap=setInterval(()=>{const now=performance.now();maxGap=Math.max(maxGap,now-last);last=now;},4);
@@ -99,8 +218,7 @@ try{
  const startMain=()=>mainProfile&&app.evaluate(()=>new Promise(resolve=>{const inspector=process.mainModule.require('node:inspector'),session=new inspector.Session();session.connect();globalThis.__mainProfiler=session;session.post('Profiler.enable',()=>session.post('Profiler.setSamplingInterval',{interval:250},()=>session.post('Profiler.start',resolve)));}));
  const stopMain=async()=>mainProfile?summarize(await app.evaluate(()=>new Promise(resolve=>globalThis.__mainProfiler.post('Profiler.stop',(error,value)=>{globalThis.__mainProfiler.disconnect();resolve(value.profile);})))):undefined;
  const results=[];
- results.push(await scrollChat('chat'));
- results.push(await scrollChat('chat-streaming',{streaming:true}));
+ if(!isolatedRequested){results.push(await scrollChat('chat'));results.push(await scrollChat('chat-streaming',{streaming:true}));}
  // Heavy local page in a project browser tab; frames are recorded inside the page itself.
  const openBrowser=async url=>app.evaluate(async({},{url,appPath,parentId})=>{
   const b=process.mainModule.require(appPath+'/desktop/main.cjs').getBrowser();
@@ -111,10 +229,20 @@ try{
  },{url,appPath,parentId:target.parentId});
  // --cpu-profile prints the host renderer's hottest functions for each browser scenario.
  const hostProfile=process.argv.includes('--cpu-profile');
- const scrollBrowser=async(label,browserTab,dormantIds=[])=>{
+ const scrollBrowser=async(label,browserTab,dormantIds=[],sustained=false)=>{
+  const traceAPI=apiTiming&&sustained;
   if(hostProfile){await cdp.send('Profiler.enable');await cdp.send('Profiler.setSamplingInterval',{interval:200});await cdp.send('Profiler.start');}
-  await startMain();const before=await metrics(cdp);await host.evaluate(recorder);
-  const measured=await app.evaluate(async({app},{id,recorder,collect,appPath,dormantIds})=>{
+  await startMain();const before=await metrics(cdp);
+  await host.evaluate(recorder, Boolean(!liveRoot && dormantIds.length && process.argv.includes('--long-frame-profile')));
+  let clock;
+  if(traceAPI){
+   await host.evaluate(observeAPI,contentTiming);
+   const before=(await cdp.send('Performance.getMetrics')).metrics.find(metric=>metric.name==='Timestamp').value*1000;
+   const {now,origin}=await host.evaluate(()=>({now:performance.now(),origin:window.__scrollProfile.origin}));
+   const after=(await cdp.send('Performance.getMetrics')).metrics.find(metric=>metric.name==='Timestamp').value*1000;
+   clock={origin,tickOffset:(before+after)/2-now,uncertaintyMs:(after-before)/2};
+  }
+  const measured=await app.evaluate(async({app},{id,recorder,collect,appPath,dormantIds,sustained,duration})=>{
    const b=process.mainModule.require(appPath+'/desktop/main.cjs').getBrowser(),harness=globalThis.__scrollHarness,wc=b.get(id).view.webContents;
    await wc.executeJavaScript('('+recorder+')()');
    harness.histogram.reset();harness.histogram.enable();
@@ -130,7 +258,7 @@ try{
    const nativeImage=process.mainModule.require('electron').nativeImage,proto=Object.getPrototypeOf(nativeImage.createEmpty()),originalResize=proto.resize,originalJPEG=proto.toJPEG;let encodeMs=0,encodeMax=0;const timed=fn=>function(...args){const t=performance.now();try{return fn.apply(this,args);}finally{const d=performance.now()-t;encodeMs+=d;encodeMax=Math.max(encodeMax,d);}};proto.resize=timed(originalResize);proto.toJPEG=timed(originalJPEG);
    const originalFlush=b.flushStateChanged;let stateFlushes=0,stateMs=0,stateMax=0;b.flushStateChanged=function(...args){const t=performance.now();try{return originalFlush.apply(this,args);}finally{const d=performance.now()-t;stateFlushes++;stateMs+=d;stateMax=Math.max(stateMax,d);}};
    const hostSends={},target=harness.window.webContents,original=target.send;target.send=function(channel,...args){hostSends[channel]=(hostSends[channel]||0)+1;return original.call(this,channel,...args);};
-   const started=performance.now(),sustained=dormantIds.length>0,memorySamples=[];
+   const started=performance.now(),memorySamples=[];
    const sampleMemory=()=>{
     const sampleStarted=performance.now(),metrics=app.getAppMetrics();
     memorySamples.push({
@@ -141,7 +269,7 @@ try{
     });
    };
    let nextSample=started;
-   for(let i=0;sustained?performance.now()-started<120000:i<240;i++){
+   for(let i=0;sustained?performance.now()-started<duration:i<240;i++){
     if(sustained&&performance.now()>=nextSample){sampleMemory();nextSample+=5000;}
     wc.sendInputEvent({type:'mouseWheel',x:300,y:300,deltaX:0,deltaY:i%240<120?-40:40,hasPreciseScrollingDeltas:true,canScroll:true});
     await new Promise(r=>setTimeout(r,16));
@@ -150,14 +278,46 @@ try{
    const scrollMs=performance.now()-started;await new Promise(r=>setTimeout(r,6500));clearInterval(gap);harness.histogram.disable();ipc.removeListener('proteus:browser-scroll',countScroll);ipc.removeListener('proteus:browser-interaction',countInteraction);target.send=original;follow.handle=originalHandle;b.flushStateChanged=originalFlush;proto.resize=originalResize;proto.toJPEG=originalJPEG;if(thumbnails)thumbnails.set=originalSet;
    const page=await wc.executeJavaScript('('+collect+')()');
    return {page,...(sustained?{memorySamples,worstMainGapAtMs:Math.round(maxGapStart-started)}:{}),scrollMs:Math.round(scrollMs),stateFlushes,stateMs:+stateMs.toFixed(1),stateMaxMs:+stateMax.toFixed(1),thumbnailWrites,thumbnailEncodeMs:+encodeMs.toFixed(1),thumbnailEncodeMaxMs:+encodeMax.toFixed(1),followUpdates:followCalls,followMs:+followMs.toFixed(1),followMaxMs:+followMax.toFixed(1),scrollMessages,interactionMessages,hostSends,mainMaxGapMs:+maxGap.toFixed(1),mainLoopDelayP99Ms:+(harness.histogram.percentile(99)/1e6).toFixed(1),mainLoopDelayMaxMs:+(harness.histogram.max/1e6).toFixed(1)};
-  },{id:browserTab,recorder:recorder.toString(),collect:collect.toString(),appPath,dormantIds});
-  const hostFrames=await host.evaluate(collect),after=await metrics(cdp),hot=hostProfile?summarize((await cdp.send('Profiler.stop')).profile):undefined,mainHot=await stopMain();
+  },{id:browserTab,recorder:recorder.toString(),collect:collect.toString(),appPath,dormantIds,sustained:!!dormantIds.length,duration:sustained?sustainedMs:120000});
+  const hostFrames=await host.evaluate(collect),after=await metrics(cdp),cpu=hostProfile?(await cdp.send('Profiler.stop')).profile:undefined,hot=cpu?summarize(cpu):undefined,mainHot=await stopMain();
+  const apiTrace=traceAPI?await host.evaluate(()=>{
+   const {requests,applies,restore}=window.__scrollAPI;
+   restore();
+   return {api:requests,contentApplies:applies};
+  }):undefined;
+  const longTaskStacks=[];
+  if(traceAPI&&cpu){
+   const byId=new Map(cpu.nodes.map(node=>[node.id,node]));
+   const parents=new Map();for(const node of cpu.nodes)for(const child of node.children||[])parents.set(child,node.id);
+   let tick=cpu.startTime;
+   const samples=cpu.samples.map((id,i)=>[id,(tick+=cpu.timeDeltas[i])/1000-clock.tickOffset-clock.origin,cpu.timeDeltas[i]/1000]);
+   for(const [index,start] of hostFrames.taskTimes.entries()){
+    const duration=hostFrames.longTasks[index],stacks=new Map();
+    for(const [id,time,ms] of samples){
+     if(time<start||time>=start+duration)continue;
+     const names=[];
+     for(let cursor=id;cursor!==undefined;cursor=parents.get(cursor)){
+      const frame=byId.get(cursor).callFrame;
+      names.push(`${frame.functionName||'(anonymous)'} ${frame.url.split('/').slice(-2).join('/')}:${frame.lineNumber+1}`);
+     }
+     const name=names.join(' < ');
+     stacks.set(name,(stacks.get(name)||0)+ms);
+    }
+    longTaskStacks.push({start,duration,stacks:[...stacks].sort((a,b)=>b[1]-a[1]).slice(0,8)});
+   }
+  }
   const {page,...rest}=measured,scrolling=page.frames.filter((_,i)=>page.stamps[i]<=rest.scrollMs);
-  return {label,travelPx:page.travel,worstFrames:page.worst,...stats(scrolling),pageLongTasks:page.longTasks.length,pageLongTaskMs:+page.longTasks.reduce((a,b)=>a+b,0).toFixed(1),hostLongTasks:hostFrames.longTasks.length,host:delta(before,after),...(hot?{hostHot:hot}:{}),...(mainHot?{mainHot}:{}),...rest};
+  const hostTiming = dormantIds.length ? {hostWorstFrames:hostFrames.worst,
+   hostLongTaskIntervalsMs:hostFrames.taskTimes.map((start,i) => [start,hostFrames.longTasks[i]]),
+   ...(hostFrames.longFrames ? {hostLongFrames:hostFrames.longFrames} : {})} : {};
+  return {label,travelPx:page.travel,worstFrames:page.worst,...stats(scrolling),pageLongTasks:page.longTasks.length,pageLongTaskMs:+page.longTasks.reduce((a,b)=>a+b,0).toFixed(1),hostLongTasks:hostFrames.longTasks.length,...hostTiming,host:delta(before,after),...(hot?{hostHot:hot}:{}),...(mainHot?{mainHot}:{}),...(apiTrace?{apiClock:clock,...apiTrace,longTaskStacks}:{}),...rest};
  };
  const origin='http://127.0.0.1:'+server.address().port;
- let tab=await openBrowser(origin+'/article');await host.waitForTimeout(800);results.push(await scrollBrowser('browser',tab));
- tab=await openBrowser(origin+'/feed');await host.waitForTimeout(800);results.push(await scrollBrowser('browser-feed',tab));
+ let tab;
+ if(!isolatedRequested){
+  tab=await openBrowser(origin+'/article');await host.waitForTimeout(800);results.push(await scrollBrowser('browser',tab));
+  tab=await openBrowser(origin+'/feed');await host.waitForTimeout(800);results.push(await scrollBrowser('browser-feed',tab));
+ }
  // Many dormant tabs plus a feed whose embeds, in-page URL and title change while scrolling:
  // each of those page events requests a full browser-state projection to every window.
  const dormantIds=liveRoot?[]:await app.evaluate(async({},{appPath,parentId})=>{
@@ -169,26 +329,67 @@ try{
   }
   return ids;
  },{appPath,parentId:target.parentId});
+ if(!isolatedRequested){
  tab=await openBrowser(origin+'/feed?frames');await host.waitForTimeout(1500);results.push(await scrollBrowser(liveRoot?'browser-feed-frames-live-tabs':'browser-feed-frames-220-tabs',tab));
  // A reply streaming in a background chat while the operator reads a website.
  const streamer=await app.evaluate(({},{id,appPath})=>{const engine=process.mainModule.require(appPath+'/desktop/main.cjs').getService().engine,run=engine.runs.get(id);globalThis.__scrollStatus=run.status;run.status='running';run.progress??={startedAt:engine.now(),lastProgressAt:engine.now(),lastProviderEventAt:engine.now(),stage:'provider',stalled:false};void run.events;globalThis.__scrollStream=setInterval(()=>engine.stream(run,'scroll-profile-background','Background streaming words. '),40);return true;},{id:target.chatId,appPath});
  results.push(await scrollBrowser('browser-feed-background-stream',tab));
  await app.evaluate(({},{id,appPath})=>{clearInterval(globalThis.__scrollStream);const engine=process.mainModule.require(appPath+'/desktop/main.cjs').getService().engine,run=engine.runs.get(id);run.status=globalThis.__scrollStatus;if(run?.liveMessages)delete run.liveMessages['scroll-profile-background'];},{id:target.chatId,appPath});
- let sustainedBrowser;
+ }
+ let sustainedBrowser,ownerUpdate;
  if(sustainedRequested){
   const steady=await openBrowser(origin+'/article');
-  sustainedBrowser=await scrollBrowser('browser-fixed-content-two-minutes',steady,dormantIds);
+  sustainedBrowser=await scrollBrowser(sustainedMs===120000?'browser-fixed-content-two-minutes':'browser-fixed-content',steady,dormantIds,true);
   assert.ok(sustainedBrowser.travelPx>0,'Wheel input must scroll the measured page.');
-  assert.ok(sustainedBrowser.memorySamples.length>=24,'Record working sets throughout the run.');
+  assert.ok(sustainedBrowser.memorySamples.length>=Math.floor(sustainedMs/5000),'Record working sets throughout the run.');
   assert.ok(sustainedBrowser.memorySamples.every(sample=>sample.processes.length&&sample.processes.every(p=>Number.isFinite(p.workingSetKiB))),'Electron must expose memory for each sampled process.');
   assert.ok(sustainedBrowser.memorySamples.every(sample=>sample.unloadedTabs===220),'All 220 dormant tabs must remain unloaded.');
+  if(strict){
+   try{
+    const name='Renamed by the synthetic project owner',tabId=dormantIds[0];
+    const changed=await app.evaluate(async({},{appPath,parentId,tabId,name})=>{
+     const service=process.mainModule.require(appPath+'/desktop/main.cjs').getService();
+     const scope='project',id=parentId.slice('project:local:'.length);
+     const current=await service.contentTabs.getAsync(scope,id,{historyLimit:200});
+     const tab=current.tabs.find(item=>item.type==='browser'&&item.id===tabId);
+     if(tab?.url!=='https://example.invalid/dormant/0')throw Error('The owner did not register the captured dormant browser and its navigation.');
+     const updated=await service.mutateContentTabs({scope,id,expectedRevision:current.revision,operations:[{action:'rename',id:tabId,title:name}]});
+     if(updated.tabs.find(item=>item.id===tabId)?.customTitle!==name)throw Error('The owner did not save the synthetic rename.');
+     return {revision:updated.revision};
+    },{appPath,parentId:target.parentId,tabId,name});
+    await host.waitForFunction(async({tabId,name,steady})=>{
+     const saved=await window.desktop.workspaceSession({action:'get'});
+     const view=saved?.tabs.find(tab=>(tab.contentTabId||tab.id)===tabId);
+     return view?.customTitle===name&&view.unloaded===true&&saved.active===steady;
+    },{tabId,name,steady},{timeout:12000});
+    const unloadedTabs=await app.evaluate(({},{appPath,dormantIds})=>{
+     const browsers=process.mainModule.require(appPath+'/desktop/main.cjs').getBrowser();
+     return dormantIds.filter(id=>browsers.tabs.has(id)&&!browsers.tabs.get(id).view).length;
+    },{appPath,dormantIds});
+    assert.equal(unloadedTabs,220,'The owner rename keeps all dormant browser views unloaded.');
+    ownerUpdate={renamed:true,revision:changed.revision,unloadedTabs};
+   }catch(error){ownerUpdate={renamed:false,error:error.message};}
+  }
  }
- console.log(JSON.stringify({synthetic:!liveRoot,...(target.live?{live:target.live}:{}),results,...(sustainedBrowser?{sustainedBrowser}:{}),errors},null,1));
+ console.log(JSON.stringify({synthetic:!liveRoot,...(target.live?{live:target.live}:{}),results,...(sustainedBrowser?{sustainedBrowser}:{}),...(ownerUpdate?{ownerUpdate}:{}),errors},null,1));
  if(strict){
   const measuredScenarios=sustainedBrowser?[...results,sustainedBrowser]:results;
   for(const result of measuredScenarios){
    assert.ok(result.over50ms<=2,`${result.label}: frames over 50 ms`);
    assert.ok((result.mainLoopDelayMaxMs??0)<100,`${result.label}: main loop blocked`);
+  }
+  if(sustainedBrowser){
+   assert.ok(ownerUpdate.renamed,`The dormant browser did not apply the owner rename: ${ownerUpdate.error}`);
+   assert.ok(sustainedBrowser.hostLongTaskIntervalsMs.every(([,duration])=>duration<100),'Sustained scrolling: shell renderer task blocked for 100 ms or longer.');
+   if(contentTiming){
+    const projectApplies=sustainedBrowser.contentApplies.filter(entry=>entry.scope==='project'&&entry.descriptors>=220);
+    assert.ok(projectApplies.length,'Capture at least one full project reconciliation.');
+    for(const entry of projectApplies){
+     const rows=Math.max(entry.descriptors,entry.captured);
+     assert.ok(entry.identityCalls>0&&entry.identityCalls<=4*rows,'Project reconciliation must resolve identities in a bounded number of passes.');
+     assert.ok(entry.descriptorCalls<=4*rows,'Project reconciliation must project descriptors in a bounded number of passes.');
+    }
+   }
   }
   assert.deepEqual(errors,[]);
  }

@@ -31,6 +31,10 @@ const {ExternalProtocols,externalProtocolURL}=require('./browser-external-protoc
 const {playwrightMCP,developerMCP,mcpCommand}=require('./browser-mcp.cjs');
 
 function safeFavicon(value) { return typeof value==='string'&&value.length<=98304&&/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(value)?value:''; }
+function livePageContents(tab) {
+  const contents=tab.view?.webContents;
+  return contents&&!contents.isDestroyed()?contents:null;
+}
 
 const {normalizeURL}=require('./browser-address.cjs');
 
@@ -77,7 +81,7 @@ class BrowserTabs {
       const tab = [...this.tabs.values()].find(tab => tab.view?.webContents === event.sender);
       if(this.shuttingDown || !tab || tab.id !== this.active || event.senderFrame !== event.sender.mainFrame)return;
       if(direction==='overview'){this.requestOverview(tab);return;}
-      if(!['back','forward'].includes(direction)||Date.now()<(this.swipeCooldown||0))return;
+      if(!['back','forward'].includes(direction)||!this.window.isFocused()||!tab.view.getVisible()||tab.videoPopout||this.overlays.size||this.overviewOpen||Date.now()<(this.swipeCooldown||0))return;
       this.swipeCooldown=Date.now()+900;
       const history={canGoBack:()=>this.state(tab).canGoBack,canGoForward:()=>this.state(tab).canGoForward};
       if(direction==='back'&&!history.canGoBack()||direction==='forward'&&!history.canGoForward()){
@@ -137,6 +141,7 @@ class BrowserTabs {
   async closeWindow(id){const ctx=this.windowRegistry?.contexts.get(id);if(!ctx)return;await this.windowRegistry.run(id,async()=>{this.actions.downloadManager?.closeWindow(id);this.transition?.cancel();for(const tab of this.windowTabs())await this.close(tab.id,{preserveCache:true});});}
   configureSession(partition,profileId){
     if(this.sessions.has(profileId))return partition;
+    this.options.swipeInput?.registerSession(partition);
     this.sessions.set(profileId,partition);this.sessionNames.set(profileId,this.partitionName(profileId));if(this.options.home&&!this.incognito.has(profileId))this.cookieStores.set(profileId,new BrowserCookieStore(this.options.home,partition,error=>this.actions.send({type:'error',message:'Browser sign-in persistence: '+error.message}),this.options.diagnostics));
     this.certificates.install(partition);
     this.permissions.install(partition,profileId);partition.registerPreloadScript({type:'frame',filePath:require('node:path').join(__dirname,'browser-video-preload.cjs')});
@@ -187,10 +192,19 @@ class BrowserTabs {
   agentIdentity(tab){return tab.thumbnailId||tab.id;}
   agentStatus(tab){if(tab.incognito)return {agentPaused:true,agentAccessRevision:0};return {agentPaused:this.agentAccess?this.agentAccess.paused(this.agentIdentity(tab)):tab.agentPaused!==false,agentAccessRevision:this.agentAccess?.revision||0};}
   state(tab, includeHistory=false) { return this.profileDisplay(()=>this.projectState(tab,includeHistory)); }
+  missingPageSnapshot(tab) {
+    const history=tab.logicalHistory||tab.snapshot?.history;
+    const entry=history?.entries[history.index];
+    const url=safeHistoryURL(entry?.url||tab.snapshot?.url,this.appOrigin)||'';
+    return {...tab.snapshot,url,title:entry?.title||tab.retainedTitle||tab.snapshot?.title||(url?new URL(url).hostname:'New tab'),
+      history,favicon:tab.favicon||tab.snapshot?.favicon||'',canGoBack:(history?.index||0)>0,
+      canGoForward:!!history&&history.index<history.entries.length-1,error:tab.error||tab.snapshot?.error||null};
+  }
   projectState(tab, includeHistory=false) {
-    const audio={incognito:tab.incognito===true,...(tab.incognito?{incognitoLabel:this.incognito.profiles.get(tab.profileId)?.label}:{}),audioMuted:tab.audioMuted===true,audioPlaying:!!tab.view?.webContents&&!tab.view.webContents.isDestroyed()&&tab.view.webContents.isCurrentlyAudible()};
-    if(!tab.view?.webContents||tab.view.webContents.isDestroyed())return {...tab.snapshot,...audio,navigationPending:tab.navigationPending===true,...this.previewState(tab),...this.agentStatus(tab),associationChatId:tab.associationChatId||null,persist:tab.persist===true,openedAt:tab.openedAt?new Date(tab.openedAt).toISOString():null,profileLocked:!this.profileAvailable(tab),siteMode:this.siteMode(tab),extensionsEnabled:this.extensions?.hasEnabled(tab.profileId)===true,profileName:tab.incognito?'Incognito':(!tab.profileId||tab.profileId==='default')?'Default':this.options.profiles?.list().items.find(p=>p.id===tab.profileId)?.name||'Unavailable profile',profileId:tab.profileId||'default',id:tab.id,group:tab.group||'main',parentId:tab.parentId||null,loaded:false,loading:false,findRevision:tab.findRevision||0,shared:false,owner:null,resumeOwner:tab.resumeOwner||null,agentControlling:false,lastTouchedAt:tab.lastTouchedAt?new Date(tab.lastTouchedAt).toISOString():null};
-    const wc = tab.view.webContents,retained=tab.retainedPage,liveURL=wc.getURL(),privateLocal=!retained&&!tab.errorPage&&!!liveURL&&liveURL!=='about:blank'&&(!safeHistoryURL(liveURL,this.appOrigin)||isAuthenticationURL(liveURL));
+    const wc=livePageContents(tab);
+    const audio={incognito:tab.incognito===true,...(tab.incognito?{incognitoLabel:this.incognito.profiles.get(tab.profileId)?.label}:{}),audioMuted:tab.audioMuted===true,audioPlaying:!!wc&&wc.isCurrentlyAudible()};
+    if(!wc)return {...this.missingPageSnapshot(tab),...audio,navigationPending:tab.navigationPending===true,...this.previewState(tab),...this.agentStatus(tab),associationChatId:tab.associationChatId||null,persist:tab.persist===true,openedAt:tab.openedAt?new Date(tab.openedAt).toISOString():null,profileLocked:!this.profileAvailable(tab),siteMode:this.siteMode(tab),extensionsEnabled:this.extensions?.hasEnabled(tab.profileId)===true,profileName:tab.incognito?'Incognito':(!tab.profileId||tab.profileId==='default')?'Default':this.options.profiles?.list().items.find(p=>p.id===tab.profileId)?.name||'Unavailable profile',profileId:tab.profileId||'default',id:tab.id,group:tab.group||'main',parentId:tab.parentId||null,loaded:false,loading:false,findRevision:tab.findRevision||0,shared:false,owner:null,resumeOwner:tab.resumeOwner||null,agentControlling:false,lastTouchedAt:tab.lastTouchedAt?new Date(tab.lastTouchedAt).toISOString():null};
+    const retained=tab.retainedPage,liveURL=wc.getURL(),privateLocal=!retained&&!tab.errorPage&&!!liveURL&&liveURL!=='about:blank'&&(!safeHistoryURL(liveURL,this.appOrigin)||isAuthenticationURL(liveURL));
     const selectedEntry=tab.logicalHistory?.entries[tab.logicalHistory.index];
     if(!retained&&selectedEntry?.url===liveURL&&!wc.isLoading()&&wc.getTitle()&&!mirrorHolds(tab))selectedEntry.title=String(wc.getTitle()).slice(0,200);
     const pendingLogical=tab.navigationPending&&selectedEntry&&(tab.navigationURL||tab.pageNavigationURL||wc.isLoading());
@@ -448,7 +462,15 @@ class BrowserTabs {
     backgroundFocus.restore();
     for(const event of ['media-started-playing','media-paused'])tab.view.webContents.on(event,()=>this.updateThrottling());
     tab.thumbnailId=descriptor.contentTabId||descriptor.thumbnailId||tab.thumbnailId||tab.id;
-    const wc = tab.view.webContents;const bind=callback=>this.windowRegistry?this.windowRegistry.bind(tab.windowId,callback):callback;const on=(name,callback)=>wc.on(name,bind(callback));on('did-start-navigation',details=>{if(details.isMainFrame&&!details.isSameDocument)tab.blockedCount=0;});if(!tab.incognito)this.extensions?.addTab(profileId,wc);
+    const view=tab.view,wc=view.webContents;
+    this.options.swipeInput?.attach(wc);
+    const bind=callback=>this.windowRegistry?this.windowRegistry.bind(tab.windowId,callback):callback;const on=(name,callback)=>wc.on(name,bind(callback));on('did-start-navigation',details=>{if(details.isMainFrame&&!details.isSameDocument)tab.blockedCount=0;});if(!tab.incognito)this.extensions?.addTab(profileId,wc);
+    if(!descriptor.popupView)on('destroyed',()=>{
+      if(tab.closePromise||tab.unloadingView===view||this.tabs.get(tab.id)!==tab||tab.view!==view)return;
+      this.retainMissingPage(tab);
+      void this.disconnect(tab);
+      this.changed();
+    });
     on('focus',()=>restoreInactivePageFocus(this,tab));
     this.certificateReview.bind(tab,wc);
     wc.setAudioMuted(tab.audioMuted);on('audio-state-changed',()=>{this.updateThrottling();this.changed();});
@@ -511,7 +533,7 @@ class BrowserTabs {
         event.preventDefault(); this.window.webContents.focus(); this.window.webContents.send('proteus:focus-address');
       }
     });
-    on('context-menu', (_event, params) => this.actions.menu(tab,params)?.popup({window:this.window}));
+    on('context-menu', (_event, params) => this.actions.contextMenu(tab,params));
     on('update-target-url',(_event,url)=>{if(!wc.isDestroyed())wc.send('proteus:link-hover',this.active===tab.id?String(url||''):'');});
     for(const event of ['did-start-navigation','did-navigate','did-navigate-in-page'])on(event,()=>{tab.overviewGate=null;if(!wc.isDestroyed()){wc.send('proteus:link-hover','');wc.send('proteus:gesture-reset');}});
     on('did-start-navigation',details=>{if(!details.isMainFrame||details.isSameDocument)return;tab.certificateRevision=(tab.certificateRevision||0)+1;tab.certificate=null;tab.certificateDetails=null;tab.favicon=this.siteSettings.get(this.sessionNames.get(profileId),wc.getURL()).favicon||'';tab.faviconResolver?.reset();tab.iconURLs=null;tab.iconResponses=new Map();this.sessionIcons?.clear();void observeCertificate();});
@@ -687,15 +709,16 @@ class BrowserTabs {
     }
     const selection=this.selection=Symbol();
     if((this.overviewOpen||this.overlays.size)&&id){this.active=id;for(const tab of this.windowTabs())if(!tab.videoPopout)tab.view?.setVisible(false);return;}
-    if(id&&!this.get(id).view){this.active=id;this.touch(this.get(id));for(const tab of this.windowTabs())if(!tab.videoPopout)tab.view?.setVisible(false);void this.reload(id).then(()=>{if(this.selection===selection&&this.active===id&&!this.shuttingDown&&this.tabs.has(id))this.show(id,this.bounds);}).catch(()=>{});return;}
+    if(id&&!livePageContents(this.get(id))){this.active=id;this.touch(this.get(id));for(const tab of this.windowTabs())if(!tab.videoPopout)tab.view?.setVisible(false);void this.reload(id).then(()=>{if(this.selection===selection&&this.active===id&&!this.shuttingDown&&this.tabs.has(id))this.show(id,this.bounds);}).catch(()=>{});return;}
     this.active = id;if(id){const selected=this.get(id);if(selected.view)this.extensions?.selectTab(selected.profileId,selected.view.webContents);}
     if(previousActive&&previousActive!==id){const priorTab=this.tabs.get(previousActive);if(priorTab){priorTab.overviewGate=null;const prior=priorTab.view?.webContents;if(prior&&!prior.isDestroyed())prior.send('proteus:gesture-reset');}}
     if(previousActive&&previousActive!==id){const prior=this.tabs.get(previousActive)?.view?.webContents;if(prior&&!prior.isDestroyed())prior.send('proteus:link-hover','');}
     if(id&&id!==previousActive)this.touch(this.get(id));
     for (const tab of this.windowTabs()) {
-      if(!tab.view||tab.videoPopout||tab.websiteFullscreen)continue;
+      const contents=livePageContents(tab);
+      if(!contents||tab.videoPopout||tab.websiteFullscreen)continue;
       if(tab.id===id&&this.bounds){const current=tab.view.getBounds();if(['x','y','width','height'].some(key=>current[key]!==this.bounds[key]))tab.view.setBounds(this.bounds);}
-      const visible=tab.id===id&&!!this.bounds&&!tab.retainedPage&&!!tab.view.webContents.getURL();
+      const visible=tab.id===id&&!!this.bounds&&!tab.retainedPage&&!!contents.getURL();
       if(visible)releaseAgentViewport(tab);
       if(tab.view.getVisible()!==visible)tab.view.setVisible(visible);
     }
@@ -714,10 +737,26 @@ class BrowserTabs {
       this.navigationRequests.delete(id);
       if(id===this.active){this.transition?.cancel();closeBrowserTabHint(this.window);}this.videoPopout.close(tab);
       tab.shared=false;tab.owner=null;tab.resumeOwner=null;tab.faviconResolver?.close();clearTimeout(tab.thumbnailTimer);if(!this.shuttingDown&&!preserveCache)this.thumbnails?.delete(this.thumbnailKey(tab));
-      if(tab.view){const wc=tab.view.webContents;cancelNavigation(wc,'Browser tab closed during navigation.');await this.disconnect(tab);if(!wc.isDestroyed()){this.window.contentView.removeChildView(tab.view);wc.close();}}
+      const wc=livePageContents(tab);
+      if(wc)cancelNavigation(wc,'Browser tab closed during navigation.');
+      await this.disconnect(tab);
+      this.detachPageView(tab);
+      if(wc&&!wc.isDestroyed())wc.close();
       if(tab.incognito)await this.releasePrivateSession(tab.profileId,id,tab);
       this.tabs.delete(id);if(this.active===id)this.active=null;this.changed();
     })().finally(()=>{if(this.tabs.get(id)===tab)tab.closePromise=null;});return tab.closePromise;
+  }
+  detachPageView(tab) {
+    const view=tab.view;tab.view=null;
+    if(view&&!this.window.isDestroyed())this.window.contentView.removeChildView(view);
+  }
+  retainMissingPage(tab) {
+    tab.snapshot=this.missingPageSnapshot(tab);
+    delete tab.snapshot.retainedPage;
+    this.detachPageView(tab);
+    tab.retainedPage=null;tab.captureRevision=(tab.captureRevision||0)+1;
+    tab.shared=false;tab.resumeOwner=tab.owner||tab.resumeOwner;tab.owner=null;tab.agentViewport=null;
+    tab.faviconResolver?.close();clearTimeout(tab.thumbnailTimer);
   }
   // `workspaceClosed`: the user closed this tab's workspace in its window. That explicit
   // intent releases audible pages too; active agent turns, downloads, pop-outs and unsaved
@@ -732,17 +771,20 @@ class BrowserTabs {
     // its own idle lease, but never an in-flight action, another run or a download.
     const otherRuns=[...(tab.automationRuns||[])].some(id=>id!==requesterRunId);
     if(tab.agentActions||otherRuns&&!this.agentStatus(tab).agentPaused||tab.downloads?.size)throw new Error('Wait for the active browser turn or download before unloading this tab.');
-    const wc=tab.view.webContents;if(wc.isCurrentlyAudible()&&!workspaceClosed)throw new Error('Stop audio before unloading this tab.');if(workspaceClosed)wc.setAudioMuted(true);
-    tab.snapshot=this.state(tab,true);this.transition?.cancel();await this.disconnect(tab);
-    const closed=await new Promise(resolve=>{let done=false;const finish=value=>{if(done)return;done=true;clearTimeout(timer);wc.removeListener('will-prevent-unload',blocked);resolve(value);};const blocked=()=>finish(false);const timer=setTimeout(()=>finish(wc.isDestroyed()),3000);wc.once('destroyed',()=>finish(true));wc.once('will-prevent-unload',blocked);wc.close({waitForBeforeUnload:true});});
-    if(!closed)throw new Error('This page has unsaved work. Finish or close it before unloading.');
+    const wc=livePageContents(tab);if(!wc){this.retainMissingPage(tab);this.changed();return this.state(tab,true);}if(wc.isCurrentlyAudible()&&!workspaceClosed)throw new Error('Stop audio before unloading this tab.');if(workspaceClosed)wc.setAudioMuted(true);
+    tab.unloadingView=tab.view;
+    try {
+      tab.snapshot=this.state(tab,true);this.transition?.cancel();await this.disconnect(tab);
+      const closed=wc.isDestroyed()||await new Promise(resolve=>{let done=false;const finish=value=>{if(done)return;done=true;clearTimeout(timer);wc.removeListener('will-prevent-unload',blocked);resolve(value);};const blocked=()=>finish(false);const timer=setTimeout(()=>finish(wc.isDestroyed()),3000);wc.once('destroyed',()=>finish(true));wc.once('will-prevent-unload',blocked);wc.close({waitForBeforeUnload:true});});
+      if(!closed)throw new Error('This page has unsaved work. Finish or close it before unloading.');
+    } finally {delete tab.unloadingView;}
     tab.faviconResolver?.close();tab.automationRuns?.delete(requesterRunId);tab.agentViewport=null;
-    try{this.window.contentView.removeChildView(tab.view);}catch{}tab.view=null;tab.retainedPage=null;delete tab.snapshot.retainedPage;tab.shared=false;tab.owner=null;this.changed();return this.state(tab,true);
+    this.detachPageView(tab);tab.retainedPage=null;delete tab.snapshot.retainedPage;tab.shared=false;tab.owner=null;this.changed();return this.state(tab,true);
   }
   async reload(id, restore=true, {background=false}={}) {
     const owner=this.tabs.get(id)?.windowId;if(this.windowRegistry&&owner&&owner!==this.windowId())return this.windowRegistry.run(owner,()=>this.reload(id,restore,{background}));
     if(this.reloading.has(id))return this.reloading.get(id);
-    const tab=this.get(id);if(this.options.projects&&tab.hidden&&!background)throw new Error('Restore this hidden browser tab before selecting it.');if(tab.view)return this.state(tab,true);
+    const tab=this.get(id);if(this.options.projects&&tab.hidden&&!background)throw new Error('Restore this hidden browser tab before selecting it.');if(livePageContents(tab))return this.state(tab,true);if(tab.view)this.retainMissingPage(tab);
     const pending=this.create(restore?tab.snapshot.url:'',null,restore?tab.snapshot.history:null,{id:tab.id,recreating:true,audioMuted:tab.audioMuted===true,navigationPending:tab.navigationPending===true,retainedNavigation:restore?undefined:tab.logicalHistory||tab.snapshot.history,contentTabId:tab.thumbnailId,background,hidden:tab.hidden,lastActivityAt:tab.lastActivityAt?new Date(tab.lastActivityAt).toISOString():undefined,associationChatId:tab.associationChatId,persist:tab.persist,openedAt:tab.openedAt?new Date(tab.openedAt).toISOString():undefined,profileId:tab.profileId,group:tab.group,parentId:tab.parentId,destination:tab.destination,workspaceName:tab.workspaceName,title:tab.snapshot.title,favicon:tab.snapshot.favicon,lastTouchedAt:tab.lastTouchedAt?new Date(tab.lastTouchedAt).toISOString():undefined});
     this.reloading.set(id,pending);this.changed();
     try{const result=await pending;this.get(id).resumeOwner=tab.resumeOwner;return result;}finally{this.reloading.delete(id);this.changed();}
@@ -751,12 +793,12 @@ class BrowserTabs {
     if(visible)closeBrowserTabHint(this.window);
     if(visible)this.overlays.add(token);else this.overlays.delete(token);
     this.transition?.cancel();
-    for(const tab of this.windowTabs())if(!tab.videoPopout)tab.view?.setVisible(!this.overlays.size&&!this.overviewOpen&&tab.id===this.active&&!!this.bounds&&!tab.retainedPage&&!!tab.view.webContents.getURL());
+    for(const tab of this.windowTabs())if(!tab.videoPopout)tab.view?.setVisible(!this.overlays.size&&!this.overviewOpen&&tab.id===this.active&&!!this.bounds&&!tab.retainedPage&&!!livePageContents(tab)?.getURL());
     this.updateThrottling();
     if(visible){this.options.onSurfaceChanged?.(this.window);this.window.webContents.focus();}
     else if(!this.overlays.size&&!this.overviewOpen&&this.active)this.show(this.active,this.bounds);
   }
-  siteMode(tab){if(!this.siteSettings)return 'default';return this.siteSettings.get(this.sessionNames.get(tab.profileId)||'',tab.view?.webContents?.getURL()||tab.snapshot?.url).mode||'default';}
+  siteMode(tab){if(!this.siteSettings)return 'default';return this.siteSettings.get(this.sessionNames.get(tab.profileId)||'',livePageContents(tab)?.getURL()||tab.snapshot?.url).mode||'default';}
   async applySiteMode(tab,url,metadata=true){
     const wc=tab.view?.webContents;if(!this.siteSettings||!wc||wc.isDestroyed())return;
     this.applyPageScale(tab,url);

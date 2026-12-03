@@ -2,6 +2,7 @@ import {sourceKindIcon} from './source-icons.js';
 import {workspaceCatalog} from '../../features/workspaces/workspace-ui.js';
 import { uniqueModels, modelControlVisible, optionsForModelChange } from '../../features/chats/model-choices.js';
 import {bindOpenRouterModelBrowse, openRouterQuickModels, showOpenRouterModels} from '../../features/chats/openrouter-models.js';
+import {bindDeepSeekPricing} from '../../features/chats/deepseek-pricing.js';
 import {modelsForInferenceChoice} from '../../features/chats/provider-choices.js';
 import { contextPlan } from '../../features/workspaces/context-plan.js';
 import { browserSurfaceIdentity } from '../../features/browser/browser-toolbar.js';
@@ -57,10 +58,14 @@ export function renderContext() {
 export function contextPicker(selected = [], prefix = 'chat', options = {}) {
   const catalog=typeof options.catalog==='function'?options.catalog():options.catalog||u.state.data.context;const context = workspaceCatalog(catalog,options.workspaceId||catalog.defaultWorkspaceId); const favorites = context.favorites || [];
   options={...context.defaults,...options};if(!selected.length&&options.selectedIds)selected=options.selectedIds;
-  const entries = context.entries.filter(e => e.mode !== 'disabled' || favorites.includes(e.id));
+  const retained = new Set(options.retainSelection ? [...selected, options.agentId].filter(Boolean) : []);
+  const entries = context.entries.filter(e => e.mode !== 'disabled' || favorites.includes(e.id) || retained.has(e.id));
+  for (const id of retained) if (!entries.some(entry=>entry.id===id)) {
+    entries.push({id, kind: 'instruction', name: id, ...options.previousEntries?.find(entry=>entry.id===id), missing: true});
+  }
   const row = entry => `<div class="context-option" data-context-option="${esc((entry.kind + ' ' + entry.name + ' ' + entry.path).toLowerCase())}" data-entry-id="${esc(entry.id)}"><label><input type="checkbox" data-select-context="${esc(entry.id)}">${sourceKindIcon(entry.kind)}<span class="context-option-copy"><strong>${esc(entry.name)}</strong> <span class="pill">${esc(entry.kind)}</span>${entry.kind==='mcp'?`<br><span class="note">${esc(entry.integrationStatus||'Not connected in a chat')} · this computer; check chat for session status</span>`:''}<br><span class="note" data-load-reason></span><br><span class="filepath">${esc(entry.path)}</span>${entry.unsupportedAgentFields?.length ? `<br><span class="note">Unavailable: ${esc(entry.unsupportedAgentFields.join('; '))}</span>` : ''}</span></label><button type="button" class="favorite-button subtle" data-favorite="${esc(entry.id)}" aria-label="${favorites.includes(entry.id) ? 'Remove from' : 'Add to'} favorites: ${esc(entry.name)}" aria-pressed="${favorites.includes(entry.id)}">${favorites.includes(entry.id) ? '★' : '☆'}</button></div>`;
-  const agents = entries.filter(e => e.kind === 'agent' && e.mode !== 'disabled' && e.agent?.userInvocable !== false);
-  const agentOptions = list => list.map(entry => `<option value="${esc(entry.id)}" ${entry.id === options.agentId ? 'selected' : ''} ${entry.unsupportedAgentFields?.length || entry.missing ? 'disabled' : ''}>${esc(entry.name)}${entry.unsupportedAgentFields?.length || entry.missing ? ' · unavailable' : ''}</option>`).join('');
+  const agents = entries.filter(e => (e.kind === 'agent' && e.mode !== 'disabled' && e.agent?.userInvocable !== false) || retained.has(e.id) && e.id === options.agentId);
+  const agentOptions = list => list.map(entry => { const unavailable = entry.unsupportedAgentFields?.length || entry.missing || entry.mode === 'disabled' || entry.agent?.userInvocable === false; return `<option value="${esc(entry.id)}" ${entry.id === options.agentId ? 'selected' : ''} ${unavailable ? 'disabled' : ''}>${esc(entry.name)}${unavailable ? ' · unavailable' : ''}</option>`; });
   return `<details id="${prefix}-context" class="context-picker" data-workspace-id="${esc(context.workspaceId||context.defaultWorkspaceId)}" data-selected="${esc(JSON.stringify(selected))}"><summary>Instructions, skills, agents & MCPs</summary><label>Source loading<select id="${prefix}-defaults"><option value="true" ${options.includeDefaults !== false ? 'selected' : ''}>Include every-chat and workspace defaults</option><option value="false" ${options.includeDefaults === false ? 'selected' : ''}>Only selected sources</option></select></label><p class="note">Folder access stays the same. Favorites do not load automatically. Disabled sources stay disabled.</p><div class="context-preview" aria-live="polite"></div><div class="context-favorites"><div class="heading"><h3>Favorites</h3><button type="button" data-check-favorites>Check all favorites</button></div><div class="favorite-options context-options">${entries.filter(e => favorites.includes(e.id)).map(row).join('')}</div><p class="note favorite-empty" ${entries.some(e => favorites.includes(e.id)) ? 'hidden' : ''}>Use ☆ to keep frequently used sources here.</p></div><label>Other sources<input id="${prefix}-context-filter" placeholder="Filter context" aria-label="Filter chat context"></label><div class="other-options context-options">${entries.filter(e => !favorites.includes(e.id)).map(row).join('') || '<p class="note context-empty">No other enabled sources.</p>'}</div><label>Main agent (optional)</label><select id="${prefix}-agent"><option value="">Default assistant</option><optgroup label="Favorites">${agentOptions(agents.filter(e => favorites.includes(e.id)))}</optgroup><optgroup label="Other agents">${agentOptions(agents.filter(e => !favorites.includes(e.id)))}</optgroup></select><button type="button" class="subtle" data-refresh-picker>↻ Refresh sources</button><p class="note">Only selected sources also excludes legacy skill-directory and MCP settings. Copilot's built-in instructions/tools, Proteus browser tool, conversation history, and later file/tool reads are additional context.</p></details>`;
 }
 export function contextSelection(prefix = 'chat') {
@@ -72,21 +77,28 @@ export function contextSelection(prefix = 'chat') {
 }
 export function bindContextPicker(prefix = 'chat', options = {}) {
   const catalog=()=>typeof options.catalog==='function'?options.catalog():options.catalog||u.state.data.context;
-  const accept=value=>{u.state.data.context=value;options.setCatalog?.(value);};
+  const accept=value=>{if (options.setCatalog) options.setCatalog(value); else u.state.data.context=value;};
   const root = $('#' + prefix + '-context'); if (!root) return;
   root._selection = new Set(JSON.parse(root.dataset.selected));
   const workspace = () => typeof options.workspace === 'function' ? options.workspace() : options.workspace;
   const update = (changed = false) => {
     const selection = contextSelection(prefix); const plan = contextPlan(catalog(), { ...selection, workspace: workspace(),workspaceId:workspace()?.id||root.dataset.workspaceId });
+    const scoped=workspaceCatalog(catalog(),workspace()?.id||root.dataset.workspaceId||catalog().defaultWorkspaceId);
     for (const row of root.querySelectorAll('[data-entry-id]')) {
-      const scoped=workspaceCatalog(catalog(),workspace()?.id||root.dataset.workspaceId||catalog().defaultWorkspaceId);const entry = scoped.entries.find(e => e.id === row.dataset.entryId)||{id:row.dataset.entryId,mode:'disabled'}; const loaded = plan.entries.find(e => e.id === entry.id);
+      const entry = scoped.entries.find(e => e.id === row.dataset.entryId)||{id:row.dataset.entryId,missing:true}; const loaded = plan.entries.find(e => e.id === entry.id);
       const automatic = selection.includeDefaults && (entry.mode === 'universal' || loaded?.loadReason === 'Workspace');
       const checkbox = row.querySelector('input');
-      checkbox.checked = !!loaded; checkbox.disabled = !!(automatic || entry.id === selection.agentId || entry.mode === 'disabled' || entry.missing || entry.unsupportedAgentFields?.length);
-      row.querySelector('[data-load-reason]').textContent = entry.mode === 'disabled' ? 'Disabled — enable in Workspaces first' : entry.missing ? 'Missing source' : loaded ? 'Loads: ' + loaded.loadReason : modes[entry.mode];
+      const retained = options.retainSelection && root._selection.has(entry.id);
+      const unavailable = entry.mode === 'disabled' || entry.missing || entry.unsupportedAgentFields?.length;
+      checkbox.checked = !!loaded || retained === true;
+      checkbox.disabled = entry.id === selection.agentId || (!unavailable && automatic) || (!!unavailable && !retained);
+      row.querySelector('[data-load-reason]').textContent = entry.mode === 'disabled' ? 'Disabled — enable in Workspaces first' : entry.missing ? 'Missing source' : entry.unsupportedAgentFields?.length ? 'Unavailable on this computer' : loaded ? 'Loads: ' + loaded.loadReason : modes[entry.mode];
     }
     const c = plan.counts;
-    root.querySelector('.context-preview').innerHTML = `<strong>Will load: ${c.instruction} instructions · ${c.skill} skills · ${c.agent} agents · ${c.mcp} MCPs</strong><p class="note">Instruction/skill bodies: ~${plan.estimatedTextTokens.toLocaleString()} tokens (${plan.textCharacters.toLocaleString()} characters ÷ 4). Estimate excludes agent definitions, tool schemas, wrappers, provider prompt and conversation history.</p><details><summary>Sources and why they load</summary><ul class="loaded-context">${plan.entries.map(entry => `<li>${esc(entry.name)} · ${esc(entry.loadReason)}<div class="filepath">${esc(entry.path)}</div></li>`).join('') || '<li>No repository sources selected.</li>'}</ul></details>`;
+    const preview = root.querySelector('.context-preview'), open = preview.querySelector('details')?.open, top = preview.querySelector('ul')?.scrollTop || 0;
+    preview.innerHTML = `<strong>Will load: ${c.instruction} instructions · ${c.skill} skills · ${c.agent} agents · ${c.mcp} MCPs</strong><p class="note">Instruction/skill bodies: ~${plan.estimatedTextTokens.toLocaleString()} tokens (${plan.textCharacters.toLocaleString()} characters ÷ 4). Estimate excludes agent definitions, tool schemas, wrappers, provider prompt and conversation history.</p><details><summary>Sources and why they load</summary><ul class="loaded-context">${plan.entries.map(entry => `<li>${esc(entry.name)} · ${esc(entry.loadReason)}<div class="filepath">${esc(entry.path)}</div></li>`).join('') || '<li>No repository sources selected.</li>'}</ul></details>`;
+    if (open) preview.querySelector('details').open = true;
+    preview.querySelector('ul').scrollTop = top;
     if (changed) options.onChange?.(selection);
   };
   root.updatePreview = () => update();
@@ -100,24 +112,48 @@ export function bindContextPicker(prefix = 'chat', options = {}) {
     for (const entry of scoped.entries) if (scoped.favorites?.includes(entry.id) && entry.mode !== 'disabled' && !entry.missing && !entry.unsupportedAgentFields?.length) root._selection.add(entry.id);
     update(true);
   };
-  const rebuild = () => {
-    const selection = contextSelection(prefix); const open = root.open;
-    const holder = document.createElement('div'); holder.innerHTML = contextPicker(selection.selectedIds.filter(id => root._selection.has(id)), prefix, {...selection,catalog:catalog(),workspaceId:workspace()?.id||root.dataset.workspaceId});
-    const replacement = holder.firstElementChild; root.replaceWith(replacement); replacement.open = open; bindContextPicker(prefix, options);
+  const rebuild = value => {
+    if (!root.isConnected) return;
+    const selection = contextSelection(prefix); const open = root.open, previewOpen = root.querySelector('.context-preview details')?.open;
+    const workspaceId = workspace()?.id||root.dataset.workspaceId;
+    const retained = new Set([...selection.selectedIds, selection.agentId]);
+    const previousEntries = options.retainSelection ? mergePickerEntries(options.previousEntries, workspaceCatalog(catalog(), workspaceId).entries).filter(entry=>retained.has(entry.id)) : undefined;
+    const focused = document.activeElement;
+    const focusSelector = root.contains(focused) && (focused.id ? '#'+CSS.escape(focused.id) : ['data-select-context','data-favorite','data-check-favorites','data-refresh-picker'].map(key => focused.hasAttribute(key) ? `[${key}="${CSS.escape(focused.getAttribute(key))}"]` : null).find(Boolean) || (focused.matches('summary') ? (focused.parentElement === root ? ':scope > summary' : '.context-preview summary') : null));
+    const filterPosition = [filter.selectionStart, filter.selectionEnd, filter.selectionDirection];
+    const scrollContainer = root.closest('#main,dialog'), scrollTop = scrollContainer?.scrollTop;
+    const scrollSelectors = ['.favorite-options', '.other-options', '.context-preview ul'];
+    const positions = scrollSelectors.map(selector => root.querySelector(selector)?.scrollTop || 0);
+    accept(value);
+    const selectedIds = [...root._selection], holder = document.createElement('div');
+    holder.innerHTML = contextPicker(selectedIds, prefix, {...options,...selection,selectedIds,previousEntries,catalog:catalog(),workspaceId});
+    const replacement = holder.firstElementChild; root.replaceWith(replacement); replacement.open = open;
+    bindContextPicker(prefix, {...options,previousEntries});
+    const nextFilter = replacement.querySelector('#'+prefix+'-context-filter');
+    nextFilter.value = filter.value; nextFilter.oninput();
+    if (previewOpen) replacement.querySelector('.context-preview details').open = true;
+    scrollSelectors.forEach((selector, index) => { const list = replacement.querySelector(selector); if (list) list.scrollTop = positions[index]; });
+    if (focusSelector) replacement.querySelector(focusSelector)?.focus({preventScroll: true});
+    if (focused === filter) nextFilter.setSelectionRange(...filterPosition);
+    if (scrollContainer) scrollContainer.scrollTop = scrollTop;
   };
+  root.updateCatalog = rebuild;
   root.querySelectorAll('[data-favorite]').forEach(button => button.onclick = () => act(async () => {
     button.disabled = true;
-    try { const context = workspaceCatalog(catalog(),workspace()?.id||root.dataset.workspaceId); accept(await u.api('/api/context', { workspaceId:context.workspaceId,action: 'favorite', id: button.dataset.favorite, enabled: !context.favorites?.includes(button.dataset.favorite), expectedRevision: context.revision })); rebuild(); }
+    try { const context = workspaceCatalog(catalog(),workspace()?.id||root.dataset.workspaceId); rebuild(await u.api('/api/context', { workspaceId:context.workspaceId,action: 'favorite', id: button.dataset.favorite, enabled: !context.favorites?.includes(button.dataset.favorite), expectedRevision: context.revision })); }
     finally { button.disabled = false; }
   }));
-  root.refreshSources = async () => {
+  root.refreshSources = options.refresh || (async () => {
     const value = await u.api('/api/context/refresh', {workspaceId:workspace()?.id||root.dataset.workspaceId});
-    if (!root.isConnected) return;
-    accept(value);
-    rebuild();
-  };
-  root.querySelector('[data-refresh-picker]').onclick = () => act(root.refreshSources);
+    rebuild(value);
+  });
+  const refresh = root.querySelector('[data-refresh-picker]');
+  if (options.refresh) refresh.addEventListener('mousedown', event => event.preventDefault());
+  refresh.onclick = () => act(root.refreshSources);
   update();
+}
+function mergePickerEntries(previous = [], current = []) {
+  return [...new Map([...previous, ...current].map(entry => [entry.id, entry])).values()];
 }
 function modelOptions(models, selected, openrouter=false) {
   models=uniqueModels(models);
@@ -133,7 +169,7 @@ export function modelPicker(id, selected, provider = 'copilot', catalog=catalogF
   return `<select id="${id}" data-selected="${esc(selected)}" data-provider="${esc(provider)}" aria-label="Model">${modelOptions(catalog?.models || [], selected, provider==='openrouter')}</select>`;
 }
 export function modelControls(id, options = {}, compact = false) {
-  return `<div class="model-controls ${compact ? 'compact-model-controls' : ''}" data-model-picker="${id}"><div hidden><label for="${id}-mode">Reasoning</label><select id="${id}-mode"><option value="${esc(options.reasoningMode || '')}">${esc(options.reasoningMode || 'Provider default')}</option></select></div><div hidden><label for="${id}-effort">Thinking effort</label><select id="${id}-effort"><option value="${esc(options.reasoningEffort || '')}">${esc(options.reasoningEffort || 'Provider default')}</option></select></div><div hidden><label for="${id}-context">Context size</label><select id="${id}-context"><option value="${esc(options.contextTier || 'default')}">${esc(options.contextTier || 'default')}</option></select></div><div hidden><label for="${id}-speed">Speed / service tier</label><select id="${id}-speed"><option value="${esc(options.serviceTier || '')}">${esc(options.serviceTier || 'Provider default')}</option></select></div><p class="note" id="${id}-capabilities" aria-live="polite"></p></div>`;
+  return `<div class="model-controls ${compact ? 'compact-model-controls' : ''}" data-model-picker="${id}"><div hidden><label for="${id}-mode">Reasoning</label><select id="${id}-mode"><option value="${esc(options.reasoningMode || '')}">${esc(options.reasoningMode || 'Provider default')}</option></select></div><div hidden><label for="${id}-effort">Thinking effort</label><select id="${id}-effort"><option value="${esc(options.reasoningEffort || '')}">${esc(options.reasoningEffort || 'Provider default')}</option></select></div><div hidden><label for="${id}-context">Context size</label><select id="${id}-context"><option value="${esc(options.contextTier || 'default')}">${esc(options.contextTier || 'default')}</option></select></div><div hidden><label for="${id}-speed">Speed / service tier</label><select id="${id}-speed"><option value="${esc(options.serviceTier || '')}">${esc(options.serviceTier || 'Provider default')}</option></select></div><p class="model-price" id="${id}-pricing" aria-live="polite" hidden></p><p class="note" id="${id}-capabilities" aria-live="polite"></p></div>`;
 }
 function optionList(choices, current) {
   if (current && !choices.some(option => option.id === current)) choices.push({ id: current, label: current + ' · unavailable (saved)' });
@@ -143,6 +179,9 @@ function updateModelControls(id, providerId, ownerCatalog) {
   const select = $('#' + id); if (!select) return;
   const provider = $('#' + providerId)?.value || select.dataset.provider;
   const data = ownerCatalog===undefined?catalogFor(provider):ownerCatalog; const model = data?.models?.find(model => model.id === select.value);
+  const pricing = $('#' + id + '-pricing');
+  pricing.hidden = provider !== 'deepseek' || !model;
+  if (!pricing.hidden) bindDeepSeekPricing(pricing, model.pricing);
   const controls = model?.controls; const local = ['rehearsal','local-process'].includes(provider);
   const effort = $('#' + id + '-effort'), context = $('#' + id + '-context'), speed = $('#' + id + '-speed');
   const mode=$('#'+id+'-mode'),modes=controls?.reasoningModes||[];
@@ -172,6 +211,7 @@ function updateModelControls(id, providerId, ownerCatalog) {
     provider === 'codex' ? 'Uses the executing computer’s Codex sign-in. Selected instructions and skills are supplied; editor-specific agent tool filters are not supported. MCP servers require a grant for all their selected tools.' : '',
     provider === 'copilot' ? data?.fusion?.note || '' : '',
     provider === 'openrouter' ? data?.connectionError || (data?.credentialConfigured ? 'OpenRouter account credits. Actual charges appear in Run Details.' : 'Connect OpenRouter in Engine Room → Providers on the executing computer.') : '',
+    provider === 'deepseek' && !data?.available ? data?.connectionError || 'Connect DeepSeek in Engine Room → Providers on the executing computer.' : '',
     data?.checkedAt ? 'Catalog checked ' + new Date(data.checkedAt).toLocaleTimeString() + '. Refreshes every five minutes.' : 'Catalog has not been checked.',
     data?.stale ? 'Using last known choices. Refresh failed: ' + data.error : ''
   ].filter(Boolean).join(' ');

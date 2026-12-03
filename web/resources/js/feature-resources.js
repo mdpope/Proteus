@@ -6,6 +6,7 @@ import {mountReminderWorkbench} from '../../../public/features/tools/life-remind
 import {mount as markdown} from '../../../src/shared/markdown-renderer.js';
 import {browserTarget} from '../../../public/features/browser/browser-home.js';
 import {featurePreviews} from './feature-previews.js';
+import {googleSearchAddress,launchLookupSearch,lookupSearchLink} from './lookup-browser.js';
 
 // Reuse the remote file viewer and its per-read grants. Embedded web pages keep
 // normal browser cookies; private sessions/terminals need the native application.
@@ -16,6 +17,16 @@ export function featureResources(host,feature,{owner=()=>defaultMacStatus().host
  document.querySelector('form[action$="/logout"]')?.addEventListener('submit',clearPreviews);
  try{rows=JSON.parse(localStorage.getItem(key)||'[]').filter(row=>['browser','files','document','scratch','reminder'].includes(row.type)).slice(0,100);}catch{}
  const area=document.createElement('section');area.className='web-feature-resource';area.hidden=true;host.after(area);
+ const lookupOrigin=event=>{
+  if(event.detail.origin||!host.contains(event.detail.target)&&!area.contains(event.detail.target))return;
+  const source=selected, valid=()=>!disposed&&(source?rows.some(row=>row.id===source):host.isConnected);
+  event.detail.origin={valid,search:async url=>{
+   const row={id:crypto.randomUUID(),type:'browser',title:'Google Search',lookupURL:url};
+   rows.splice(source?rows.findIndex(item=>item.id===source)+1:0,0,row);
+   save();launchLookupSearch(url);await select(row.id);
+  }};
+ };
+ document.addEventListener('proteus:capture-lookup-origin',lookupOrigin);
  const save=()=>{localStorage.setItem(key,JSON.stringify(rows));if(selected)localStorage.setItem(key+':selected',selected);else localStorage.removeItem(key+':selected');};
  const error=message=>{const status=document.createElement('p');status.setAttribute('role','alert');status.textContent=message;area.prepend(status);};
  function releaseFiles(){for(const [id,view]of views)if(rows.find(row=>row.id===id)?.type==='files'||rows.find(row=>row.id===id)?.type==='document'){previews.forget(id);view.dispose?.();view.host.remove();views.delete(id);}}
@@ -45,6 +56,7 @@ export function featureResources(host,feature,{owner=()=>defaultMacStatus().host
    await panel.mount(view.host);view.leave=()=>panel.leave();view.dispose=()=>panel.destroy();return;
   }
   if(row.type==='browser'){
+   if(googleSearchAddress(row.lookupURL)){view.host.append(lookupSearchLink(row.lookupURL));return;}
    if(!row.url){const heading=document.createElement('h1');heading.textContent='New Tab';const actions=document.createElement('div');actions.innerHTML=tabSelectionHTML(choices);view.host.append(heading,actions);actions.querySelectorAll('[data-new-tab-action]').forEach(button=>button.onclick=()=>{const entry=choices[Number(button.dataset.newTabAction)];if(entry.id==='browser')view.host.querySelector('input')?.focus();else void create(entry,row.id).catch(cause=>error(cause.message));});}
    const form=document.createElement('form');form.className='actions';const address=document.createElement('input');address.type='url';address.placeholder='Website address';address.setAttribute('aria-label','Website address');address.value=row.url||'';const go=document.createElement('button');go.textContent='Go';form.append(address,go);view.host.append(form);
    const destination=document.createElement('div');view.host.append(destination);
@@ -78,6 +90,6 @@ export function featureResources(host,feature,{owner=()=>defaultMacStatus().host
  return {openRecord,choices,capturePreview:capture,preview:id=>previews.get(id),items:()=>rows.map(row=>({...row,icon:row.type==='browser'?'browser':row.type==='reminder'?'reminder':row.type==='files'?'folder':'markdown',resource:true,closable:true})),selected:()=>selected,select,
   activateMaster(){navigationVersion++;releaseFiles();selected=null;save();master(true);listener?.();},subscribe:fn=>listener=fn,error,
   create,
-  async close(id){if(views.get(id)?.canClose&&!views.get(id).canClose())return;previews.forget(id);await views.get(id)?.dispose?.();views.get(id)?.host.remove();views.delete(id);rows=rows.filter(row=>row.id!==id);save();if(selected===id){selected=null;master(true);}save();listener?.();},destroy(){disposed=true;observer.disconnect();window.removeEventListener('pagehide',clearPreviews);document.querySelector('form[action$="/logout"]')?.removeEventListener('submit',clearPreviews);previews.clear();for(const view of views.values())view.dispose?.();area.remove();}
+  async close(id){if(views.get(id)?.canClose&&!views.get(id).canClose())return;previews.forget(id);await views.get(id)?.dispose?.();views.get(id)?.host.remove();views.delete(id);rows=rows.filter(row=>row.id!==id);save();if(selected===id){selected=null;master(true);}save();listener?.();},destroy(){disposed=true;observer.disconnect();document.removeEventListener('proteus:capture-lookup-origin',lookupOrigin);window.removeEventListener('pagehide',clearPreviews);document.querySelector('form[action$="/logout"]')?.removeEventListener('submit',clearPreviews);previews.clear();for(const view of views.values())view.dispose?.();area.remove();}
  };
 }

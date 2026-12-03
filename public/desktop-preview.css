@@ -184,8 +184,8 @@ body.window-design-preview #workspace{top:var(--window-title-height)}
 body.window-design-preview #chat-subtabs,body.window-design-preview #team-subtabs{height:40px;min-height:40px;display:flex;align-items:stretch;border-bottom:1px solid var(--line);background:#121512;margin:0;padding:0;flex-shrink:0}
 body.window-design-preview :is(#tabs,#chat-subtabs,#team-subtabs){user-select:none}
 body.window-design-preview #tabs .tab-actions{gap:0}
-body.window-design-preview :is(#all-tabs-overview,.universal-tab-overview,.universal-new-tab,#tab-add-menu>summary,#chat-subtabs>.chat-tab-add>summary,#team-subtabs>.chat-tab-add>summary){display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:28px;min-width:28px;height:34px;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:var(--preview-sidebar-ink);font-size:22px;line-height:1;flex:none;align-self:center}
-body.window-design-preview :is(#all-tabs-overview,.universal-tab-overview) svg{width:16px;height:16px;vertical-align:middle}
+body.window-design-preview :is(#app-notifications,#all-tabs-overview,.universal-tab-overview,.universal-new-tab,#tab-add-menu>summary,#chat-subtabs>.chat-tab-add>summary,#team-subtabs>.chat-tab-add>summary){display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:28px;min-width:28px;height:34px;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:var(--preview-sidebar-ink);font-size:22px;line-height:1;flex:none;align-self:center}
+body.window-design-preview :is(#app-notifications,#all-tabs-overview,.universal-tab-overview) svg{width:16px;height:16px;vertical-align:middle}
 body.window-design-preview :is(#chat-subtabs,#team-subtabs)>.chat-tab-add{margin-right:6px;display:flex;align-items:center}
 body.window-design-preview #chat-subtabs .chat-subtab-list,body.window-design-preview #team-subtabs .team-subtab-list{flex:1;min-width:0}
 body.window-design-preview #browser-overview,body.window-design-preview #team-browser-overview{display:none}

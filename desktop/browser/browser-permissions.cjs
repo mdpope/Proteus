@@ -53,7 +53,7 @@ class BrowserPermissions {
   // checked when the site requests capture, so the user can see the next step.
   return !!this.conference.site(wc,tab.profileId,origin)&&this.conference.rule(tab.profileId,kind,origin)==='ask';
  }
- list(){return [...this.pending.values()].map(({id,profileId,origin,at,permissionType})=>({id,profileId,origin,at,permissionType,...(networkPermissionTypes.has(permissionType)?{body:'Allow only if you trust this website to reach '+(permissionType==='loopback-network'?'services on this computer':'devices on your local network')+'. This permission stays on this computer and browser profile. Reload the page afterward if its previous connection failed.'}:{}),kind:'site-permission',title:origin+(permissionType==='loopback-network'?' wants to connect to services on this computer':networkPermissionTypes.has(permissionType)?' wants to connect to your local network':' wants to send notifications')})).concat(this.alerts.filter(item=>!item.readAt&&this.browser.profileAvailable({profileId:item.profileId})));}
+ list(){return [...this.pending.values()].map(({id,profileId,origin,at,permissionType})=>({id,profileId,origin,at,expiresAt:new Date(Date.parse(at)+600000).toISOString(),permissionType,...(networkPermissionTypes.has(permissionType)?{body:'Allow only if you trust this website to reach '+(permissionType==='loopback-network'?'services on this computer':'devices on your local network')+'. This permission stays on this computer and browser profile. Reload the page afterward if its previous connection failed.'}:{}),kind:'site-permission',title:origin+(permissionType==='loopback-network'?' wants to connect to services on this computer':networkPermissionTypes.has(permissionType)?' wants to connect to your local network':' wants to send notifications')})).concat(this.alerts.filter(item=>!item.readAt&&this.browser.profileAvailable({profileId:item.profileId})));}
  save(){if(!this.file||!safeStorage.isEncryptionAvailable())return;fs.mkdirSync(path.dirname(this.file),{recursive:true});fs.writeFileSync(this.file+'.tmp',safeStorage.encryptString(JSON.stringify(this.alerts)),{mode:0o600});atomicRename(this.file+'.tmp',this.file);}
  receive(event,value){
   const tab=[...this.browser.tabs.values()].find(tab=>tab.view?.webContents===event.sender);
@@ -77,6 +77,7 @@ class BrowserPermissions {
 
   const now=Date.now();
   const pageId=typeof value.id==='string'&&value.id?value.id.slice(0,64):null;
+  const occurredAt=Number.isFinite(value.timestamp)&&value.timestamp>=0&&value.timestamp<=8.64e15?new Date(value.timestamp).toISOString():undefined;
   const tag=typeof value.tag==='string'?value.tag.slice(0,100):'';
   const title=origin+' · '+value.title;
   const source={tabId:tab.id,pageId,...(tab.thumbnailId?{logicalTabId:tab.thumbnailId}:{})};
@@ -85,7 +86,8 @@ class BrowserPermissions {
   if(pageId&&sameSite.some(item=>fromTab(item)?.pageId===pageId))return;
   const duplicate=sameSite.findLast(item=>{
    const elapsed=now-Date.parse(item.at);
-   return elapsed>=0&&elapsed<=notificationDuplicateWindowMs&&item.title===title&&item.body===value.body&&(item.tag||'')===tag;
+   const occurrenceGap=Math.abs((occurredAt?Date.parse(occurredAt):now)-Date.parse(item.occurredAt||item.at));
+   return elapsed>=0&&elapsed<=notificationDuplicateWindowMs&&occurrenceGap<=notificationDuplicateWindowMs&&item.title===title&&item.body===value.body&&(item.tag||'')===tag;
   });
   if(duplicate&&!(value.renotify===true&&fromTab(duplicate))){
    // Keep a click target for each reporting tab without publishing another event.
@@ -97,7 +99,7 @@ class BrowserPermissions {
   }
 
   const item={id:randomUUID(),...source,kind:'site-notification',profileId:tab.profileId,origin,title,body:value.body,
-   silent:value.silent===true||tab.audioMuted===true,tag,at:new Date(now).toISOString()};
+   silent:value.silent===true||tab.audioMuted===true,tag,...(occurredAt?{occurredAt}:{}),at:new Date(now).toISOString()};
   this.alerts.push(item);this.alerts=this.alerts.slice(-200);
   try{this.save();}catch{}
   this.browser.options.onSiteNotification?.(item,tab);

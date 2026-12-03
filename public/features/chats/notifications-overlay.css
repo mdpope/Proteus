@@ -1,0 +1,59 @@
+.proteus-notifications-panel {
+  box-sizing: border-box;
+  color: var(--palette-menuText, var(--proteus-ink, #edf2ec));
+  background: var(--palette-menu, var(--proteus-panel, #243128));
+  border: 1px solid var(--palette-menuBorder, var(--proteus-line, #3d4b40));
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.proteus-notifications-panel[popover] {
+  display: none;
+  position: fixed;
+  inset: var(--notification-panel-top, 54px) 12px auto auto;
+  width: min(420px, calc(100vw - 24px));
+  max-height: min(580px, calc(100dvh - var(--notification-panel-top, 54px) - 12px));
+  margin: 0;
+  box-shadow: 0 12px 36px #0005;
+}
+.proteus-notifications-panel[popover]:popover-open { display: flex; }
+.proteus-notifications-panel[data-presentation=renderer] {
+  height: min(580px, calc(100dvh - var(--notification-panel-top, 54px) - 12px));
+  font: 14px system-ui, sans-serif;
+}
+.proteus-notifications-panel :is(h2,h3,p) { margin: 0; overflow-wrap: anywhere; }
+.proteus-notifications-panel h2 { font-size: 1.1rem; }
+.proteus-notifications-panel h3 { font-size: .95rem; }
+.proteus-notifications-panel header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.proteus-notifications-panel > :is(header,footer), .notification-panel-list > p { padding: 10px 14px; }
+.proteus-notifications-panel > footer { border-top: 1px solid var(--palette-menuBorder, var(--proteus-line, #3d4b40)); }
+.notification-panel-list { overflow: auto; overscroll-behavior: contain; min-height: 0; flex: 1; }
+.notification-panel-list article {
+  padding: 10px 14px;
+  border-top: 1px solid var(--palette-menuBorder, var(--proteus-line, #3d4b40));
+}
+.notification-panel-list small { display: block; color: var(--palette-menuMuted, var(--proteus-muted, #a2b0a8)); }
+.notification-panel-list article p { margin-top: 5px; white-space: pre-wrap; }
+.notification-panel-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.proteus-notifications-panel button {
+  font: inherit;
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--palette-menuBorder, var(--proteus-line, #3d4b40));
+  border-radius: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.proteus-notifications-panel button:hover { background: var(--palette-menuHover, var(--proteus-control-hover, #3b4c3e)); }
+.proteus-notifications-panel button:focus-visible {
+  outline: 2px solid var(--palette-menuAccent, var(--proteus-accent, #c2e8a0));
+  outline-offset: 1px;
+}
+.proteus-notifications-panel header button { border-color: transparent; font-size: 20px; min-width: 30px; flex-shrink: 0; }

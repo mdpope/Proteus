@@ -920,6 +920,63 @@ final class RemoteUITests: XCTestCase {
         }
     }
 
+    @MainActor func testNewChatRefreshKeepsDraftAndRequiresExplicitSend() async throws {
+        func fixture(_ path: String) async throws -> Data {
+            let request = URLRequest(url: try XCTUnwrap(URL(string: nativeFixtureHTTPOrigin + path)), cachePolicy: .reloadIgnoringLocalCacheData)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, String(decoding: data, as: UTF8.self))
+            return data
+        }
+        let pairData = try await fixture("/pair?contextRefresh=1")
+        let pairing = try XCTUnwrap(JSONSerialization.jsonObject(with: pairData) as? [String: Any])
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--pair-link", try XCTUnwrap(pairing["code"] as? String)]
+        app.launch()
+        defer {
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = "New Chat source refresh"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+        }
+        showChats(app)
+        let newChat = app.buttons["new-chat"]
+        XCTAssertTrue(newChat.waitForExistence(timeout: 15))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: newChat)], timeout: 20), .completed)
+        newChat.tap()
+        let prompt = app.textViews["chat-prompt"], name = app.textFields["new-chat-name"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 15))
+        name.tap(); name.typeText("Native context refresh fixture")
+        let original = "Native source refresh draft\nSecond line"
+        prompt.tap(); prompt.typeText(original)
+        _ = try await fixture("/new-chat-context-fixture/change")
+        let send = app.buttons["start-chat"]
+        XCTAssertTrue(send.isHittable)
+        send.tap()
+        let refresh = app.buttons["new-chat-refresh-context"], status = app.staticTexts["new-chat-context-status"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 15))
+        XCTAssertTrue(status.label.contains("changed on disk"), status.label)
+        XCTAssertEqual(prompt.value as? String, original)
+        prompt.tap(); prompt.typeText(" edit")
+        let edited = try XCTUnwrap(prompt.value as? String)
+        XCTAssertNotEqual(edited, original)
+        XCTAssertTrue(refresh.isHittable, "Refresh must remain beside the editor when its keyboard is active.")
+        refresh.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Context refreshed"), object: status)], timeout: 15), .completed)
+        XCTAssertEqual(prompt.value as? String, edited)
+        XCTAssertEqual(name.value as? String, "Native context refresh fixture")
+        let beforeSend = try await fixture("/new-chat-context-fixture/state")
+        let before = try XCTUnwrap(JSONSerialization.jsonObject(with: beforeSend) as? [String: Any])
+        XCTAssertEqual(before["prompts"] as? [String], [])
+        XCTAssertEqual(before["refreshes"] as? Int, 1)
+        send.tap()
+        XCTAssertTrue(app.staticTexts["Native context refresh fixture"].firstMatch.waitForExistence(timeout: 15))
+        let afterSend = try await fixture("/new-chat-context-fixture/state")
+        let after = try XCTUnwrap(JSONSerialization.jsonObject(with: afterSend) as? [String: Any])
+        XCTAssertEqual(after["prompts"] as? [String], [edited])
+        XCTAssertEqual(after["hasCurrentSource"] as? Bool, true)
+        XCTAssertEqual(Set(after["startIds"] as? [String] ?? []).count, 2)
+    }
+
     @MainActor func testNewChatAttachmentsAreBesidePromptAndKeepDraftThroughPickers() async throws {
         let (data, _) = try await URLSession.shared.data(from: URL(string: "\(nativeFixtureHTTPOrigin)/pair?models=1")!)
         let fixture = try JSONSerialization.jsonObject(with: data) as! [String: Any]
@@ -4277,8 +4334,17 @@ final class NativeReleaseFollowupUITests: XCTestCase {
 
         if UIDevice.current.userInterfaceIdiom == .pad {
             let workspaceTab = app.buttons["shell-tab-workspace:\(hostID):\(workspaceID)"]
+            let home = app.buttons["sidebar-Home"]
+            expectVisible(home); home.tap()
+            expectVisible(workspaceTab); workspaceTab.tap()
+            expectVisible(pinned); expectVisible(browserAddress)
+
+            showSidebar(); expectVisible(workspace); workspace.tap()
+            expectVisible(projectsPage)
+            expectVisible(home); home.tap()
             expectVisible(workspaceTab); workspaceTab.tap()
             expectVisible(projectsPage)
+
             showSidebar(); expectVisible(project); project.tap()
             expectVisible(browserAddress)
         }
@@ -4299,14 +4365,58 @@ final class NativeReleaseFollowupUITests: XCTestCase {
         showSidebar(); expectVisible(project); project.tap()
         XCTAssertTrue(chats.waitForExistence(timeout: 15)); XCTAssertTrue(chats.isSelected)
     }
+
+    @MainActor func testIPadSubagentReaderOpensLatestAndUsesChatMarkdown() async throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "This fixture checks the iPad chat header and transcript.")
+        let url = URL(string: nativeFixtureHTTPOrigin + "/pair?projects=1&subagentTranscript=1")!
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let host = try XCTUnwrap(fixture["hostId"] as? String)
+        let workspace = try XCTUnwrap(fixture["workspaceId"] as? String)
+        let project = try XCTUnwrap(fixture["projectId"] as? String)
+        let chat = try XCTUnwrap((fixture["chatIds"] as? [String])?.first)
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--pair-link", try XCTUnwrap(fixture["code"] as? String)]
+        app.launch()
+        let workspaceButton = app.buttons["workspace-tree-open-workspace:\(host):\(workspace)"]
+        XCTAssertTrue(workspaceButton.waitForExistence(timeout: 15)); workspaceButton.tap()
+        let projectButton = app.buttons["project-tree-open-\(host):\(project)"]
+        XCTAssertTrue(projectButton.waitForExistence(timeout: 10)); projectButton.tap()
+        let chatButton = app.buttons["workspace-child-tab-chat:" + chat]
+        XCTAssertTrue(chatButton.waitForExistence(timeout: 10)); chatButton.tap()
+        let agents = app.buttons["chat-agents"]
+        XCTAssertTrue(agents.waitForExistence(timeout: 10))
+        let chatTitle = app.staticTexts["chat-header-title"]
+        XCTAssertEqual(agents.frame.midY, chatTitle.frame.midY, accuracy: 2)
+        agents.tap()
+        let latest = app.buttons["agent-transcript-latest"], earlier = app.buttons["agent-transcript-earlier"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 10)); XCTAssertTrue(earlier.waitForExistence(timeout: 10))
+        let heading = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Newest formatted response")).firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 15), "The newest response starts in view and its Markdown heading is rendered")
+        let tool = app.buttons["Tool output"]
+        XCTAssertTrue(tool.waitForExistence(timeout: 10)); XCTAssertFalse(app.staticTexts["Long tool output fixture"].exists)
+        for _ in 0..<3 { if earlier.isHittable { earlier.tap() } }
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: earlier)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 10), .completed)
+        let transcript = app.scrollViews["agent-transcript-scroll"]
+        transcript.swipeDown()
+        latest.tap()
+        let returnedToLatest = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            heading.exists && transcript.frame.intersects(heading.frame)
+        }, object: heading)
+        XCTAssertEqual(XCTWaiter.wait(for: [returnedToLatest], timeout: 10), .completed)
+        agents.tap()
+        XCTAssertTrue(app.scrollViews["chat-conversation-scroll"].waitForExistence(timeout: 10))
+    }
+
     @MainActor func testRestoredWorkspaceBrowserSelectionAndSwitching() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "This fixture exercises the tablet workspace strip; phone navigation uses its drawer.")
         let app = nativeFixtureApplication()
-        app.launchArguments = ["--reset-pairing", "--synthetic-destinations", "--synthetic-long-chat", "--synthetic-workspace-tab-icons", "--synthetic-workspace-browser-selection"]
+        app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--synthetic-destinations", "--synthetic-long-chat", "--synthetic-workspace-tab-icons", "--synthetic-workspace-browser-selection"]
         app.launch()
         let workspaces = app.buttons["Workspaces"].firstMatch
         XCTAssertTrue(workspaces.waitForExistence(timeout: 15)); workspaces.tap()
-        let workspace = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Native icon rehearsal")).firstMatch
+        let workspace = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND NOT (identifier BEGINSWITH %@)", "Native icon rehearsal", "workspace-tree-")).firstMatch
         XCTAssertTrue(workspace.waitForExistence(timeout: 10)); workspace.tap()
         let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "workspace-child-tab-", "First browser page")).firstMatch
         let third = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "workspace-child-tab-", "Third browser page")).firstMatch
@@ -4321,6 +4431,14 @@ final class NativeReleaseFollowupUITests: XCTestCase {
             first.tap(); XCTAssertTrue(app.webViews.staticTexts["First browser page"].waitForExistence(timeout: 10))
             XCTAssertEqual(first.value as? String, "Selected"); XCTAssertEqual(load.label, loaded, "Selection must reuse this tab's existing WebKit page")
         }
+        XCUIDevice.shared.press(.home)
+        let backgrounded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.state == .runningBackground || app.state == .runningBackgroundSuspended
+        }, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [backgrounded], timeout: 8), .completed)
+        app.activate()
+        XCTAssertTrue(app.webViews.staticTexts["First browser page"].waitForExistence(timeout: 15))
+        XCTAssertEqual(load.label, loaded, "App backgrounding keeps this page alive within the configured budget")
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "iPad selected workspace browser underline"; shot.lifetime = .keepAlways; add(shot)
         let childTabs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "workspace-child-tab-")).allElementsBoundByIndex
         XCTAssertGreaterThanOrEqual(childTabs.count, 4)

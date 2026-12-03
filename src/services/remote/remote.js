@@ -3,6 +3,7 @@ import {ReleaseTransfers,transferRoot} from '../updates/release-transfer.js';
 import {journalMethod} from './command-journal-policy.js';
 import {desktopSetupStatus,startDesktopSetup} from "./desktop-setup.js";
 import {recaptureCreate} from '../chats/recapture-create.js';
+import {chatStartError, chatStartReceipt, pairedStartingWorkspace, rejectedChatStartCode, staleChatContextCode, withChatStartBoundary} from '../chats/new-chat-context.js';
 import {publishChatStreams,setChatWatch,clearChatWatch} from './chat-streams.js';
 import {RemoteStateStream} from './state-stream.js';
 import {RemoteOutbound} from './remote-outbound.js';
@@ -14,10 +15,11 @@ import {attachmentDates} from '../chats/attachment-dates.js';
 import {portableWebsiteNotification} from '../telemetry/website-notification.js';
 import {activeTimeProviders} from '../../../public/features/chats/chat-recovery-state.js';
 import {subagentSummaries,subagentPage} from '../chats/subagents.js';
+import {affectedChatIds} from '../chats/delegation.js';
 import {replyWithAttachments,answerQuestionWithAttachments,questionAttachmentMediaTypes} from '../chats/question-attachments.js';
 import {countRunningChats} from '../../../public/services/remote/computer-identity.js';
 import {chatPage} from '../chats/chat-control.js';
-import { chatDelta } from '../chats/chat-deltas.js';
+import { chatDelta, withoutDeepSeekHistory } from '../chats/chat-deltas.js';
 import fs from 'node:fs';
 import {needsAttention} from '../../../public/features/chats/attention-state.js';
 import {updateObservation} from '../updates/update-observation.js';
@@ -59,6 +61,15 @@ const summaryProgress=progress=>{if(!progress)return undefined;const {toolSignat
 export const runSummary = r => ({lastActivityAt:chatActivityAt(r),operation:operationTiming(r),...pick(r,['id','title','titleKind','titleRevision','trigger','chatType','status','queueReason','createdAt','updatedAt','failureReviewedAt']),...(r.progress?{progress:summaryProgress(r.progress)}:{}),archivedAt:r.archivedAt||null,archived:!!r.archivedAt,failureEventAt:['failed','interrupted'].includes(r.status)?r.failureEventAt||r.updatedAt:null,unansweredQuestionCount:(r.userQuestions||[]).filter(q=>q.status==='pending').length,attentionRequired:needsAttention(r),provider:r.schedule.provider,model:r.schedule.model,reasoningEffort:r.schedule.reasoningEffort,serviceTier:r.schedule.serviceTier,...runWorkspace(r),scheduleName:r.trigger==='chat'?'':r.schedule.name});
 const entryKeys = ['id', 'name', 'description', 'kind', 'path', 'sources', 'roots', 'mode', 'scope', 'warnings', 'unsupportedAgentFields', 'error', 'missing', 'characters', 'transport', 'integrationStatus'];
 const remoteEntry = entry => ({ ...pick(entry, entryKeys), ...(entry.agent ? { userInvocable: entry.agent.userInvocable } : {}) });
+function remoteDraftCatalog(catalog) {
+  const profile = catalog.workspaces.find(workspace => workspace.id === catalog.workspaceId);
+  const workspaces = [pick(profile, ['id', 'name', 'cwd', 'additionalDirectories', 'accessOnlyWorkingFolders', 'libraryFolders', 'universalFolders', 'defaults', 'modes', 'favorites'])];
+  const entries = catalog.entries.map(entry => ({
+    ...pick(entry, ['id', 'kind', 'name', 'description', 'path', 'roots', 'scope', 'mode', 'defaultMode', 'missing', 'hash', 'characters', 'unsupportedAgentFields', 'transport', 'integrationStatus']),
+    ...(entry.agent ? { userInvocable: entry.agent.userInvocable, agent: pick(entry.agent, ['userInvocable']) } : {}),
+  }));
+  return { ...pick(catalog, ['workspaceId', 'defaultWorkspaceId', 'revision', 'refreshedAt', 'favorites', 'modes', 'libraryFolders', 'universalFolders']), workspaces, entries };
+}
 const remoteProjects = service => { const value=service.workspaceProjects.get(service.engine);return {...value,sourceEntries:value.sourceEntries.map(remoteEntry)}; };
 const mutationMethods = new Set(['terminal.create','desktop.setup.start','files.open','files.mutate','files.save','files.paste',"draft.text.save",'inference.start','inference.cancel','computer.access.update','chat.retry-without-agents','mnemosyne.control','projects.update','sources.update','browser.live.instruct','browser.history.record','browser.history.delete','browser.history.settings','tabs.mutate','tabs.manage','workspace.delete','chat.recapture','chat.start', 'chat.clear-question', 'chat.answer-question', 'chat.reply', 'chat.resume', 'chat.recover', 'chat.cancel', 'chat.send', 'chat.steer-queued','chat.edit-queued','chat.remove-queued', 'chat.review', 'chat.archive', 'chat.move', 'chat.delete', 'chat.rename', 'chat.promote', 'chat.documents.request', 'chat.attachments.begin', 'chat.attachments.chunk', 'chat.attachments.finish', 'chat.attachments.authorize', 'schedule.run', 'schedule.save', 'schedule.delete','schedule.access.review', 'context.update', 'context.refresh', 'context.mode', 'context.favorite', 'context.addFolders', 'chat.context', 'chat.permissions', 'mcp.login','integrations.check','integrations.recover', 'notifications.read','notifications.open', 'attention.clear', 'resources.action', 'connection.revoke']);
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
@@ -87,7 +98,7 @@ export function remoteRun(run, offset = 0, permissions, beforeEvent, chatControl
   const events=run.events;
   const end = Number.isSafeInteger(beforeEvent) && beforeEvent >= 0 ? Math.min(events.length, beforeEvent) : Math.max(0, events.length - offset); const page=remoteEventWindow(events,end),start=page.start;
   const capturedContext=runContext(run), permissionSnapshot=permissions?.snapshot?.();
-  return { fusion:run.fusion,fusionTurns:fusionTurnsFor(run,page.events),fusionSelection:run.fusionSelection,fusionAvailability:run.fusionAvailability,attentionRequired:needsAttention(run),subagents:[...subagentSummaries(run),...(permissions?.delegationSummaries?.(run.id)||[])],...runWorkspace(run),lastActivityAt:chatActivityAt(run),observedAt:new Date().toISOString(), ...(chatControls?{chatControls}:{}), ...(permissions ? { permissionContext: permissions.describeRun?.(run,permissionSnapshot) || permissions.describe(run.schedule,permissionSnapshot), permissionRevision: (permissionSnapshot?.value || permissions.get()).revision } : {}), agentName: agentName(run), scheduleId:run.schedule.id,...(run.scheduleTest?{scheduleTest:pick(run.scheduleTest,['receiptId','operationId','scheduleRevision','futureScheduleRevision','settingsScope','retryOf'])}:{}), ...pick(run, ['questionQueueCleared','userQuestions','progress','appCapabilities','turns','timingPartial','id', 'title', 'titleKind', 'titleRevision', 'trigger', 'chatType', 'status', 'queueReason', 'createdAt', 'updatedAt', 'failureReviewedAt', 'pending', 'usage', 'openRouterCost', 'contextUsage', 'providerSessionId', 'nativeSessionPath', 'automaticApprovals', 'modelCapabilities', 'nextModelOptions', 'modelHistory','capacityRetry','allowanceContinuation','allowanceStatus','activeTimeContinuation']),archivedAt:run.archivedAt||null,archived:!!run.archivedAt,queuedMessages:(run.queuedMessages||[]).map(message=>({...pick(message,['id','prompt','at','modelOptions','editedAt']),hasAttachments:!!message.attachmentDispatch,canSteer:!events.some(event=>event.data?.delivery?.id===message.id&&event.data.fileReferences?.length)&&!!chatControls?.steering&&(!message.attachmentDispatch||!!events.find(e=>e.data?.delivery?.id===message.id)?.data?.attachments?.length&&events.find(e=>e.data?.delivery?.id===message.id).data.attachments.every(file=>chatControls.steeringMediaTypes?.includes(file.mediaType)))})),failureEventAt:['failed','interrupted'].includes(run.status)?run.failureEventAt||run.updatedAt:null,unansweredQuestionCount:(run.userQuestions||[]).filter(q=>q.status==='pending').length,attentionRequired:(run.userQuestions||[]).some(q=>q.status==='pending')||run.status==='awaiting_input'||(!run.archivedAt&&['failed','interrupted'].includes(run.status)&&!run.failureReviewedAt),
+  return { fusion:run.fusion,fusionTurns:fusionTurnsFor(run,page.events),fusionSelection:run.fusionSelection,fusionAvailability:run.fusionAvailability,attentionRequired:needsAttention(run),subagents:[...subagentSummaries(run),...(permissions?.delegationSummaries?.(run.id)||[])],...runWorkspace(run),lastActivityAt:chatActivityAt(run),observedAt:new Date().toISOString(), ...(chatControls?{chatControls}:{}), ...(permissions ? { permissionContext: permissions.describeRun?.(run,permissionSnapshot) || permissions.describe(run.schedule,permissionSnapshot), permissionRevision: (permissionSnapshot?.value || permissions.get()).revision } : {}), agentName: agentName(run), scheduleId:run.schedule.id,...(run.scheduleTest?{scheduleTest:pick(run.scheduleTest,['receiptId','operationId','scheduleRevision','futureScheduleRevision','settingsScope','retryOf'])}:{}), ...pick(run, ['questionQueueCleared','userQuestions','progress','appCapabilities','turns','timingPartial','id', 'title', 'titleKind', 'titleRevision', 'trigger', 'chatType', 'status', 'queueReason', 'createdAt', 'updatedAt', 'failureReviewedAt', 'pending', 'usage', 'openRouterCost', 'deepSeekCost', 'contextUsage', 'providerSessionId', 'nativeSessionPath', 'automaticApprovals', 'modelCapabilities', 'nextModelOptions', 'modelHistory','capacityRetry','allowanceContinuation','allowanceStatus','activeTimeContinuation']),archivedAt:run.archivedAt||null,archived:!!run.archivedAt,queuedMessages:(run.queuedMessages||[]).map(message=>({...pick(message,['id','prompt','at','modelOptions','editedAt']),hasAttachments:!!message.attachmentDispatch,canSteer:!events.some(event=>event.data?.delivery?.id===message.id&&event.data.fileReferences?.length)&&!!chatControls?.steering&&(!message.attachmentDispatch||!!events.find(e=>e.data?.delivery?.id===message.id)?.data?.attachments?.length&&events.find(e=>e.data?.delivery?.id===message.id).data.attachments.every(file=>chatControls.steeringMediaTypes?.includes(file.mediaType)))})),failureEventAt:['failed','interrupted'].includes(run.status)?run.failureEventAt||run.updatedAt:null,unansweredQuestionCount:(run.userQuestions||[]).filter(q=>q.status==='pending').length,attentionRequired:(run.userQuestions||[]).some(q=>q.status==='pending')||run.status==='awaiting_input'||(!run.archivedAt&&['failed','interrupted'].includes(run.status)&&!run.failureReviewedAt),
     events: page.events, eventStart: start, eventCount: events.length, earlier: start, schedule: pick(run.schedule, scheduleKeys),
     context: { ...pick(capturedContext, ['workspaceId', 'workspaceName', 'selectedIds', 'agentId', 'includeDefaults', 'baseWorkspace', 'sourceWorkspaces', 'capturedAt']), entries: (capturedContext.entries || []).map(remoteEntry) }, liveMessages: structuredClone(run.liveMessages || {}) };
 }
@@ -112,6 +123,7 @@ export function remoteState(service) {
   const schedules = timedSync(service.performanceDiagnostics,'remote.state.schedules',()=>service.engine.schedules.list().map(s => pick(s, scheduleKeys)));
   const state = { attention:timedSync(service.performanceDiagnostics,'remote.state.attention',()=>service.attention?.()||[]),hostName: service.remote?.config.label || os.hostname(), ...hostPlatformMetadata(),
     ...(defaults.preferences?.computerOrder&&service.remote?.config.hostId?{computerOrder:[service.remote.config.hostId,...defaults.preferences.computerOrder]}:{}),
+    ...(defaults.preferences?.providerPicker?{providerPicker:defaults.preferences.providerPicker}:{}),
     appearance: {showProviderUsage:defaults.appearance?.showProviderUsage!==false,providerUsageCollapsed:defaults.appearance?.providerUsageCollapsed===true},
     ...(defaults.appearance?.showProviderUsage!==false?{providerUsage:remoteUsage({providers:service.usage?.providers})}:{}), schedules,
     ...(workspaceProjects?{workspaceProjects}:{}),
@@ -119,7 +131,7 @@ export function remoteState(service) {
     runningChatCount: countRunningChats(visibleRuns),
     attentionCount: visibleRuns.filter(needsAttention).length,
     context: { ...pick(context, ['revision', 'refreshedAt', 'rootStatus', 'defaultWorkspaceId', 'workspaces', 'universalFolders', 'libraryFolders', 'documents','modes','favorites', 'errors']), entries: context.entries.map(remoteEntry) },
-    defaults: pick(defaults, ['provider', 'model', 'reasoningMode', 'reasoningEffort', 'contextTier', 'serviceTier', 'timezone', 'internetSearches']), providerStatus: service.catalog?.value || null, providerStatuses: providerCatalogSummaries(service.catalogs || {}),questionAttachmentMediaTypes:Object.fromEntries(Object.keys(service.engine.providers).map(id=>[id,questionAttachmentMediaTypes.filter(type=>service.engine.providers[id]?.acceptedMediaTypes?.includes(type))])),attachmentMediaTypes:Object.fromEntries(Object.keys(service.engine.providers).map(id=>[id,service.engine.providers[id]?.acceptedMediaTypes||[]])),mcpStatusProviders:Object.keys(service.engine.providers).filter(id=>typeof service.engine.providers[id]?.mcpStatus==='function'),mcpLoginProviders:Object.keys(service.engine.providers).filter(id=>typeof service.engine.providers[id]?.mcpLogin==='function'),capabilities:[...(service.lifeAskHost?["life.ask.view.v1"]:[]),...(service.mnemosyne?['mnemosyne.operations.v1','mnemosyne.control.v1']:[]),...(service.sharedInference?['inference.shared.v1']:[]),...(service.computerAccess?['computer.access.v1']:[]),...(service.projectFollow?['tabs.follow.v1']:[]),...(service.workspaceExplorer?['workspace.files.v1','workspace.files.v2','workspace.files.tabs.v1','chat.file-references.v1']:[]),'schedule.access-profile.v1','chat.subagents.v1','chat.agent-control.v1','remote.diagnostics.v1','chat.recapture.v1','chat.send-model-options.v1',...(service.managedConnections?['chat.managed-connections.v1']:[]),'chat.build-coordinator.v1','chat.update-coordinator.v1','chat.update-release.v1','attention.ack.v1','chat.pages.v1','chat.watch.v1','chat.delta.v1','draft.text.v1','host.platform.v1',...(service.workspaceProjects?['projects.v1','projects.move.v1','source-library.v1']:[]),'chat.paths.v1','context.auto-refresh.v1','chat.export.v1','chat.previews.v1','content-tabs.v1','chat.index.v1','chat.queue-edit.v1','integrations.health.v1','chat.review.v1','chat.lifecycle.v1','schedule.delete.v1','schedule.access.review.v1','chat.rename.v1','chat.retry-without-agents.v1','chat.attachments.view.v1','chat.internet.v1','workspaces.v1',...(service.engine.permissions?.preserveInheritedDefaults?['chat.permissions.shared.v1']:[]),'chat.permissions.folders.v1','chat.permissions.chat.v1','chat.permissions.pending.v1','chat.documents.v1','chat.attachments.v1','chat.question-attachments.v1','chat.questions.clear.v1','notifications.v1',...(service.openWebsiteNotification?['website.notifications.v1']:[]),'authenticated-revocation.v1','connection-self-revoke.v1',...(service.browserHistory?['browser.history.v1','browser.navigation.v1']:[]),...(service.liveBrowser?['browser.live.v1']:[]),...(service.resources?['resources.v1']:[])],protocol: 1 };
+    defaults: pick(defaults, ['provider', 'model', 'reasoningMode', 'reasoningEffort', 'contextTier', 'serviceTier', 'timezone', 'internetSearches']), providerStatus: service.catalog?.value || null, providerStatuses: providerCatalogSummaries(service.catalogs || {}),questionAttachmentMediaTypes:Object.fromEntries(Object.keys(service.engine.providers).map(id=>[id,questionAttachmentMediaTypes.filter(type=>service.engine.providers[id]?.acceptedMediaTypes?.includes(type))])),attachmentMediaTypes:Object.fromEntries(Object.keys(service.engine.providers).map(id=>[id,service.engine.providers[id]?.acceptedMediaTypes||[]])),mcpStatusProviders:Object.keys(service.engine.providers).filter(id=>typeof service.engine.providers[id]?.mcpStatus==='function'),mcpLoginProviders:Object.keys(service.engine.providers).filter(id=>typeof service.engine.providers[id]?.mcpLogin==='function'),capabilities:[...(service.lifeAskHost?["life.ask.view.v1"]:[]),...(service.mnemosyne?['mnemosyne.operations.v1','mnemosyne.control.v1']:[]),...(service.sharedInference?['inference.shared.v1']:[]),...(service.computerAccess?['computer.access.v1']:[]),...(service.projectFollow?['tabs.follow.v1']:[]),...(service.workspaceExplorer?['workspace.files.v1','workspace.files.v2','workspace.files.tabs.v1','chat.file-references.v1']:[]),'schedule.access-profile.v1','chat.subagents.v1','chat.agent-control.v1','remote.diagnostics.v1','chat.recapture.v1',...(service.refreshNewChatContext?['chat.context.refresh.v1']:[]),'chat.send-model-options.v1',...(service.managedConnections?['chat.managed-connections.v1']:[]),'chat.build-coordinator.v1','chat.update-coordinator.v1','chat.update-release.v1','attention.ack.v1','chat.pages.v1','chat.watch.v1','chat.delta.v1','draft.text.v1','host.platform.v1',...(service.workspaceProjects?['projects.v1','projects.move.v1','source-library.v1']:[]),'chat.paths.v1','context.auto-refresh.v1','chat.export.v1','chat.previews.v1','content-tabs.v1','chat.index.v1','chat.queue-edit.v1','integrations.health.v1','chat.review.v1','chat.lifecycle.v1','schedule.delete.v1','schedule.access.review.v1','chat.rename.v1','chat.retry-without-agents.v1','chat.attachments.view.v1','chat.internet.v1','workspaces.v1',...(service.engine.permissions?.preserveInheritedDefaults?['chat.permissions.shared.v1']:[]),'chat.permissions.folders.v1','chat.permissions.chat.v1','chat.permissions.pending.v1','chat.documents.v1','chat.attachments.v1','chat.question-attachments.v1','chat.questions.clear.v1','notifications.v1',...(service.openWebsiteNotification?['website.notifications.v1']:[]),'authenticated-revocation.v1','connection-self-revoke.v1',...(service.browserHistory?['browser.history.v1','browser.navigation.v1']:[]),...(service.liveBrowser?['browser.live.v1']:[]),...(service.resources?['resources.v1']:[])],protocol: 1 };
   service.performanceDiagnostics?.stateShape?.(state);return state;
   });
 }
@@ -138,13 +150,17 @@ export class RemoteHost {
     if(!fs.existsSync(this.file))this.save();
     this.peers = new Map(); this.journal = []; this.epoch = randomUUID(); this.sequence = 0; this.stateStream = new RemoteStateStream(this); this.closed = false; this.status = 'disabled'; this.inflight = new Map();this.documents=new ChatDocumentApprovals({documentSource:(chatId,documentId)=>service.contentTabs.documentSource(chatId,documentId),currentRoots:run=>{const catalog=service.context.get(),id=run.schedule?.context?.workspaceId;const workspace=id?catalog.workspaces.find(item=>item.id===id):null;return workspace?[workspace.cwd,...(workspace.additionalDirectories||[]),...(workspace.universalFolders||[])]:[];}});this.attachmentConsents=new ChatAttachmentConsents(service.attachments);service.engine.attachmentConsents=this.attachmentConsents;
     this.commandJournal = new RemoteCommandJournal(service.home);
-    this.runVersions=new Map();
+    this.runVersions=new Map();this.streamRuns=new Set();
     // Streaming text matters only to devices watching that chat, and then at a
     // readable cadence rather than per token. Other changes publish after 150 ms.
     this.changed = (run,change) => {
-      const watched=run?.id&&[...this.peers.values()].some(peer=>peer.runId===run.id);
-      if(watched)this.runVersions.set(run.id,(this.runVersions.get(run.id)||0)+1);
-      if(change?.stream&&!watched)return;
+      const affected=affectedChatIds(run),watched=new Set();
+      if(affected.length)for(const peer of this.peers.values())if(peer.device&&affected.includes(peer.runId))watched.add(peer.runId);
+      for(const id of watched){
+        this.runVersions.set(id,(this.runVersions.get(id)||0)+1);
+        if(change?.stream)this.streamRuns.add(id);
+      }
+      if(change?.stream&&!watched.size)return;
       // Streamed transcript text changes only the watched chat page. Rebuilding the full
       // owner state (~1.6 MB, ~140 ms synchronous on the Electron main thread) for every
       // stream batch starved embedded browser input. Non-stream changes and the 5 s scan
@@ -279,7 +295,7 @@ export class RemoteHost {
     if(typeof enabled!=='boolean'||!this.config.devices.some(device=>device.id===id))throw new Error('Choose a paired device and browser viewing permission.');
     const previous=this.config.devices;this.config.devices=previous.map(device=>device.id===id?{...device,browserAccess:enabled}:device);
     try{this.save();}catch(error){this.config.devices=previous;throw error;}
-    if(!enabled)this.service.liveBrowser?.clear();
+    if(!enabled){this.service.liveBrowser?.clear();for(const peer of this.peers.values())peer.browserLookups?.clear();}
     return this.info();
   }
   releaseTransfers(){
@@ -388,7 +404,7 @@ export class RemoteHost {
     const message = unseal(peer.device.key, packet.box, `${peer.prefix}:client:${packet.seq}`); peer.incoming = packet.seq;
     if (typeof message.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(message.id)) throw new Error('Invalid request ID.');
     try { const result = await this.command(peer, message); if (this.peers.get(peer.id) === peer) this.send(peer, { type: 'result', id: message.id, result }, message.method); }
-    catch (error) { if (this.peers.get(peer.id) === peer) this.send(peer, { type: 'result', id: message.id, error: error.message, ...(error.code === 'JOURNAL_BUSY' ? {code:error.code,details:error.details} : error.code==='SCRATCH_REJECTED'&&message.method==='scratchpad.command'?{code:error.code}:{}) }, message.method); }
+    catch (error) { if (this.peers.get(peer.id) === peer) this.send(peer, { type: 'result', id: message.id, error: error.message, ...(error.code === 'JOURNAL_BUSY' ? {code:error.code,details:error.details} : error.code==='SCRATCH_REJECTED'&&message.method==='scratchpad.command'?{code:error.code}:message.method==='chat.start'?chatStartError(error):{}) }, message.method); }
   }
   requireCommandGrants(peer, method, args) {
     if (!this.config.devices.some(device => device.id === peer.device?.id)) throw new Error('Unknown paired device.');
@@ -464,7 +480,15 @@ export class RemoteHost {
       const {previous}=claimed;
       this.requireCommandGrants(peer, method, args);
       if (previous) {
-        if (previous.error) throw new Error(previous.error);
+        if (previous.error) {
+          const error = new Error(previous.error);
+          if (method === 'chat.start') {
+            const receipt = chatStartReceipt(previous);
+            if (receipt.status === 'context-stale') Object.assign(error, { code: staleChatContextCode, details: { sourceId: receipt.sourceId, sourceName: receipt.sourceName } });
+            if (receipt.status === 'rejected') error.code = rejectedChatStartCode;
+          }
+          throw error;
+        }
         if (previous.pending) throw new Error('The previous command outcome is uncertain. Refresh before trying a new action.');
         if (method === 'tabs.mutate'||method==='files.open') return this.fileTabProjection(peer,previous.result);
         return previous.result;
@@ -473,7 +497,9 @@ export class RemoteHost {
       let result, executionError, executionFailed = false;
       try { result = await this.execute(peer, method, args); } catch (error) { executionError = error; executionFailed = true; }
       try {
-        await this.commandJournal.complete(key, digest, executionFailed ? { error: executionError?.message || String(executionError) } : { result });
+        const feedback = executionFailed && method === 'chat.start' ? chatStartError(executionError) : {};
+        const failure = { error: executionError?.message || String(executionError), ...(method === 'chat.start' ? { errorCode: feedback.code || null, errorDetails: feedback.details } : {}) };
+        await this.commandJournal.complete(key, digest, executionFailed ? failure : { result });
       } catch (error) {
         this.service.activity?.log('error', 'remote.command-journal', 'A remote command receipt could not be saved. Its outcome is uncertain.');
         throw new Error('The command outcome is uncertain because its receipt could not be saved. Refresh before trying a new action.', { cause: error });
@@ -486,7 +512,20 @@ export class RemoteHost {
 
   async api(route, value) {
     const response = await fetch(this.service.origin + route, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.service.token}` }, body: JSON.stringify(value), signal: AbortSignal.timeout(60_000) });
-    const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Host request failed.'); return data;
+    const data = await response.json();
+    if (!response.ok) {
+      const error = new Error(data.error || 'Host request failed.');
+      if (route === '/api/chat') Object.assign(error, chatStartError(data));
+      throw error;
+    }
+    return data;
+  }
+
+  async chatStartStatus(peer, requestId) {
+    if (!/^[a-f0-9-]{36}$/i.test(requestId || '')) throw new Error('Choose the original Send request ID.');
+    const receipt = await this.commandJournal.lookup(`${peer.device.id}:${requestId}`, 'chat.start');
+    this.requireCommandGrants(peer, 'chat.start.status', {});
+    return chatStartReceipt(receipt);
   }
   async execute(peer, method, args) {
     if(method==='updates.navigation'){
@@ -559,6 +598,21 @@ export class RemoteHost {
       const live=this.service.liveBrowser;
       if(method==='browser.live.list')return {tabs:live.list(args.id)};
       if(method==='browser.live.frame'){const frame=await live.frame(args.id,args.tabId);this.requireBrowserAccess(peer);peer.liveFrames??=new Set();peer.liveFrames.add(frame.id);while(peer.liveFrames.size>40)peer.liveFrames.delete(peer.liveFrames.values().next().value);const {key,at,...result}=frame;return result;}
+      if(method==='browser.live.lookup'){
+        if(!peer.liveFrames?.has(args.frameId))throw Error('View this browser frame before using Lookup.');
+        const hit=await live.lookup(args.id,args.frameId,args.point);this.requireBrowserAccess(peer);
+        if(!hit)return null;
+        const lookupId=randomUUID();peer.browserLookups??=new Map();
+        peer.browserLookups.set(lookupId,{chatId:args.id,frameId:args.frameId,text:hit.text,expires:Date.now()+30_000});
+        while(peer.browserLookups.size>12)peer.browserLookups.delete(peer.browserLookups.keys().next().value);
+        return {lookupId,text:hit.text};
+      }
+      if(method==='browser.live.search'){
+        const hit=peer.browserLookups?.get(args.lookupId);
+        if(!hit||hit.chatId!==args.id||Date.now()>hit.expires)throw Error('The browser lookup expired. Open it again.');
+        peer.browserLookups.delete(args.lookupId);
+        return live.search(hit.chatId,hit.frameId,hit.text);
+      }
       if(method==='browser.live.instruct'){
         if(!peer.liveFrames?.has(args.frameId))throw new Error('View this browser frame before referring to it.');
         if(typeof args.text!=='string'||!args.text.trim()||args.text.length>100000)throw new Error('Enter an instruction.');
@@ -726,35 +780,36 @@ export class RemoteHost {
       if(args.agentControl)throw Error('Reference previews belong to the human chat interface.');
       return previewChatReference(this.service.workspaceExplorer,engine.getRun(args.id),args.referenceId,{authorize:workspaceId=>this.requireWorkspaceFiles(peer,workspaceId)});
     }
+    if (method === 'chat.start.status') return this.chatStartStatus(peer, args.requestId);
+    if (method === 'chat.context.refresh') {
+      if (this.closed) throw new Error('The owning computer is closing. Reconnect to refresh context.');
+      if (args.previousStartId !== undefined && !/^[a-f0-9-]{36}$/i.test(args.previousStartId)) throw new Error('Choose the original Send request ID.');
+      const value = pick(args, ['workspaceId', 'projectId', 'commandFolder', 'chatType', 'selectedIds', 'agentId', 'includeDefaults']);
+      const result = await this.service.refreshNewChatContext(value, { paired: true });
+      const previousStart = args.previousStartId === undefined ? undefined : await this.chatStartStatus(peer, args.previousStartId);
+      this.requireCommandGrants(peer, method, args);
+      return { ...result, catalog: remoteDraftCatalog(result.catalog), ...(previousStart ? { previousStart } : {}) };
+    }
     if(method==='chat.recapture')return recaptureCreate(this.service,peer,args);
-    if (method === 'chat.start') {
+    if (method === 'chat.start') return withChatStartBoundary(async beginCreate => {
       if(args.fileReferences&&(args.agentControl||args.purpose))throw Error('Workspace references must be shared by a human in an ordinary chat.');
       if(args.updateRelease!==undefined){
         if(args.purpose!=='update'||args.projectId||args.workspaceId||args.commandFolder||args.attachments?.length)throw Error('A pinned update requires an unassigned coordinator without attachments.');
         const selection=args.updateRelease;
         if(!selection||typeof selection!=='object'||Array.isArray(selection)||Object.keys(selection).some(key=>!['releaseId','manifestDigest','channel'].includes(key))||typeof selection.releaseId!=='string'||!selection.releaseId||!/^[a-f0-9]{64}$/.test(selection.manifestDigest||'')||selection.channel!==undefined&&!['stable','preview'].includes(selection.channel))throw Error('Choose an exact published release and manifest digest.');
-        const run=await startUpdateSession(this.service,{...selection,operationId:args.operationId,instructions:args.prompt},{controllerDeviceId:peer.device.id});peer.runId=run.id;return {runId:run.id};
+        beginCreate();const run=await startUpdateSession(this.service,{...selection,operationId:args.operationId,instructions:args.prompt},{controllerDeviceId:peer.device.id});peer.runId=run.id;return {runId:run.id};
       }
       const startArgs=pick(args,['purpose','chatType','name','prompt','inputOrigin','provider','model','reasoningEffort','contextTier','serviceTier','workspaceId','projectId','selectedIds','agentId','includeDefaults','setupId','setupScope','setupScopeId','managedConnections','managedConnectionWorkspaceId']);
       const project=startArgs.purpose==='update'?null:this.service.workspaceProjects?.projectFor(startArgs);if(project&&(args.projectId||args.workspaceId))startArgs.workspaceId=project.workspaceId;
-      if(args.commandFolder){
-        const catalog=this.service.context.get(),profile=catalog.workspaces.find(w=>w.id===(startArgs.workspaceId||catalog.defaultWorkspaceId));
-        if(!profile)throw new Error('Choose a configured workspace.');
-        const cwd=fs.realpathSync(args.commandFolder);
-        if(!fs.statSync(cwd).isDirectory())throw new Error('Choose an existing starting folder on this computer.');
-        // Only the selected folder must resolve here. Preserve unavailable siblings so
-        // context capture can explain their omission without changing saved configuration.
-        const roots=[profile.cwd,...profile.additionalDirectories].map(root=>{let canonical=null;try{canonical=fs.realpathSync(root);}catch{}return {root,canonical};});
-        if(!roots.some(root=>root.canonical===cwd))throw new Error('Choose a configured starting folder on this computer.');
-        startArgs.workspace={cwd,additionalDirectories:roots.filter(root=>root.canonical!==cwd).map(root=>root.root)};
-      }
+      if(args.commandFolder)startArgs.workspace=pairedStartingWorkspace(this.service.context,startArgs.workspaceId,args.commandFolder);
       const files=Array.isArray(args.attachments)?args.attachments:[];
-      if(!files.length&&!args.fileReferences){const run=await this.api('/api/chat',startArgs);peer.runId=run.id;return {runId:run.id};}
+      if(!files.length&&!args.fileReferences){beginCreate();const run=await this.api('/api/chat',startArgs);peer.runId=run.id;return {runId:run.id};}
       const started = await this.service.startSharedSetup(startArgs, async () => {
       const fileReferences=prepareFileReferences(this.service.workspaceExplorer,args.fileReferences,{deviceId:peer.device.id,authorize:workspaceId=>this.requireWorkspaceFiles(peer,workspaceId)});
       if(fileReferences.length&&!startArgs.prompt?.trim())startArgs.prompt='Review the attached workspace references.';
       if(!files.length){
         const schedule=await this.service.buildChatSchedule(startArgs);
+        beginCreate();
         const run=engine.createRun(schedule,'chat',null,{inputOrigin:args.inputOrigin,setupId:args.setupId,fileReferences});
         if(project)this.service.workspaceProjects.associate(run,project,engine);
         return run;
@@ -762,11 +817,12 @@ export class RemoteHost {
       if(!args.consentId||!args.draftId||!args.messageId||files.length>chatAttachmentLimits.maxBatchFiles||args.providerId!==args.provider)throw new Error('Review the exact first-message files and named provider before sending.');
       const schedule=await this.service.buildChatSchedule(startArgs,{attachmentOnly:files.length>0});
       await this.attachmentConsents.verify({consentId:args.consentId,draftId:args.draftId,messageId:args.messageId,providerId:schedule.provider,deviceId:peer.device.id,attachmentIds:files});
+      beginCreate();
       const run=engine.createRun(schedule,'chat',null,{deferStart:true,attachmentOnly:!schedule.prompt.trim(),inputOrigin:args.inputOrigin,setupId:args.setupId,fileReferences});if(project)this.service.workspaceProjects.associate(run,project,engine);let prepared;
       try{prepared=await this.attachmentConsents.prepareSend({consentId:args.consentId,draftId:args.draftId,chatId:run.id,messageId:args.messageId,providerId:schedule.provider,deviceId:peer.device.id,attachmentIds:files});engine.startDeferredRun(run.id,{proofId:prepared.proofId,attachmentIds:files,messageId:args.messageId});return run;}
       catch(error){if(prepared)await this.attachmentConsents.releaseProof(prepared.proofId).catch(()=>{});engine.discardDeferredRun(run.id);throw error;}
       });peer.runId=started.id;return {runId:started.id};
-    }
+    });
     if (method === 'schedule.run') {
       const run = await this.api('/api/run', pick(args,['id','operationId','expectedRevision']));
       peer.runId = run.id;
@@ -791,7 +847,7 @@ export class RemoteHost {
     if(['draft.text.get','draft.text.save'].includes(method)){if(args.agentControl)throw Error('Draft text belongs to the human composer.');return method==='draft.text.save'?this.service.sharedDrafts.save(args):this.service.sharedDrafts.get(args);}
     if(method==='chat.clear-question'){if(args.agentControl)throw Error('Question queue review requires the human chat interface.');clearQuestionFromQueue(engine,args.id,args.questionId);return {runId:args.id};}
     if(method==='chat.answer-question'){if(args.agentControl)throw Error('Interactive question answers require the human chat interface.');await answerQuestionWithAttachments(engine,args.id,args,peer.device.id);return {runId:args.id};}
-    if(method==='chat.reply'&&args.attachments?.length){if(args.agentControl)throw Error('Agent replies cannot supply user attachments.');return replyWithAttachments(engine,args.id,args,peer.device.id);}
+    if(method==='chat.reply'&&args.attachments?.length){if(args.agentControl)throw Error('Agent replies cannot supply user attachments.');return withoutDeepSeekHistory(await replyWithAttachments(engine,args.id,args,peer.device.id));}
     if (['chat.reply', 'chat.resume', 'chat.recover', 'chat.cancel', 'chat.send', 'chat.steer-queued','chat.edit-queued','chat.remove-queued'].includes(method)) {
       if(args.agentControl){const captured=engine.getRun(args.id),provider=captured.schedule.provider;
         const checkProject=()=>{const projectId=this.service.workspaceProjects?.membership(captured)?.projectId||null;if(Object.hasOwn(args,'expectedProjectId')&&args.expectedProjectId!==projectId)throw new Error('Destination project changed. Refresh the task scope.');};
@@ -841,9 +897,11 @@ export class RemoteHost {
   }
   publish({streamOnly=false}={}) {
     if (!this.config.enabled) return;
+    const affected=this.streamRuns;
+    this.streamRuns=new Set();
     return timedSync(this.service.performanceDiagnostics, streamOnly?'remote.publish.stream':'remote.publish', () => {
     if(!streamOnly){this.stateDirty=false;this.lastFullPublishAt=Date.now();const state = remoteState(this.service); timedSync(this.service.performanceDiagnostics, 'remote.publish.serialize', () => this.stateStream.observe(state));}
-    publishChatStreams(this,{summary:runSummary,page:source=>timedSync(this.service.performanceDiagnostics,'remote.run.assemble',()=>({...remoteRun(source,0,this.service.engine.permissions,undefined,ownerChatControls(source,this.service.engine)),...this.service.workspaceProjects?.membership(source)}))});
+    publishChatStreams(this,{affected:streamOnly?affected:undefined,summary:runSummary,page:source=>timedSync(this.service.performanceDiagnostics,'remote.run.assemble',()=>({...remoteRun(source,0,this.service.engine.permissions,undefined,ownerChatControls(source,this.service.engine)),...this.service.workspaceProjects?.membership(source)}))});
     });
   }
   broadcastFollow(data) {
@@ -862,7 +920,7 @@ export class RemoteHost {
   }
   async stop() {
     clearTimeout(this.reconnect);clearTimeout(this.stableConnectionTimer); this.invite = null;this.documents.clear();
-    this.outbound?.stop();const socket = this.socket; this.socket = null; socket?.terminate(); for(const id of this.peers.keys()){this.service.projectFollow?.removeActor(id);this.service.sharedInference?.jobs.disconnect(id);}this.peers.clear();
+    this.streamRuns.clear();this.outbound?.stop();const socket = this.socket; this.socket = null; socket?.terminate(); for(const id of this.peers.keys()){this.service.projectFollow?.removeActor(id);this.service.sharedInference?.jobs.disconnect(id);}this.peers.clear();
     if (this.relay) { await this.relay.close(); this.relay = null; }
     this.status = 'disabled';
   }

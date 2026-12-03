@@ -140,7 +140,10 @@ let nativeFixtureRelayOrigin = ""
     @Published var exportFile: BrowserExportFile?
     @Published var blockVideoAutoplay = UserDefaults.standard.bool(forKey: "proteus.block-video-autoplay")
     @Published var loadedTabLimit = max(1, min(256, UserDefaults.standard.object(forKey: "proteus.loaded-tab-limit") as? Int ?? 7)) {
-        didSet { UserDefaults.standard.set(max(1, min(256, loadedTabLimit)), forKey: "proteus.loaded-tab-limit") }
+        didSet {
+            UserDefaults.standard.set(max(1, min(256, loadedTabLimit)), forKey: "proteus.loaded-tab-limit")
+            scheduleBrowserPrune()
+        }
     }
     @Published private(set) var pageScales = UserDefaults.standard.dictionary(forKey: "proteus.page-scales.v1") as? [String: Int] ?? [:]
     private static let domainContext: JSContext? = {
@@ -292,21 +295,16 @@ let nativeFixtureRelayOrigin = ""
             } catch { /* Disposable cache failures never interrupt browsing. */ }
         }
     }
-    /// Hidden, non-Persist pages beyond the most recent `keep` are unloaded (descriptor, history and
-    /// reading position retained); the visible page is never unloaded here.
-    func trimHiddenBrowsersForBackground(keep: Int) {
-        let hidden = browserViews.filter { id, view in view.window == nil && browserTabs.first(where: { $0.id == id })?.persist != true }.map(\.key)
-        let retained = Set(hidden.sorted { (browserTouched[$0] ?? .distantPast) > (browserTouched[$1] ?? .distantPast) }.prefix(max(0, keep)))
-        for id in hidden where !retained.contains(id) { unload(id) }
-    }
     /// The page's web content process ended (typically reclaimed in the background). A visible
     /// page reopens from its saved snapshot or reloads at its reading position; a hidden one is
     /// unloaded and loads when selected again.
     func browserContentTerminated(_ id: String, view: WKWebView) {
         guard browserViews[id] === view, let tab = browserTabs.first(where: { $0.id == id }) else { return }
         guard view.window != nil, let text = tab.url, let url = URL(string: text) else { unload(id, force: true); return }
+        beginLiveBrowserLoad(id)
         if tab.readingPosition?.url == tab.url { pendingBrowserPositions[id] = Date().addingTimeInterval(8) }
-        browserSavedPages[id] = nil
+        mirroredBrowserLoads.insert(id)
+        pendingBrowserLoads[id] = url.absoluteString
         restoreBrowserPage(tab, view: view, url: url)
     }
     func captureBrowserPage(_ id: String) {
@@ -403,6 +401,7 @@ let nativeFixtureRelayOrigin = ""
     private var profileStores: [String: WKWebsiteDataStore] = [:]
     private var browserObservations: [String: [NSKeyValueObservation]] = [:]
     private var browserTouched: [String: Date] = [:]
+    private var browserPruneTask: Task<Void, Never>?
     private var historyNavigation: [String: Int] = [:]
     private var pendingBrowserLoads: [String: String] = [:]
     private var nativeHistoryPosition: [String: Int] = [:]
@@ -1532,12 +1531,11 @@ let nativeFixtureRelayOrigin = ""
     func persistForBackground(releasingMemory: Bool = true) {
         for id in browserViews.keys { captureBrowserReadingPosition(id) }
         flushDocumentScrollPositions()
-        // N11-25: reopening should show the page the user left, immediately. Snapshot the visible
-        // page now (a cold launch shows it while the live page loads), and release hidden ordinary
-        // pages beyond the two most recently used so iOS keeps this app and that page resident.
+        // N11-25: save a cold-launch copy of the visible page. Apply the same residency
+        // budget when the app backgrounds. Memory warnings can reclaim dormant pages sooner.
         if releasingMemory {
             for (id, view) in browserViews where view.window != nil { captureBrowserPageForBackground(id) }
-            trimHiddenBrowsersForBackground(keep: 2)
+            pruneBrowsers()
         }
         let task = NativeBackgroundWork.begin("Save Proteus tabs")
         NativeDescriptorCacheWriter.shared.flushAsync {
@@ -1953,14 +1951,38 @@ let nativeFixtureRelayOrigin = ""
     func selected(in scope: String) -> String? { scope == "main" ? selectedMainBrowser : scope == "team" ? selectedBrowser : scopedSelection[scope] }
     func selectChatChild(_ id: String, in scope: String) { guard scope.hasPrefix("chat:") && (id == "chat" || tabs(in: scope).contains(where: { $0.id == id })) else { return }; scopedSelection[scope] = id; saveBrowsers() }
     func select(_ id: String, in scope: String, activateMainBrowser: Bool = true) { guard browserTabs.contains(where: { $0.id == id && $0.scope == scope }) else { return }; if scope == "main" { selectedMainBrowser = id; if activateMainBrowser { mainBrowserSelectionRequest = MainBrowserSelectionRequest(tabID: id) } } else if scope == "team" { selectedBrowser = id; if let host = currentTeamOwner { scopedSelection["team:" + host] = id } } else { scopedSelection[scope] = id }; if !unloadedBrowsers.contains(id) { touch(id) }; saveBrowsers() }
-    func touch(_ id: String) { scheduleBrowserPreview(id); browserTouched[id] = Date(); if let index = browserTabs.firstIndex(where: { $0.id == id }) { browserTabs[index].lastTouchedAt = ISO8601DateFormatter().string(from: Date()) }; pruneBrowsers() }
-    func persistBrowser(_ id: String, enabled: Bool) { guard !isIncognito(id), let index = browserTabs.firstIndex(where: { $0.id == id }) else { return }; browserTabs[index].persist = enabled; if enabled { reload(id); _ = webView(browserTabs[index]) }; saveBrowsers() }
-    func pruneBrowsers(now: Date = Date()) {
-        let recent = Set(browserTouched.filter { item in browserTabs.first(where: { $0.id == item.key })?.persist != true }.sorted { $0.value > $1.value }.prefix(max(1, min(256, loadedTabLimit))).map(\.key))
-        for id in Array(browserViews.keys) where browserTabs.first(where: { $0.id == id })?.persist != true && !recent.contains(id) && now.timeIntervalSince(browserTouched[id] ?? .distantPast) >= 3600 { unload(id) }
+    func touch(_ id: String) { scheduleBrowserPreview(id); browserTouched[id] = Date(); if let index = browserTabs.firstIndex(where: { $0.id == id }) { browserTabs[index].lastTouchedAt = ISO8601DateFormatter().string(from: Date()) }; scheduleBrowserPrune() }
+    func persistBrowser(_ id: String, enabled: Bool) { guard !isIncognito(id), let index = browserTabs.firstIndex(where: { $0.id == id }) else { return }; browserTabs[index].persist = enabled; if enabled { reload(id); _ = webView(browserTabs[index]) }; scheduleBrowserPrune(); saveBrowsers() }
+    func browserViewMounted(_ view: WKWebView, id: String) {
+        guard isCurrentBrowserView(view, id: id) else { return }
+        browserTouched[id] = Date()
+        scheduleBrowserPrune()
+    }
+    func scheduleBrowserPrune() {
+        guard browserPruneTask == nil else { return }
+        // SwiftUI can create the incoming container before dismantling the outgoing
+        // one. Enforce the budget after that handoff, outside view reconciliation.
+        browserPruneTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.browserPruneTask = nil
+            self.pruneBrowsers()
+        }
+    }
+    func pruneBrowsers() {
+        let limit = max(1, min(256, loadedTabLimit))
+        guard browserViews.count > limit else { return }
+        let persisted = Set(browserTabs.lazy.filter(\.persist).map(\.id))
+        let ordinary = browserViews.filter { !persisted.contains($0.key) }
+        let excess = ordinary.count - limit
+        guard excess > 0 else { return }
+        let dormant = ordinary.filter { $0.value.window == nil }.keys.sorted {
+            let lhs = browserTouched[$0] ?? .distantPast, rhs = browserTouched[$1] ?? .distantPast
+            return lhs == rhs ? $0 < $1 : lhs < rhs
+        }
+        for id in dormant.prefix(excess) { unload(id) }
     }
     func relieveBrowserMemoryPressure() {
-        // Preserve active/media/Persist pages; dormant ordinary pages keep their
+        // Preserve mounted and Persist pages; dormant ordinary pages keep their
         // descriptors, navigation and reading position for the next selection.
         for id in Array(browserViews.keys) {
             guard let tab = browserTabs.first(where: { $0.id == id }), !tab.persist,
@@ -1968,7 +1990,7 @@ let nativeFixtureRelayOrigin = ""
             unload(id)
         }
         // Under memory pressure the main thread must not wait for cache writes (N11-24).
-        persistForBackground()
+        persistForBackground(releasingMemory: false)
     }
     func takeBrowserInsertionOrigin(_ id: String) -> NativeContentTabProjection.Insertion? { insertionOrigins.removeValue(forKey: id) }
     func isIncognito(_ id: String) -> Bool { let key = id.hasPrefix("browser:") ? String(id.dropFirst(8)) : id; return browserTabs.first(where: { $0.id == key || $0.contentTabId == key })?.incognito == true }
@@ -2526,18 +2548,18 @@ let nativeFixtureRelayOrigin = ""
         }
     }
     func unload(_ id: String, force: Bool = false) {
+        guard force || browserTabs.first(where: { $0.id == id })?.persist != true else { error = "Turn off Persist before unloading this tab."; return }
         captureBrowserReadingPosition(id)
         beginLiveBrowserLoad(id)
         browserPositionTasks.removeValue(forKey: id)?.cancel()
         pendingBrowserPositions[id] = nil
-        guard force || browserTabs.first(where: { $0.id == id })?.persist != true else { error = "Turn off Persist before unloading this tab."; return }
         historyNavigation.removeValue(forKey: id)
         activeHistoryTraversals.removeValue(forKey: id)
         mirroredBrowserLoads.remove(id)
         pendingBrowserLoads.removeValue(forKey: id); nativeHistoryPosition.removeValue(forKey: id)
         browserObservations.removeValue(forKey: id)?.forEach { $0.invalidate() }
         browserNavigation.removeValue(forKey: id)
-        if let view = browserViews.removeValue(forKey: id) { view.navigationDelegate = nil; view.uiDelegate = nil; view.stopLoading() }
+        if let view = browserViews.removeValue(forKey: id) { view.navigationDelegate = nil; view.uiDelegate = nil; view.stopLoading(); view.removeFromSuperview() }
         unloadedBrowsers.insert(id)
     }
     /// Release view residency on workspace close while retaining its saved navigation and descriptors.
@@ -2595,6 +2617,8 @@ let nativeFixtureRelayOrigin = ""
         configuration.mediaTypesRequiringUserActionForPlayback = .audio
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         let view = NativeLinkWebView(frame: .zero, configuration: configuration)
+        view.pageNavigation = NativeBrowserPageNavigation(shared: self, id: tab.id)
+        view.navigationDelegate = view.pageNavigation
         view.trustedInteraction = { [weak self, weak view] in
             guard let self, let view, self.isCurrentBrowserView(view, id: tab.id) else { return }
             self.browserDidReceiveTrustedInteraction(tab.id)
@@ -2605,6 +2629,8 @@ let nativeFixtureRelayOrigin = ""
         // goBrowserHistory still reuses matching native page instances via go(to:).
         view.allowsBackForwardNavigationGestures = false; view.isFindInteractionEnabled = true
         browserViews[tab.id] = view
+        browserTouched[tab.id] = Date()
+        scheduleBrowserPrune()
         browserObservations[tab.id] = [observeBrowser(view, id: tab.id, keyPath: \.canGoBack), observeBrowser(view, id: tab.id, keyPath: \.canGoForward), observeBrowser(view, id: tab.id, keyPath: \.isLoading), observeBrowser(view, id: tab.id, keyPath: \.url), observeBrowser(view, id: tab.id, keyPath: \.title), observeBrowserPosition(view, id: tab.id), view.scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in Task { @MainActor in self?.restoreBrowserReadingPosition(tab.id) } }]
         if tab.readingPosition?.url == tab.url { pendingBrowserPositions[tab.id] = Date().addingTimeInterval(8) }
         if let text = tab.url, let url = URL(string: text) { mirroredBrowserLoads.insert(tab.id); pendingBrowserLoads[tab.id] = url.absoluteString; applyPageScale(tab.id, url: url); restoreBrowserPage(tab, view: view, url: url) }

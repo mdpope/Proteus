@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { RemoteCommandStore } from '../src/services/remote/remote-command-store.js';
 import { RemoteCommandJournal } from '../src/services/remote/remote-command-journal.js';
 import { RemoteHost } from '../src/services/remote/remote.js';
+import { withChatStartBoundary } from '../src/services/chats/new-chat-context.js';
 
 const now = () => new Date().toISOString();
 const homeCleanups = new Map();
@@ -101,6 +102,62 @@ test('concurrent duplicates share one durable claim/effect, mismatches reject, a
   await assert.rejects(remote.command(peer, failed), /synthetic execution/); assert.equal(effects, 2);
   const diagnostics = await remote.commandDiagnostics(); assert.equal(diagnostics.records, 2); assert.equal(diagnostics.methods['context.mode'], 6);
   assert.equal(Object.hasOwn(remote, 'ledger'), false);
+});
+
+test('New Chat receipt recovery distinguishes durable legacy, pre-create and uncertain outcomes', async t => {
+  const dir = home(t), { remote, peer, message } = host(t, dir);
+  const otherPeer = { device: { id: 'other-synthetic-device' } };
+  remote.config.devices.push(otherPeer.device);
+  const start = { ...message, method: 'chat.start', args: { provider: 'rehearsal' } };
+  const status = (requestId, caller = peer) => remote.command(caller, { method: 'chat.start.status', args: { requestId } });
+  const staleMessage = 'Instructions changed. Refresh context before starting: Shared instructions';
+  const writeReceipt = async (method, outcome) => {
+    const id = randomUUID(), key = `${peer.device.id}:${id}`;
+    await remote.commandJournal.claim(key, 'synthetic-digest', now(), method);
+    if (outcome) await remote.commandJournal.complete(key, 'synthetic-digest', outcome);
+    return id;
+  };
+  const legacy = await writeReceipt('chat.start', { error: staleMessage });
+  assert.deepEqual(await status(legacy), { status: 'context-stale', sourceName: 'Shared instructions' });
+  assert.deepEqual(await status(legacy, otherPeer), { status: 'unknown' });
+  assert.deepEqual(await status(await writeReceipt('schedule.save', { error: staleMessage })), { status: 'unknown' });
+  assert.deepEqual(await status(await writeReceipt('chat.start')), { status: 'unknown' });
+
+  const execute = remote.execute.bind(remote);
+  let effects = 0;
+  remote.execute = (caller, method, args) => method === 'chat.start' ? withChatStartBoundary(beginCreate => {
+    if (args.provider === 'invalid') throw Error('Choose a provider.');
+    beginCreate(); effects++;
+    throw Error(staleMessage);
+  }) : execute(caller, method, args);
+  const rejected = { ...start, id: randomUUID(), args: { provider: 'invalid' } };
+  await assert.rejects(remote.command(peer, rejected), { code: 'CHAT_START_REJECTED' });
+  assert.deepEqual(await status(rejected.id), { status: 'rejected', message: 'Choose a provider.' });
+  for (let retry = 0; retry < 2; retry++) {
+    await assert.rejects(remote.command(peer, start), error => error.message === staleMessage && !error.code);
+    assert.deepEqual(await status(start.id), { status: 'unknown' });
+  }
+  assert.equal(effects, 1);
+});
+
+test('paired New Chat refresh returns only the scoped source picker metadata', async t => {
+  const { remote, peer } = host(t, home(t));
+  remote.service.refreshNewChatContext = async (args, options) => {
+    assert.deepEqual(options, { paired: true });
+    assert.deepEqual(args, { workspaceId: 'default', selectedIds: ['selected'] });
+    return { workspaceId: 'default', refreshed: true, issues: [], catalog: {
+      workspaceId: 'default', defaultWorkspaceId: 'default', file: '/PRIVATE_FILE',
+      workspaces: [{ id: 'default', cwd: '/visible', defaults: {}, approvals: { private: '/PRIVATE_APPROVAL' } }, { id: 'unscoped', cwd: '/PRIVATE_WORKSPACE' }],
+      errors: [{ path: '/PRIVATE_ROOT', message: 'PRIVATE_ERROR' }], rootStatus: { '/PRIVATE_SCAN_ROOT': {} },
+      entries: [{ id: 'selected', kind: 'mcp', path: '/visible/.mcp.json', hash: 'updated-hash', content: 'PRIVATE_CONTENT', definition: { env: { TOKEN: 'PRIVATE_ENV' } } }],
+    } };
+  };
+  const result = await remote.command(peer, { method: 'chat.context.refresh', args: {
+    workspaceId: 'default', selectedIds: ['selected'], workspace: { cwd: '/PRIVATE_WORKSPACE' }, relatedRoots: ['/PRIVATE_ROOT'], scanRoots: ['/PRIVATE_ROOT'],
+  } });
+  assert.deepEqual(result.catalog.workspaces, [{ id: 'default', cwd: '/visible', defaults: {} }]);
+  assert.deepEqual(result.catalog.entries, [{ id: 'selected', kind: 'mcp', path: '/visible/.mcp.json', hash: 'updated-hash' }]);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_/);
 });
 
 test('worker crash after an effect leaves uncertain receipt on restart and never reexecutes', async t => {

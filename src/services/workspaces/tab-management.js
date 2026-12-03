@@ -29,10 +29,25 @@ export class TabManagement {
   if(value.action==='delete-workspace')return this.workspaceDeletion.remove(value);
   if(value.action==='list'){
    let origin;if(runId&&this.service.agentTabInventory)origin=this.service.agentTabInventory(runId);
-   if(runId&&!value.scope&&!value.id){const run=engine.getRun(runId),member=this.service.workspaceProjects?.membership(run),workspaceId=chatMembership(run).workspaceId;value={...value,scope:member?.projectId?'project':workspaceId?'workspace':'chat',id:member?.projectId||workspaceId||runId};}
-   const persisted=contentTabs.list({...value,type:['workspace','viewer'].includes(value.type)?undefined:value.type,scope:value.scope==='shell'?undefined:value.scope});
-   const runtime=origin?.tabs||this.service.tabInventory?.()||[];
-   const tabs=[...persisted.map(tab=>{const views=runtime.filter(item=>(item.logicalId||item.id)===tab.id),live=views[0];return {...live,...tab,url:tab.url||live?.url||null,...(views.length?{views:views.map(({id,windowId,runtimeId})=>({id,windowId,runtimeId}))}:{})};}),...runtime.filter(tab=>value.scope==='shell'||!persisted.some(existing=>existing.id===(tab.logicalId||tab.id)))].filter(tab=>(!value.scope||tab.scope===value.scope||tab.location?.scope===value.scope)&&(!value.id||(tab.scopeId||tab.id)===value.id||tab.location?.id===value.id)&&(!value.type||tab.type===value.type));
+   const inventory=origin?.tabs||this.service.tabInventory?.()||[];
+   let runtime=inventory;
+   if(value.tabId){
+    const exact=inventory.filter(row=>row.id===value.tabId);
+    const views=inventory.filter(row=>row.runtimeId===value.tabId||row.browserId===value.tabId);
+    const native=views.filter(row=>row.type==='browser'&&typeof row.loaded==='boolean');
+    // A stale saved mirror may still carry an ID now registered to another window.
+    if(!exact.length&&native.length>1)throw Error('This browser ID matches multiple live views. Use the window-specific tab ID.');
+    runtime=exact.length?exact:native.length?native:views.length?views:inventory.filter(row=>row.logicalId===value.tabId);
+   }
+   if(runId&&!value.scope&&!value.id){
+    const exactLocation=value.tabId&&runtime.length===1?runtime[0].location:null;
+    if(exactLocation&&!exactLocation.hostId)value={...value,scope:exactLocation.scope,id:exactLocation.id};
+    else{const run=engine.getRun(runId),member=this.service.workspaceProjects?.membership(run),workspaceId=chatMembership(run).workspaceId;value={...value,scope:member?.projectId?'project':workspaceId?'workspace':'chat',id:member?.projectId||workspaceId||runId};}
+   }
+   const matchesView=(tab,row)=>(row.logicalId||row.id)===tab.id&&(!value.tabId||!row.location||!row.location.hostId&&row.location.scope===tab.scope&&row.location.id===tab.scopeId);
+   const persisted=contentTabs.list({...value,type:['workspace','viewer'].includes(value.type)?undefined:value.type,scope:value.scope==='shell'?undefined:value.scope})
+    .filter(tab=>!value.tabId||(runtime.length?runtime.some(row=>matchesView(tab,row)):tab.id===value.tabId));
+   const tabs=[...persisted.map(tab=>{const views=runtime.filter(item=>matchesView(tab,item)),live=views[0];return {...live,...tab,url:tab.url||live?.url||null,...(views.length?{views:views.map(({id,windowId,runtimeId})=>({id,windowId,runtimeId}))}:{})};}),...runtime.filter(tab=>value.scope==='shell'||!persisted.some(existing=>matchesView(existing,tab)))].filter(tab=>(!value.scope||tab.scope===value.scope||tab.location?.scope===value.scope)&&(!value.id||(tab.scopeId||tab.id)===value.id||tab.location?.id===value.id)&&(!value.type||tab.type===value.type));
    const offset=Math.max(0,Math.floor(Number(value.offset)||0)),limit=Math.max(1,Math.min(200,Math.floor(Number(value.limit)||100)));
    return {...(origin?{windowId:origin.window.id,windowNote:origin.window.note}:{}),tabs:tabs.slice(offset,offset+limit),total:tabs.length,offset,limit,nextOffset:offset+limit<tabs.length?offset+limit:null,workspaces:context.get().workspaces.map(({id,name})=>({id,name})),observedAt:new Date().toISOString()};
   }

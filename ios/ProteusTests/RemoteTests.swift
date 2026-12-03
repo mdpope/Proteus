@@ -42,6 +42,36 @@ private final class TabCacheWriteGate: @unchecked Sendable {
 }
 
 final class RemoteTests: XCTestCase {
+    func testSubagentHistoryMergesEarlierPagesAndOrdersStreamsWithCompletedMessages() {
+        func event(_ text: String, sequence: Int? = nil) -> JSON {
+            .object(["role": .string("assistant"), "text": .string(text), "sequence": sequence.map { .number(Double($0)) } ?? .null])
+        }
+        var transcript = NativeSubagentTranscript()
+        transcript.merge(.object(["id": .string("agent-fixture"), "eventStart": .number(5), "eventCount": .number(7), "retainedStart": .number(3),
+                                  "earlier": .number(5), "events": .array([event("Completed", sequence: 10), event("Tool finished", sequence: 13)]),
+                                  "liveMessages": .object(["z": .string("First stream"), "a": .string("Latest ordered stream"), "m": .string("Unordered stream"), "q": .string("Numeric stream")]),
+                                  "liveOrder": .object(["z": .object(["sequence": .number(11)]), "a": .object(["sequence": .number(14)]), "q": .number(12)])]))
+        XCTAssertEqual(transcript.earlier, 5)
+        XCTAssertEqual(transcript.rows.map(\.text), ["Completed", "First stream", "Numeric stream", "Tool finished", "Latest ordered stream", "Unordered stream"])
+        transcript.merge(.object(["eventStart": .number(3), "retainedStart": .number(3),
+                                  "events": .array([event("First", sequence: 6), event("Second", sequence: 8), event("Stale completed", sequence: 10)]),
+                                  "liveMessages": .object(["z": .string("Stale stream")])]), older: true)
+        XCTAssertNil(transcript.earlier)
+        XCTAssertEqual(transcript.rows.map(\.text), ["First", "Second", "Completed", "First stream", "Numeric stream", "Tool finished", "Latest ordered stream", "Unordered stream"])
+        transcript.merge(.object(["eventStart": .number(6), "retainedStart": .number(4), "eventCount": .number(8), "earlier": .number(6),
+                                  "events": .array([event("Tool updated", sequence: 13), event("Final", sequence: 14)])]))
+        XCTAssertEqual(transcript.rows.map(\.text), ["Second", "Completed", "Tool updated", "Final"])
+        XCTAssertFalse(transcript.rows.contains(where: \.streaming))
+
+        var legacy = NativeSubagentTranscript()
+        legacy.merge(.object(["eventStart": .number(41), "eventCount": .number(42), "earlier": .number(41), "events": .array([event("Older owner")]), "liveMessages": .object(["n": .string("Live tail")])]))
+        XCTAssertEqual(legacy.earlier, 41)
+        XCTAssertEqual(legacy.rows.map(\.text), ["Older owner", "Live tail"])
+        XCTAssertEqual(legacy.rows.first?.sequence, 42)
+        XCTAssertTrue(legacy.rows.allSatisfy { !$0.needsMarkdown })
+        legacy.merge(.object(["eventStart": .number(42), "events": .array([event("## Formatted result\n\n```swift\nlet answer = 7\n```")])]))
+        XCTAssertTrue(legacy.rows.last?.needsMarkdown == true)
+    }
     func testComposerShowsOnlyAdjustableTurnOptions() {
         let fixed: JSON = .object([
             "reasoningSupported": .bool(false),
@@ -1150,8 +1180,6 @@ final class RemoteTests: XCTestCase {
         XCTAssertFalse(view.allowsBackForwardNavigationGestures)
     }
     @MainActor func testSupersededBrowserCancellationKeepsNewerHistoryTraversal() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
         let entries = ["one", "two", "three"].map { BrowserHistoryEntry(url: "https://example.test/" + $0, title: $0) }
         let shared = SharedAppStore(), id = "cancelled-history"
         shared.browserTabs = [BrowserDescriptor(id: id, title: "three", url: nil, history: BrowserTabHistory(entries: entries, index: 2))]
@@ -1159,7 +1187,7 @@ final class RemoteTests: XCTestCase {
         let earlier = view.loadHTMLString("<p>Third page</p>", baseURL: URL(string: entries[2].url))
         for _ in 0..<100 { if !view.isLoading, view.url?.absoluteString == entries[2].url { break }; try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertEqual(view.url?.absoluteString, entries[2].url)
-        let coordinator = NativeBrowser.Coordinator(shared: shared, life: LifeStore(keychainService: UUID().uuidString), destinations: DestinationStore(root: root, keychainService: UUID().uuidString), id: id)
+        let coordinator = try XCTUnwrap((view as? NativeLinkWebView)?.pageNavigation)
         shared.goBack(id)
         coordinator.webView(view, didFailProvisionalNavigation: earlier, withError: NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
         shared.completeBrowserNavigation(URL(string: entries[1].url)!, title: "two", in: id)
@@ -2714,6 +2742,28 @@ final class NativeParityTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(removed.first { $0.id == remote.id }).available)
         XCTAssertFalse(nativeInferenceProviderChoices(["shared-llm": .object([:])], ownerName: "Owner").contains { $0.provider == "shared-llm" })
     }
+
+    func testOwnerProviderPickerVisibilityAndSavedSelections() {
+        let statuses: [String: JSON] = [
+            "copilot": .object(["available": .bool(true)]),
+            "codex": .object(["available": .bool(false), "configured": .bool(true)]),
+            "claude": .object(["authenticationRequired": .bool(true)]),
+            "deepseek": .object(["credentialConfigured": .bool(false)])
+        ]
+        let preferences = NativeProviderPickerPreferences(.object([
+            "order": .array([.string("rehearsal"), .string("codex")]),
+            "hidden": .array([.string("copilot")]),
+            "hideUnconfigured": .bool(true)
+        ]))
+        XCTAssertEqual(nativeInferenceProviderChoices(statuses, ownerName: "Owner", preferences: preferences).map(\.provider), ["rehearsal", "codex"])
+        let saved = nativeInferenceProviderChoices(statuses, ownerName: "Owner", selected: "copilot", preferences: preferences)
+        XCTAssertEqual(saved.map(\.provider), ["rehearsal", "codex", "copilot"])
+        XCTAssertEqual(saved.last?.available, true)
+        XCTAssertEqual(nativeInferenceProviderChoices(statuses, ownerName: "Unconfigured preferences").count, 5)
+        let allHidden = NativeProviderPickerPreferences(.object(["hidden": .array((Array(statuses.keys) + ["rehearsal"]).map(JSON.string))]))
+        XCTAssertTrue(nativeInferenceProviderChoices(statuses, ownerName: "Owner", preferences: allHidden).isEmpty)
+    }
+
     @MainActor func testExpiredOwnerRejectionRetainsExactIntentWithoutTreatingTimeoutAsExpiry() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), key = RemoteCrypto.random()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -3089,14 +3139,14 @@ final class NativeParityTests: XCTestCase {
         XCTAssertTrue(shared.isBrowserLoaded(id))
         shared.unload(id)
         XCTAssertTrue(shared.isBrowserLoaded(id))
-        shared.pruneBrowsers(now: Date().addingTimeInterval(7200))
+        shared.pruneBrowsers()
         XCTAssertTrue(shared.isBrowserLoaded(id))
         shared.persistBrowser(id, enabled: false); shared.unload(id)
         XCTAssertFalse(shared.isBrowserLoaded(id))
         shared.close(id)
         XCTAssertFalse(shared.browserTabs.contains { $0.id == id })
     }
-    @MainActor func testBrowserScopesAndOneHourSixTabRetention() throws {
+    @MainActor func testBrowserScopesAndImmediateSixTabRetention() throws {
         let shared = SharedAppStore()
         let savedLimit = UserDefaults.standard.object(forKey: "proteus.loaded-tab-limit")
         defer { if let savedLimit { UserDefaults.standard.set(savedLimit, forKey: "proteus.loaded-tab-limit") } else { UserDefaults.standard.removeObject(forKey: "proteus.loaded-tab-limit") } }
@@ -3111,7 +3161,7 @@ final class NativeParityTests: XCTestCase {
         for tab in shared.browserTabs { _ = shared.webView(tab) }
         for number in 0..<5 { shared.open(nil, title: "Chat \(number)", scope: "chat:host:run"); _ = shared.webView(try XCTUnwrap(shared.browserTabs.last)) }
         XCTAssertEqual(shared.browserTabs.count, 7)
-        shared.pruneBrowsers(now: Date().addingTimeInterval(3601))
+        shared.pruneBrowsers()
         XCTAssertFalse(shared.isBrowserLoaded(mainID))
         XCTAssertTrue(shared.isBrowserLoaded(teamID))
         XCTAssertEqual(shared.browserTabs.count, 7)

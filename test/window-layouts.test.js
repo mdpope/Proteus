@@ -2,7 +2,32 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {reconcileWindowSession} from '../public/shared/navigation/window-session-reconcile.js';
 import {ContentTabs,workspaceContentScopes} from '../src/services/workspaces/content-tabs.js';
 import {restoreWindowContent} from '../desktop/windows/restore-content.js';
-import {contentTabViews,windowContentTabId} from '../public/models/content-tab-descriptor.js';
+import {contentTabViews,indexContentTabViews,windowContentTabId} from '../public/models/content-tab-descriptor.js';
+
+test('matching hundreds of dormant tabs resolves each identity once and keeps aliases in local order',async()=>{
+ const views=Array.from({length:220},(_,i)=>({id:'browser-'+i}));
+ const first={id:'legacy-document'},second={id:'document-alias'},localOnly={id:'files'};
+ views.splice(1,0,first,localOnly);
+ views.push(second);
+ let finishLegacy;
+ const legacyId=new Promise(resolve=>{finishLegacy=resolve;});
+ const calls=new Map();
+ const result=indexContentTabViews(views,view=>{
+  calls.set(view,(calls.get(view)||0)+1);
+  if(view===first)return legacyId;
+  if(view===second)return 'document:shared';
+  return view===localOnly?undefined:view.id;
+ });
+ finishLegacy('document:shared');
+ const {ids,byId}=await result;
+ assert.equal(calls.size,views.length);
+ assert.ok([...calls.values()].every(count=>count===1));
+ assert.equal(ids.length,views.length);
+ assert.equal(ids[2],undefined);
+ assert.equal(byId.has(undefined),false);
+ assert.deepEqual(byId.get('document:shared'),[first,second]);
+ assert.deepEqual(byId.get('browser-219'),[views.at(-2)]);
+});
 const {WindowLayouts}=createRequire(import.meta.url)('../desktop/windows/window-layouts.cjs');
 const setup=t=>{const home=fs.mkdtempSync(path.join(os.tmpdir(),'proteus-window-layouts-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));return {home,store:new WindowLayouts(home)};};
 const sample={tabs:[{id:'overview',type:'overview'},{id:'project',type:'workspace',workspaceId:'workspace',projectId:'project'},{id:'view',contentTabId:'logical',type:'browser',parentId:'project',url:'https://example.test/old'}],active:'view',page:'context',chatDrafts:{chat:'Unsent draft'}};

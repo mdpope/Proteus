@@ -13,7 +13,10 @@ function buildEnvironment(policy,environment=process.env,platform=process.platfo
  // npm lifecycle scripts resolve node (and Git) by name. Bind their child PATH
  // to the configured toolchain without changing the owner's or system's environment.
  // Windows treats Path/PATH alike, while Node otherwise forwards only one variant.
- return {...Object.fromEntries(Object.entries(environment).filter(([key])=>!keys.includes(key))),PATH:search.join(separator)};
+ const extensionKeys=Object.keys(environment).filter(key=>windows&&key.toLowerCase()==='pathext');
+ const extensions=extensionKeys.flatMap(key=>String(environment[key]||'').split(';')).filter(Boolean);
+ for(const ext of ['.COM','.EXE','.BAT','.CMD'])if(!extensions.some(value=>value.toUpperCase()===ext))extensions.push(ext);
+ return {...Object.fromEntries(Object.entries(environment).filter(([key])=>!keys.includes(key)&&!extensionKeys.includes(key))),PATH:search.join(separator),...(windows?{PATHEXT:extensions.join(';')}:{})};
 }
 function prepareBuildEnvironment(policy,directory,environment=process.env,platform=process.platform){
  const env=buildEnvironment(policy,environment,platform);

@@ -1,6 +1,6 @@
 import {rebaseSchedule} from '../../shared/ui/schedule-conflicts.js';
 import {confirmScheduleDeletion,requestScheduleStart} from '../../shared/ui/schedule-actions.js';
-import {inferenceProviderChoices,modelsForInferenceChoice} from '../../features/chats/provider-choices.js';
+import {emptyProviderPicker,inferenceProviderChoices,modelsForInferenceChoice,visiblePickerDefaults} from '../../features/chats/provider-choices.js';
 import {viewResidency} from '../../models/view-residency.js';
 import {rememberArtifactPosition,savedArtifactPosition,restoreDocumentView} from '../../shared/navigation/view-position.js';
 import {previewEnabled} from '../../shared/navigation/desktop-preview.js';
@@ -22,6 +22,8 @@ import {refreshChatPreviews,isLoopbackPreview,verifyPreview} from '../../feature
 import { mergeChatHistory } from '../../features/chats/chat-history.js';
 import { reconcileIndexedChat } from '../../features/chats/chats-index.js';
 import { contextPlan } from '../../features/workspaces/context-plan.js';
+import {changedChatSource,mountNewChatContext} from '../../features/chats/new-chat-context.js';
+import {pairedChatStartAttempt} from '../../features/chats/paired-chat-start.js';
 import {mountFileReferenceDraft,draftFileReferences,confirmFileReferenceSend,clearFileReferences,openFileReference} from '../../features/chats/file-references.js';
 import { mountAttachmentPicker, restoreSentAttachments, selectedAttachments, clearAttachments, prepareAttachments, readRemoteAttachment } from '../../features/chats/chat-attachments.js';
 import { conversation, forgetConversation, setConversationVerified } from '../../features/chats/conversation.js';
@@ -184,8 +186,26 @@ function sourceFolderList(context,workspace){
   if(!groups.length)return '<p class="note">This computer has no other source folders configured.</p>';
   return groups.map(([label,items])=>`<p class="note">${esc(label)}</p><ul class="peer-folder-list">${items.map(item=>`<li><code>${esc(item)}</code></li>`).join('')}</ul>`).join('');
 }
+function renderChatSourceRows({context, selected, knownEntries}) {
+  for (const entry of context.entries || []) knownEntries.set(entry.id,entry);
+  const entries = [...(context.entries || [])];
+  for (const id of new Set([...selected.selectedIds, selected.agentId].filter(Boolean))) {
+    if (!entries.some(entry=>entry.id===id)) entries.push({id, kind:'instruction', name:id, ...knownEntries.get(id), missing:true});
+  }
+  const unavailable = entry => entry.mode==='disabled'||entry.missing||entry.unsupportedAgentFields?.length;
+  const agents = entries.filter(entry=>entry.id===selected.agentId||entry.kind==='agent'&&!unavailable(entry)&&entry.userInvocable!==false&&entry.agent?.userInvocable!==false);
+  return {
+    rows: entries.map(entry=>{
+      const checked = selected.selectedIds.includes(entry.id);
+      const state = entry.mode==='disabled'?' · disabled':entry.missing?' · missing source':entry.unsupportedAgentFields?.length?' · unavailable':'';
+      return `<label><input type="checkbox" data-peer-source="${esc(entry.id)}" ${checked?'checked':''} ${unavailable(entry)?`data-unavailable ${checked?'':'disabled'}`:''}>${sourceKindIcon(entry.kind)}<span>${esc(entry.name)} · ${esc(entry.kind)}<small>${esc(entry.path||entry.description||'')}${state}</small></span></label>`;
+    }).join(''),
+    agents: '<option value="">Default agent</option>'+agents.map(entry=>`<option value="${esc(entry.id)}" ${entry.id===selected.agentId?'selected':''} ${unavailable(entry)||entry.userInvocable===false||entry.agent?.userInvocable===false?'disabled':''}>${esc(entry.name)}${unavailable(entry)?' · unavailable':''}</option>`).join('')
+  };
+}
 function remoteChatDialog(hostId,localDialog,draft={}){
   const token=++generation,surface=draft.surface,attachmentKey=surface?.attachmentKey||'new-chat',prefix=surface?.prefix,modelId=surface?prefix+'-peer-model':'peer-model';let root;const $=selector=>selector==='#dialog'?root:root?.querySelector(surface?selector.replaceAll('#peer-','#'+prefix+'-peer-').replaceAll('#chat-destination','#'+prefix+'-destination').replaceAll('#dialog-submit','#'+prefix+'-submit').replaceAll('#close-dialog','#'+prefix+'-cancel'):selector);const all=selector=>root.querySelectorAll(surface?selector.replaceAll('#peer-','#'+prefix+'-peer-'):selector);const markup=html=>surface?.html(html)||html;
+  const workspaceId=draft.lockedWorkspace?draft.workspaceId:draft.form?.['peer-workspace']||draft.workspaceId;
   root=(surface?.mount||ui.showDialog)(`<h2>Start a chat on ${esc(hostLabel(hostId))}</h2><div id="peer-chat-fields"><p>Connecting and loading this computer’s catalog…</p></div><div class="actions"><button id="close-dialog">Cancel</button><button class="primary" id="dialog-submit" disabled>Start on ${esc(hostLabel(hostId))}</button></div>`,async()=>{throw new Error('Wait for the selected computer to load.');});
   $('#dialog').classList.add('new-chat-dialog');$('#dialog').addEventListener('close',()=>$('#dialog').classList.remove('new-chat-dialog'),{once:true});
   const destinationReady=attachChatDestinations(localDialog,hostId,{...draft,root});
@@ -193,27 +213,73 @@ function remoteChatDialog(hostId,localDialog,draft={}){
   (async()=>{
     await call({action:'connect',hostId});const {state}=await request(hostId,'sync',{cursor:''});
     await destinationReady;
-    if(state.capabilities?.includes('workspaces.v1'))state.context=await request(hostId,'context.get',{workspaceId:draft.workspaceId});attachmentTypes.set(hostId,state.attachmentMediaTypes||{});questionAttachmentTypes.set(hostId,state.questionAttachmentMediaTypes||{});hostCapabilities.set(hostId,state.capabilities||[]);
+    if(state.capabilities?.includes('workspaces.v1'))state.context=await request(hostId,'context.get',{workspaceId});attachmentTypes.set(hostId,state.attachmentMediaTypes||{});questionAttachmentTypes.set(hostId,state.questionAttachmentMediaTypes||{});hostCapabilities.set(hostId,state.capabilities||[]);
     if(!alive())return;
-    const context=state.context||{},defaults={...(state.defaults||{}),...(context.workspaces?.find(w=>w.id===(draft.workspaceId||context.defaultWorkspaceId))?.defaults||{})}, providers=Object.keys(state.providerStatuses||{}).filter(id=>id!=='local-process');if(!providers.includes(defaults.provider))providers.push(defaults.provider||'copilot');
-    $('#peer-chat-fields').innerHTML=markup(`<p class="note">All folders, instructions and model choices below belong to ${esc(hostLabel(hostId))}.</p><label>Chat name (optional)<input id="peer-chat-title" maxlength="200"></label><label>Workspace<select id="peer-workspace">${(context.workspaces||[]).map(w=>option(w.id,w.name||w.label||w.cwd,w.id===context.defaultWorkspaceId?w.id:'')).join('')}</select></label><label>Starting folder<select id="peer-chat-cwd"></select></label><div id="peer-folders" class="note" aria-live="polite"></div><details class="peer-source-folders"><summary>Other configured source folders</summary><div class="peer-source-folder-list"></div></details><label>Agent<select id="peer-agent"><option value="">Default agent</option>${(context.entries||[]).filter(e=>e.kind==='agent'&&e.mode!=='disabled'&&e.userInvocable!==false&&!e.missing&&!e.unsupportedAgentFields?.length).map(e=>option(e.id,e.name,'')).join('')}</select></label><div class="row"><label>Provider<select id="peer-provider"><option value="">Select provider first</option>${providers.map(id=>option(id,providerLabel(id),'')).join('')}</select></label><label>Model<select id="peer-model"></select></label></div>${modelControls(modelId,{})}<button id="peer-refresh-models" type="button" hidden>Refresh models</button><details class="peer-sources"><summary>Skills, instructions and context sources</summary><label><input type="checkbox" id="peer-defaults" checked> Include workspace defaults</label>${(context.entries||[]).map(e=>`<label><input type="checkbox" data-peer-source="${esc(e.id)}" ${e.mode==='disabled'||e.missing||e.unsupportedAgentFields?.length?'disabled':''}>${sourceKindIcon(e.kind)}<span>${esc(e.name)} · ${esc(e.kind)}<small>${esc(e.path||e.description||'')}${e.mode==='disabled'?' · disabled':''}</small></span></label>`).join('')}</details><button id="peer-preview" type="button">Preview selected context</button><pre id="peer-context-preview" class="peer-preview"></pre><label>Message<textarea id="peer-prompt" rows="4"></textarea></label>`);
-    $('#peer-workspace').value=draft.workspaceId||context.defaultWorkspaceId;$('#peer-workspace').disabled=!!draft.lockedWorkspace;$('#chat-destination').disabled=!!draft.lockedWorkspace;
-    $('#peer-agent').value=defaults.agentId||'';$('#peer-defaults').checked=defaults.includeDefaults!==false;for(const input of all('[data-peer-source]'))input.checked=(defaults.selectedIds||[]).includes(input.dataset.peerSource);
+    let context=state.context||{};const statuses=state.providerStatuses||{};
+    const inherited={...(state.defaults||{}),...(context.workspaces?.find(w=>w.id===(workspaceId||context.defaultWorkspaceId))?.defaults||{})};
+    const defaults=visiblePickerDefaults(inherited,statuses,state.providerPicker);
+    const providers=[...new Set([...Object.keys(statuses),inherited.provider||'copilot',draft.form?.['peer-provider'],'rehearsal','shared-llm'])].filter(id=>id&&id!=='local-process');
+    $('#peer-chat-fields').innerHTML=markup(`<p class="note">All folders, instructions and model choices below belong to ${esc(hostLabel(hostId))}.</p><label>Chat name (optional)<input id="peer-chat-title" maxlength="200"></label><label>Workspace<select id="peer-workspace">${(context.workspaces||[]).map(w=>option(w.id,w.name||w.label||w.cwd,w.id===context.defaultWorkspaceId?w.id:'')).join('')}</select></label><label>Starting folder<select id="peer-chat-cwd"></select></label><div id="peer-folders" class="note" aria-live="polite"></div><details class="peer-source-folders"><summary>Other configured source folders</summary><div class="peer-source-folder-list"></div></details><label>Agent<select id="peer-agent"></select></label><div class="row"><label>Provider<select id="peer-provider"><option value="">Select provider first</option>${providers.map(id=>option(id,providerLabel(id),'')).join('')}</select></label><label>Model<select id="peer-model"></select></label></div>${modelControls(modelId,{})}<button id="peer-refresh-models" type="button" hidden>Refresh models</button><details class="peer-sources"><summary>Skills, instructions and context sources</summary><label><input type="checkbox" id="peer-defaults" checked> Include workspace defaults</label><label>Filter sources<input id="peer-source-filter"></label><div class="context-options" data-peer-source-list></div><button type="button" class="subtle" data-refresh-picker>↻ Refresh sources</button></details><button id="peer-preview" type="button">Preview selected context</button><pre id="peer-context-preview" class="peer-preview"></pre><label>Message<textarea id="peer-prompt" rows="4"></textarea></label>`);
+    $('#peer-workspace').value=workspaceId||context.defaultWorkspaceId;$('#peer-workspace').disabled=!!draft.lockedWorkspace;$('#chat-destination').disabled=!!draft.lockedWorkspace;
+    $('#peer-defaults').checked=defaults.includeDefaults!==false;
     if(draft.lockedWorkspace)$('#peer-provider').value=defaults.provider||'';
     $('#peer-prompt').value=draft.prompt||'';$('#peer-chat-title').value=draft.title||'';
     const composer=document.createElement('section');composer.className='composer new-chat-composer';const label=$('#peer-prompt').closest('label');label.before(composer);composer.append(label);const toolbar=document.createElement('div');toolbar.className='new-chat-toolbar';composer.append(toolbar);toolbar.append(Object.assign(document.createElement('div'),{id:surface?prefix+'-peer-new-attachments':'peer-new-attachments'}),...(()=>{const row=$('#peer-provider').closest('.row'),labels=[$('#peer-provider').closest('label'),$('#peer-model').closest('label')];row.remove();return labels;})(),root.querySelector('[data-model-picker="'+modelId+'"]'),$('#peer-refresh-models'));const submit=document.createElement('div');submit.className='new-chat-submit';composer.append(submit);toolbar.append($('#dialog-submit'));submit.remove();
     const destination=$('#chat-destination').closest('label'),workspace=$('#peer-workspace').closest('label'),grid=document.createElement('div');grid.className='new-chat-grid';workspace.before(grid);grid.append(destination,workspace);
     const attachmentPicker=mountAttachmentPicker({key:attachmentKey,host:$('#peer-new-attachments'),textarea:$('#peer-prompt'),provider:()=>$('#peer-provider').value,mediaTypes:attachmentTypes.get(hostId),notify:ui.toast});
     if(state.capabilities?.includes('chat.file-references.v1'))mountFileReferenceDraft({key:attachmentKey,ownerId:hostId,host:$('#peer-new-attachments'),textarea:$('#peer-prompt'),notify:ui.toast});
-    mountNewChatComposer(root.querySelector(".new-chat-composer"));
+    mountNewChatComposer(composer);
     let modelVersion=0;
-    const selection=()=>({workspaceId:$('#peer-workspace').value,agentId:$('#peer-agent').value,includeDefaults:$('#peer-defaults').checked,selectedIds:[...all('[data-peer-source]:checked')].map(e=>e.dataset.peerSource)});
-    const folders=()=>{const selected=selection(),w=context.workspaces.find(w=>w.id===selected.workspaceId),plan=contextPlan(context,selected),roots=[...new Set([...plan.roots,...plan.entries.flatMap(entry=>entry.roots||[])])].filter(Boolean);const cwd=$('#peer-chat-cwd'),previous=cwd.value;cwd.innerHTML=[...new Set([w?.cwd,...(w?.additionalDirectories||[])].filter(Boolean))].map(p=>option(p,p,'')).join('');cwd.value=[...cwd.options].some(o=>o.value===previous)?previous:w?.cwd||'';$('#peer-folders').textContent='Starting folder: '+(w?.cwd||w?.path||'')+'\nFolder access on '+hostLabel(hostId)+':\n'+roots.join('\n')+'\nWill load: '+plan.entries.length+' sources. Workspace/default sources can add their configured folders; only selected sources does not remove universal folder access.';$('#peer-context-preview').textContent='';$('#peer-context-preview').hidden=true;const list=root.querySelector('.peer-source-folder-list');if(list)list.innerHTML=sourceFolderList(context,w);};folders();for(const element of all('#peer-workspace,#peer-agent,#peer-defaults,[data-peer-source]'))element.addEventListener('change',folders);
+    const selection=()=>({workspaceId:$('#peer-workspace').value,agentId:$('#peer-agent').value,includeDefaults:$('#peer-defaults').checked,selectedIds:[...all('[data-peer-source]:checked')].map(e=>e.dataset.peerSource).sort()});
+    const contextFields=()=>({...selection(),...(draft.projectId?{projectId:draft.projectId}:{}),chatType:draft.chatType==='internet'?'internet':'chat',commandFolder:$('#peer-chat-cwd').value});
+    const sourceList=root.querySelector('[data-peer-source-list]'),sourceDetails=root.querySelector('.peer-sources'),sourceFilter=$('#peer-source-filter');
+    const knownEntries=new Map();
+    const filterSources=()=>{const filter=sourceFilter.value.toLowerCase();for(const row of sourceList.children)row.hidden=!row.textContent.toLowerCase().includes(filter);};
+    sourceFilter.oninput=filterSources;
+    const paintSources=selected=>{
+      const focused=document.activeElement?.dataset?.peerSource,top=sourceList.scrollTop;
+      const {rows,agents}=renderChatSourceRows({context,selected,knownEntries});
+      sourceList.innerHTML=rows;$('#peer-agent').innerHTML=agents;filterSources();sourceList.scrollTop=top;
+      if(focused)sourceList.querySelector(`[data-peer-source="${CSS.escape(focused)}"]`)?.focus({preventScroll:true});
+    };
+    paintSources({agentId:draft.form?.['peer-agent']??defaults.agentId,selectedIds:draft.peerSources||defaults.selectedIds||[]});
+    const folders=({keepFolder=false,keepPreview=false}={})=>{
+      const selected=selection(),w=context.workspaces.find(w=>w.id===selected.workspaceId),plan=contextPlan(context,selected),roots=[...new Set([...plan.roots,...plan.entries.flatMap(entry=>entry.roots||[])])].filter(Boolean);
+      const cwd=$('#peer-chat-cwd'),previous=cwd.value;
+      if(!keepFolder){cwd.innerHTML=[...new Set([w?.cwd,...(w?.additionalDirectories||[])].filter(Boolean))].map(p=>option(p,p,'')).join('');cwd.value=[...cwd.options].some(o=>o.value===previous)?previous:w?.cwd||'';}
+      $('#peer-folders').textContent='Starting folder: '+(cwd.value||w?.path||'')+'\nFolder access on '+hostLabel(hostId)+':\n'+roots.join('\n')+'\nWill load: '+plan.entries.length+' sources. Workspace/default sources can add their configured folders; only selected sources does not remove universal folder access.';
+      const preview=$('#peer-context-preview');
+      if(!keepPreview){preview.textContent='';preview.hidden=true;}
+      else if(!preview.hidden){const top=preview.scrollTop;preview.textContent=JSON.stringify(plan,null,2);preview.scrollTop=top;}
+      root.querySelector('.peer-source-folder-list').innerHTML=sourceFolderList(context,w);
+    };
+    folders();
+    for(const element of all('#peer-agent,#peer-defaults,#peer-chat-cwd'))element.addEventListener('change',()=>folders({keepFolder:true}));
+    sourceList.addEventListener('change',event=>{
+      const input=event.target;
+      if(!input.checked&&input.hasAttribute('data-unavailable'))input.disabled=true;
+      folders({keepFolder:true});
+    });
     let status,statusProvider;
     // Shared composer controls render effort/context/speed exactly like local chats and
     // hide choices the remote model does not offer; this only gates Start.
     const ready=()=>!!statusProvider&&statusProvider===$('#peer-provider').value&&(!providerUsesModel(statusProvider)||status?.models?.some(m=>m.id===$('#peer-model').value));
-    const controls=()=>{$('#dialog-submit').disabled=!ready();};
+    const attemptStore=pairedChatStartAttempt(hostId,surface?.tab.id);
+    let attempt=attemptStore.read(),submitting=false,checking=false,recovery,sendCompleted=false;
+    const checkButton=document.createElement('button');checkButton.type='button';checkButton.dataset.checkStart='';checkButton.textContent='Check Send status';checkButton.hidden=true;
+    const receiptStatus=document.createElement('p');receiptStatus.className='note new-chat-start-status';receiptStatus.setAttribute('role','status');receiptStatus.setAttribute('aria-atomic','true');receiptStatus.hidden=true;
+    $('#dialog-submit').before(checkButton);composer.append(receiptStatus);
+    function pendingSend(message){receiptStatus.textContent=message;receiptStatus.hidden=!message;}
+    const controls=()=>{
+      if(!alive())return;
+      const unknown=attempt?.phase==='unknown',locked=!!draft.lockedWorkspace||submitting||!!attempt;
+      $('#chat-destination').disabled=locked;$('#peer-workspace').disabled=locked;
+      $('#peer-prompt').readOnly=unknown;
+      checkButton.hidden=!unknown;checkButton.disabled=submitting||checking;
+      const send=$('#dialog-submit');
+      send.disabled=sendCompleted||submitting||checking||!!recovery?.blocking||(!unknown&&!ready())||attempt?.phase==='context-stale';
+      const label=unknown?'Retry original Send':'Send message';send.dataset.composerLabel=label;send.setAttribute('aria-label',label);send.title=label;
+    };
     const modelRoot=()=>root.querySelector('[data-model-picker="'+modelId+'"]');
     const applyCatalog=selected=>{
       const select=$('#peer-model');select.dataset.provider=statusProvider;select.dataset.selected=selected||'';select.value=selected||'';
@@ -227,16 +293,124 @@ function remoteChatDialog(hostId,localDialog,draft={}){
       if(!providerUsesModel(provider)){statusProvider=provider;controls();return;}try{const result=await request(hostId,'provider.status',{provider,force});if(!alive()||version!==modelVersion)return;if(result.available===false||result.error)throw new Error(result.error||'This provider is unavailable on the selected computer.');status={...result,models:modelsForInferenceChoice(result.models||[],routeChoice).filter(model=>model.policy?.state!=='disabled')};statusProvider=provider;applyCatalog(status.models.some(model=>model.id===selected)?selected:'');surface?.restore({modelsOnly:true});surface?.capture();}catch(error){if(alive())ui.toast(error.message);}};
     const providerInput=$('#peer-provider'),routeInput=document.createElement('select');
     routeInput.id=surface?prefix+'-peer-provider-route':'peer-provider-route';routeInput.setAttribute('aria-label','Provider');
-    const routeChoices=inferenceProviderChoices(state.providerStatuses||{}, {ownerLabel:hostLabel(hostId),ownerId:hostId,selected:draft.form?.['peer-provider-route']||draft.form?.['peer-provider']||defaults.provider||''});
-    routeInput.innerHTML='<option value="">Select provider first</option>'+routeChoices.map(choice=>option(choice.id,choice.label+(choice.available?'':' · unavailable'),'')).join('');
+    const routeChoices=inferenceProviderChoices(statuses, {ownerLabel:hostLabel(hostId),ownerId:hostId,selected:draft.form?.['peer-provider-route']||draft.form?.['peer-provider']||defaults.provider||'',preferences:state.providerPicker});
+    routeInput.innerHTML='<option value="">'+(routeChoices.length?'Select provider first':'No providers shown')+'</option>'+routeChoices.map(choice=>option(choice.id,choice.label+(choice.available?'':' · unavailable'),'')).join('');
+    routeInput.title=routeChoices.length?'':emptyProviderPicker;
     const providerField=providerInput.closest('.model-field,label');providerInput.hidden=true;providerInput.after(routeInput);root.append(providerInput);if(providerField)providerField.hidden=false;let routeChoice;
     const applyRoute=()=>{routeChoice=routeChoices.find(choice=>choice.id===routeInput.value);providerInput.value=routeChoice?.provider||'';};
     routeInput.value=draft.form?.['peer-provider-route']||routeChoices.find(choice=>choice.provider===(draft.form?.['peer-provider']||providerInput.value))?.id||'';applyRoute();
     routeInput.onchange=()=>{applyRoute();providerInput.dispatchEvent(new Event('change',{bubbles:true}));};
     $('#peer-provider').onchange=()=>{if(routeChoice?.provider!==providerInput.value)routeChoice=routeChoices.find(choice=>choice.provider===providerInput.value);attachmentPicker.refresh();catalog(true);};$('#peer-refresh-models').onclick=()=>catalog(true);
     $('#peer-preview').onclick=async()=>{try{const result=await request(hostId,'context.preview',selection());if(alive()){const box=$('#peer-context-preview');box.textContent=JSON.stringify(result,null,2);box.hidden=false;}}catch(error){ui.toast(error.message);}};
-    let submitting=false;$('#dialog-submit').onclick=async()=>{if(!alive()||submitting)return;submitting=true;const button=$('#dialog-submit');button.disabled=true;try{await draft.beforeStart?.();if(!ready())throw new Error('Choose an available model for this provider.');const prompt=$('#peer-prompt').value;if(!prompt.trim()&&!selectedAttachments(attachmentKey).length&&!draftFileReferences(attachmentKey).length)throw new Error('Enter a message.');const references=await confirmFileReferenceSend(attachmentKey,hostId,'The new chat on '+hostLabel(hostId));const providerId=$('#peer-provider').value,messageId=crypto.randomUUID(),draftId=crypto.randomUUID();const delivery=await prepareAttachments({key:attachmentKey,providerId,destination:hostLabel(hostId)+' · new chat',draftId,messageId,mediaTypes:attachmentTypes.get(hostId)||{},send:(action,payload)=>mutate(hostId,'chat.attachments.'+action,payload)});const args={...(surface?.tab?ui.sharedSetupArgs?.(surface.tab):{}),...selection(),...(draft.projectId?{projectId:draft.projectId}:{}),chatType:draft.chatType==='internet'?'internet':'chat',commandFolder:$('#peer-chat-cwd').value,name:$('#peer-chat-title').value,prompt,provider:providerId,...(providerUsesModel(providerId)?{model:$('#peer-model').value,...modelSelection(modelId)}:{model:''}),...references,...(delivery||{})};await draft.beforeStart?.();const {runId}=await mutate(hostId,'chat.start',args);clearAttachments(attachmentKey);clearFileReferences(attachmentKey);if(alive()&&!surface)$('#dialog').close();if(draft.onCreated)await draft.onCreated(runId,args.name,hostId);else openPeerRun(hostId,runId,args.name,args.workspaceId);}catch(error){ui.toast(error.message);}finally{submitting=false;if(button.isConnected)button.disabled=false;}};
-    surface?.restore();for(const input of all('[data-peer-source]'))if(draft.peerSources)input.checked=draft.peerSources.includes(input.dataset.peerSource);folders();surface?.restore();applyRoute();surface?.ready();$('#peer-prompt').dataset.chatSetupPrompt='';await catalog();
+    const storeAttempt=value=>{attempt=attemptStore.save(value);controls();};
+    const supportsRecovery=async()=>{
+      if(hostCapabilities.get(hostId)?.includes('chat.context.refresh.v1'))return true;
+      const {state}=await request(hostId,'sync',{cursor:''});
+      hostCapabilities.set(hostId,state?.capabilities||[]);
+      return hostCapabilities.get(hostId).includes('chat.context.refresh.v1');
+    };
+    const finishSend=async(runId,original)=>{
+      if(sendCompleted)return;
+      sendCompleted=true;storeAttempt(null);clearAttachments(attachmentKey);clearFileReferences(attachmentKey);
+      if(!alive())return;
+      if(alive()&&!surface)$('#dialog').close();
+      if(draft.onCreated)await draft.onCreated(runId,original.args.name,hostId);
+      else await openPeerRun(hostId,runId,original.args.name,original.args.workspaceId);
+    };
+    const handleReceipt=async(receipt,original,{notify=true}={})=>{
+      if(attempt?.id!==original.id)return true;
+      if(receipt.status==='created'&&receipt.runId){await finishSend(receipt.runId,original);return true;}
+      if(receipt.status==='context-stale'){
+        storeAttempt({...original,phase:'context-stale',problem:{sourceId:receipt.sourceId,sourceName:receipt.sourceName}});
+        pendingSend('');recovery.warn(attempt.problem,{notify});return true;
+      }
+      if(receipt.status==='rejected'){
+        storeAttempt(null);pendingSend(receipt.message||'The owning computer rejected this Send. Review the draft and try again.');
+        return true;
+      }
+      return false;
+    };
+    const checkReceipt=async original=>await supportsRecovery()?request(hostId,'chat.start.status',{requestId:original.id}):{status:'unknown'};
+    const unknownSend=message=>pendingSend((message?message+' ':'')+'The original Send is still unresolved. Check its status or retry the original Send.');
+    checkButton.onclick=async()=>{
+      if(!attempt||checking||submitting||!alive())return;
+      const original=attempt;checking=true;pendingSend('Checking the original Send…');controls();
+      try{if(!await handleReceipt(await checkReceipt(original),original))unknownSend();}
+      catch(error){unknownSend(error.message);}
+      finally{checking=false;controls();}
+    };
+    recovery=mountNewChatContext({
+      composer,surface,ownerId:hostId,alive,active:()=>surface?.active()??alive(),selection:contextFields,picker:()=>sourceDetails,toast:ui.toast,changed:controls,
+      refresh:async args=>{
+        if(!await supportsRecovery())throw Error('This computer needs a Proteus update before it can refresh New Chat context.');
+        const original=attempt;
+        const result=await request(hostId,'chat.context.refresh',{...args,...(original?{previousStartId:original.id}:{})});
+        if(original&&attempt?.id===original.id){
+          const receipt=result.previousStart;
+          if(receipt?.status==='created'&&receipt.runId){await finishSend(receipt.runId,original);return {handled:true};}
+          if(receipt?.status==='context-stale'&&result.refreshed===true)storeAttempt(null);
+          else if(receipt?.status==='context-stale'&&original.phase!=='context-stale')storeAttempt({...original,phase:'context-stale',problem:receipt});
+          else if(receipt?.status==='rejected'){storeAttempt(null);pendingSend(receipt.message||'The original Send was rejected.');}
+          else if(original.phase==='context-stale')return {...result,refreshed:false,issues:[...(result.issues||[]),{code:'CONTEXT_SCOPE_CHANGED',message:'The owning computer could not confirm that the original Send was rejected before chat creation.'}]};
+          if(!attempt||attempt.phase==='context-stale')pendingSend('');
+        }
+        return result;
+      },
+      accept:result=>{
+        if(!result.catalog)return;
+        const selected=selection(),main=root.closest('#main'),top=main?.scrollTop;
+        context=result.catalog;paintSources(selected);folders({keepFolder:true,keepPreview:true});surface?.capture();
+        if(main)main.scrollTop=top;
+      }
+    });
+    const refreshPicker=sourceDetails.querySelector('[data-refresh-picker]');
+    refreshPicker.addEventListener('mousedown',event=>event.preventDefault());
+    refreshPicker.onclick=()=>{if(!submitting&&!checking)void recovery.run();};
+    $('#peer-workspace').onchange=()=>{recovery.scopeChanged();folders();};
+    let workspaceLoad=0;
+    if(state.capabilities?.includes('workspaces.v1'))$('#peer-workspace').addEventListener('change',async()=>{
+      const id=$('#peer-workspace').value,version=++workspaceLoad;
+      try{
+        const next=await request(hostId,'context.get',{workspaceId:id});
+        if(!alive()||version!==workspaceLoad||id!==$('#peer-workspace').value)return;
+        const selected=selection();
+        context=next;paintSources(selected);folders({keepFolder:true});surface?.capture();
+      }catch(error){if(alive()&&version===workspaceLoad)ui.toast(error.message);}
+    });
+    $('#dialog-submit').onclick=async()=>{
+      if(!alive()||sendCompleted||submitting||checking||recovery.blocking||$('#dialog-submit').disabled)return;
+      const previous=attempt;submitting=true;pendingSend('');controls();
+      try{
+        if(!previous){
+          if(!ready())throw Error('Choose an available model for this provider.');
+          const prompt=$('#peer-prompt').value;
+          if(!prompt.trim()&&!selectedAttachments(attachmentKey).length&&!draftFileReferences(attachmentKey).length)throw Error('Enter a message.');
+          const providerId=$('#peer-provider').value;
+          const args={...(surface?.tab?ui.sharedSetupArgs?.(surface.tab):{}),...contextFields(),name:$('#peer-chat-title').value,prompt,provider:providerId,...(providerUsesModel(providerId)?{model:$('#peer-model').value,...modelSelection(modelId)}:{model:''}),inputOrigin:{client:'remote-desktop',windowId:window.desktop?.windowId||'main'}};
+          await draft.beforeStart?.();
+          const references=await confirmFileReferenceSend(attachmentKey,hostId,'The new chat on '+hostLabel(hostId));
+          const delivery=await prepareAttachments({key:attachmentKey,providerId,destination:hostLabel(hostId)+' · new chat',draftId:crypto.randomUUID(),messageId:crypto.randomUUID(),mediaTypes:attachmentTypes.get(hostId)||{},send:(action,payload)=>mutate(hostId,'chat.attachments.'+action,payload)});
+          await draft.beforeStart?.();
+          storeAttempt({id:crypto.randomUUID(),issuedAt:new Date().toISOString(),phase:'unknown',args:{...args,...references,...delivery}});
+        }else await draft.beforeStart?.();
+        const original=attempt;
+        let result;
+        try{result=await request(hostId,'chat.start',original.args,{id:original.id,issuedAt:original.issuedAt});}
+        catch(error){
+          const problem=changedChatSource(error);
+          if(problem){await handleReceipt({status:'context-stale',...problem},original);return;}
+          if(!previous&&/This request was not sent/i.test(error.message)){storeAttempt(null);throw error;}
+          try{if(await handleReceipt(await checkReceipt(original),original))return;}catch{}
+          unknownSend(error.message);return;
+        }
+        await finishSend(result.runId,original);
+      }catch(error){ui.toast(error.message);if(attempt?.phase==='unknown')unknownSend();}
+      finally{submitting=false;controls();}
+    };
+    surface?.restore();folders();surface?.restore();applyRoute();surface?.ready();surface?.resume(controls);
+    if(attempt?.phase==='context-stale'&&!recovery.blocking)recovery.warn(attempt.problem||{},{notify:false});
+    if(attempt?.phase==='unknown')unknownSend();
+    $('#peer-prompt').dataset.chatSetupPrompt='';await catalog();
   })().catch(error=>{if(!alive())return;$('#peer-chat-fields').innerHTML=markup(`<p class="banner">${esc(error.message)} No local action was taken.</p><button id="peer-retry">Retry this computer</button>`);$('#peer-retry')?.addEventListener('click',()=>remoteChatDialog(hostId,localDialog,draft));});
 }
 export function mountMachineHistory(){const main=$('#main');main.insertAdjacentHTML('afterbegin','<div id="machine-history" class="machine-tabs" role="group" aria-label="Chat destination"></div>');main.insertAdjacentHTML('beforeend','<section id="peer-history"></section>');void renderMachineHistory();}
@@ -280,6 +454,7 @@ export async function renderRemoteRun(tab){if(ui.state.tab!==tab.id)return;const
       if(note)note.textContent=usage.observed?'Observed provider usage.':'Provider usage unavailable.';
       if(approvals)approvals.textContent=run.automaticApprovals||0;
       const cost=details?.querySelector('[data-openrouter-cost]');if(cost)cost.textContent=openRouterCostText(run.openRouterCost,run.status);
+      updateDeepSeekCosts(details,run);
       updateRunContext(details,run.contextUsage);
       mountConversation();return;
     }
@@ -587,7 +762,7 @@ function editRemoteSchedule(hostId,s,reload,hostState={}){
 function reuseRemoteMessage(key,entry){const input=$('#peer-followup');if(!input)return;if((input.value.trim()&&input.value!==entry.text||selectedAttachments('remote-run:'+key).length)&&!confirm('Replace the current unsent draft with this message?'))return;input.value=entry.text||'';drafts.set(key,input.value);input.focus();const restored=restoreSentAttachments('remote-run:'+key,entry.data?.delivery?.id);if((entry.data?.attachments?.length||0)>restored)ui.toast('Text restored. Some files are no longer available here; reattach them before sending.');}
 import {mountChatComposer,mountNewChatComposer} from '../../features/chats/chat-composer.js';
 import {computerAccessFields} from './computer-access.js';
-import {renderRunDetails,updateRunContext,approvalDetails,bindRemotePaths,bindRemoteDetails,bindChatFolderTrust} from '../../features/chats/chat-details.js';
+import {renderRunDetails,updateRunContext,updateDeepSeekCosts,approvalDetails,bindRemotePaths,bindRemoteDetails,bindChatFolderTrust} from '../../features/chats/chat-details.js';
 
 let previewsBusy=false;
 setInterval(async()=>{

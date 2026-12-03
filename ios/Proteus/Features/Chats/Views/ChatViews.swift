@@ -227,6 +227,144 @@ struct NewChatView: View {
     @State private var confirmAttachmentStart = false
     @State private var workspaceReferences: [JSON] = []
     @State private var workspaceReferenceOwner: String?
+    @State private var showSources = false
+    @State private var refreshedSources: JSON = .null
+    @State private var sourceOverride = false
+    private var recoveryKey: String { "new-chat-context:" + draftKey + ":" + workspace }
+    private var contextRecovery: JSON { store.draft(recoveryKey) }
+    private var refreshingContext: Bool { store.newChatContextRefreshes.contains(recoveryKey) }
+    private var retainedStartKnownStale: Bool { startIntent != .null && contextRecovery["requestId"] == startIntent["id"] }
+    private var contextReadyToResend: Bool {
+        retainedStartKnownStale && contextRecovery["phase"].string == "ready" && contextRecovery["selection"] == .object(sourceArguments)
+    }
+    private var contextBlocksSend: Bool {
+        let phase = contextRecovery["phase"].string
+        return ["stale", "retry", "review", "created"].contains(phase) || retainedStartKnownStale && !contextReadyToResend
+    }
+    private var sourceArguments: [String: JSON] {
+        var args: [String: JSON] = ["workspaceId": .string(workspace)]
+        if store.supportsProjects && !project.isEmpty { args["projectId"] = .string(project) }
+        if internet { args["chatType"] = .string("internet") }
+        else if lockedWorkspaceID == nil || sourceOverride {
+            var ids = selected
+            if !agent.isEmpty { ids.insert(agent) }
+            args["selectedIds"] = .array(ids.sorted().map(JSON.string))
+            args["agentId"] = .string(agent)
+            args["includeDefaults"] = .bool(includeDefaults)
+        }
+        return args
+    }
+    private var sourceSelection: some View {
+        ContextSelection(
+            selected: Binding(get: { selected }, set: { selected = $0; sourceOverride = true }),
+            agent: Binding(get: { agent }, set: { agent = $0; sourceOverride = true }),
+            includeDefaults: Binding(get: { includeDefaults }, set: { includeDefaults = $0; sourceOverride = true }),
+            workspaceID: workspace,
+            refreshedCatalog: refreshedSources["workspaceId"].string == workspace ? refreshedSources["catalog"] : .null,
+            sourceIssues: contextRecovery["issues"].array,
+            refreshing: refreshingContext,
+            refreshAction: refreshContext
+        )
+    }
+    private var contextRecoveryMessage: String {
+        if refreshingContext { return "Refreshing context…" }
+        if retainedStartKnownStale && contextRecovery["phase"].string == "ready" && !contextReadyToResend {
+            return "Source choices changed. Refresh context to check the current choices."
+        }
+        if contextRecovery == .null && startIntent != .null && !sending {
+            return "Waiting for the owner to confirm Send."
+        }
+        return contextRecovery["message"].string
+    }
+    @ViewBuilder private var contextRecoveryControls: some View {
+        let phase = contextRecovery["phase"].string
+        if !contextRecoveryMessage.isEmpty || startIntent != .null && !retainedStartKnownStale {
+            VStack(alignment: .leading, spacing: 4) {
+                if !contextRecoveryMessage.isEmpty {
+                    Text(contextRecoveryMessage)
+                        .font(.footnote)
+                        .accessibilityIdentifier("new-chat-context-status")
+                }
+                HStack {
+                    if phase == "created" {
+                        Button("Open started chat") {
+                            let id = contextRecovery["runId"].string
+                            if !id.isEmpty { finishStart(id) }
+                        }
+                    } else if refreshingContext || startIntent != .null && !retainedStartKnownStale || contextBlocksSend {
+                        let label = refreshingContext ? "Refreshing context…" : phase == "stale" ? "Refresh context" : phase == "uncertain" || phase.isEmpty ? "Check send status" : "Retry refresh"
+                        Button(label, action: refreshContext)
+                            .disabled(refreshingContext || sending || loading)
+                            .accessibilityIdentifier("new-chat-refresh-context")
+                        if phase == "review" && !internet {
+                            Button("Review sources") { showSources = true }.accessibilityIdentifier("new-chat-review-sources")
+                        }
+                    }
+                }.font(.footnote.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .background(.regularMaterial)
+        }
+    }
+
+    private func refreshContext() {
+        let key = recoveryKey, args = sourceArguments, intent = startIntent
+        let host = store.connection?.hostId, device = store.connection?.deviceId
+        var recovery = contextRecovery.object
+        guard !sending, !loading, store.newChatContextRefreshes.insert(key).inserted else { return }
+        let release = store.holdConnection()
+        Task {
+            defer { store.newChatContextRefreshes.remove(key); release() }
+            @MainActor func sameOwner() -> Bool { store.connection?.hostId == host && store.connection?.deviceId == device }
+            do {
+                guard store.connected else { throw RemoteError(message: "\(store.displayName) is offline. Reconnect to refresh context.") }
+                guard store.stateValue("capabilities").array.contains(.string("chat.context.refresh.v1")) else {
+                    throw RemoteError(message: "Update \(store.displayName) to refresh context from this draft.")
+                }
+                if intent != .null && (recovery["requestId"] != intent["id"] || recovery["proven"] != .bool(true)) {
+                    let receipt = try await store.request("chat.start.status", ["requestId": intent["id"]])
+                    guard sameOwner() else { return }
+                    if receipt["status"].string == "created", !receipt["runId"].string.isEmpty {
+                        store.setDraft(key, .object(["phase": .string("created"), "message": .string("The previous Send started a chat."), "runId": receipt["runId"]]))
+                        return
+                    }
+                    guard ["context-stale", "rejected"].contains(receipt["status"].string) else {
+                        recovery["phase"] = .string("uncertain")
+                        recovery["message"] = .string("The owner has not confirmed the previous Send. Check again before starting with a fresh request.")
+                        store.setDraft(key, .object(recovery))
+                        return
+                    }
+                    recovery["requestId"] = intent["id"]
+                    recovery["proven"] = .bool(true)
+                }
+                let result = try await store.request("chat.context.refresh", args)
+                guard sameOwner() else { return }
+                guard result["workspaceId"] == args["workspaceId"], case .array(let issues) = result["issues"] else {
+                    throw RemoteError(message: "The owner returned a refresh for a different workspace.")
+                }
+                if result["catalog"] != .null {
+                    refreshedSources = .object(["workspaceId": result["workspaceId"], "catalog": result["catalog"]])
+                }
+                let sameSelection = sourceArguments == args
+                let ready = result["refreshed"].bool && issues.isEmpty && sameSelection
+                let review = issues.contains { ["CONTEXT_SOURCE_UNAVAILABLE", "CONTEXT_SOURCE_DISABLED", "CONTEXT_VALIDATION_FAILED"].contains($0["code"].string) }
+                recovery["phase"] = .string(ready ? "ready" : sameSelection && review ? "review" : "retry")
+                recovery["issues"] = .array(issues)
+                recovery["selection"] = .object(args)
+                let reason = issues.map { $0["message"].string }.filter { !$0.isEmpty }.joined(separator: " ")
+                recovery["message"] = .string(ready ? "Context refreshed" : !sameSelection
+                    ? "Source choices changed during refresh. Refresh context to check the current choices."
+                    : reason.isEmpty ? "Context could not be refreshed. Try again." : reason)
+                store.setDraft(key, .object(recovery))
+            } catch {
+                guard sameOwner() else { return }
+                recovery["phase"] = .string(intent != .null && recovery["requestId"] != intent["id"] ? "uncertain" : "retry")
+                recovery["message"] = .string(error.localizedDescription)
+                store.setDraft(key, .object(recovery))
+            }
+        }
+    }
     private var attachmentScope: String { "\(draftKey):\(store.connection?.hostId ?? "local")" }
     private var attachments: [NativeDraftAttachment] { shared.draftAttachments[attachmentScope] ?? [] }
     private var missingAttachments: [JSON] { missingAttachmentRecords(store: store, draftKey: draftKey + "-attachments", items: attachments) }
@@ -235,7 +373,8 @@ struct NewChatView: View {
     private var supportedAttachmentTypes: [String] { internet ? Array(Set(store.stateValue("attachmentMediaTypes").object.values.flatMap { $0.array.map(\.string) })) : store.stateValue("attachmentMediaTypes")[provider].array.map(\.string) }
     private var attachmentsEnabled: Bool { store.stateValue("capabilities").array.contains(.string("chat.attachments.v1")) && !supportedAttachmentTypes.isEmpty }
     private var hasUnsupportedAttachment: Bool { !attachments.isEmpty && supportedAttachmentTypes.isEmpty }
-    private var providerChoices: [NativeInferenceProviderChoice] { nativeInferenceProviderChoices(store.providerStatuses, ownerName: store.displayName, ownerID: store.connection?.hostId ?? "", selected: provider, savedRoute: providerRoute) }
+    private var providerPickerPreferences: NativeProviderPickerPreferences { .init(store.stateValue("providerPicker")) }
+    private var providerChoices: [NativeInferenceProviderChoice] { nativeInferenceProviderChoices(store.providerStatuses, ownerName: store.displayName, ownerID: store.connection?.hostId ?? "", selected: provider, savedRoute: providerRoute, preferences: providerPickerPreferences) }
     private var providerChoice: NativeInferenceProviderChoice? {
         if let choice = providerChoices.first(where: { $0.id == providerRoute && $0.provider == provider }) { return choice }
         if provider == "shared-llm", let source = store.providerStatuses[provider]?["models"].array.first(where: { $0["id"].string == model })?["sharedSource"], let choice = providerChoices.first(where: { $0.sourceHost == source["hostId"].string && $0.sourceProvider == source["providerId"].string }) { return choice }
@@ -247,6 +386,15 @@ struct NewChatView: View {
         if provider != "rehearsal" { Task { await store.loadModels(force: true, provider: provider) } }
     }) }
     private var providerName: String { nativeProviderName(provider) }
+    private var workspaceSelection: Binding<String> {
+        Binding(get: { workspace }, set: { value in
+            guard workspace != value else { return }
+            workspace = value
+            sourceOverride = false
+            applyWorkspaceDefaults()
+            project = lockedProjectID ?? store.projectCatalog.defaultProject(in: workspace)?["id"].string ?? ""
+        })
+    }
     private var promptField: some View {
         NativeNewChatPromptContent(draft: promptDraft) { text in
             NativeGrowingReplyEditor(text: text,
@@ -265,7 +413,10 @@ struct NewChatView: View {
                 Section("Conversation") {
                     if !internet { TextField("Chat name (optional)", text: $name).accessibilityIdentifier("new-chat-name") }
                     promptField
-                    if !internet {
+                    if !internet && providerChoices.isEmpty {
+                        Text("No providers are shown. Open Engine Room on \(store.displayName) to show a provider.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if !internet {
                         ComposerModelPicker(model: $model, effort: $effort, contextTier: $contextTier, serviceTier: $serviceTier,
                             provider: provider, catalogOverride: providerChoice?.catalog(store.providerStatuses[provider] ?? .null),
                             providerChoices: providerChoices, providerRoute: providerRouteBinding)
@@ -306,12 +457,17 @@ struct NewChatView: View {
                     if hasUnsupportedAttachment { Text("Remove files this provider does not accept before starting.").font(.caption).foregroundStyle(.orange) }
                 }
                 Section("Run on " + store.displayName) {
-                    Picker("Workspace", selection: $workspace) { ForEach(store.stateValue("context")["workspaces"].array, id: \.self) { Text($0["name"].string).tag($0["id"].string) } }.disabled(lockedWorkspaceID != nil)
+                    Picker("Workspace", selection: workspaceSelection) { ForEach(store.stateValue("context")["workspaces"].array, id: \.self) { Text($0["name"].string).tag($0["id"].string) } }.disabled(lockedWorkspaceID != nil || startIntent != .null)
                     if store.supportsProjects {
                         Picker("Project", selection: $project) { ForEach(store.projectCatalog.projects(in: workspace), id: \.self) { Text($0["name"].string).tag($0["id"].string) } }.disabled(lockedProjectID != nil).accessibilityIdentifier("new-chat-project")
                     }
                 }
-                if !internet && lockedWorkspaceID == nil { ContextSelection(selected: $selected, agent: $agent, includeDefaults: $includeDefaults, workspaceID: workspace) }
+                if !internet && lockedWorkspaceID == nil {
+                    sourceSelection
+                }
+                if !internet && lockedWorkspaceID != nil {
+                    Section { Button("Instructions, skills, agents & MCPs") { showSources = true } }
+                }
                 if let startProgress {
                     Section {
                         VStack(alignment: .leading, spacing: 4) {
@@ -328,19 +484,17 @@ struct NewChatView: View {
                                 ForEach(store.stateValue("providerStatuses").object.keys.sorted().filter { !["local-process", "rehearsal"].contains($0) }, id: \.self) { id in
                                     Button { searchWith(id) } label: { Text(nativeProviderName(id)).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity, minHeight: 44) }
                                         .buttonStyle(.bordered).accessibilityLabel("Search with " + nativeProviderName(id))
-                                        .disabled((!hasText && attachments.isEmpty && workspaceReferences.isEmpty) || sending || !store.connected)
+                                        .disabled((!hasText && attachments.isEmpty && workspaceReferences.isEmpty) || sending || refreshingContext || contextBlocksSend || !store.connected)
                                 }
                             }
                         }
                     }
                 }
-                if startIntent != .null { Section { Text("Start awaiting confirmation. Retry uses the same request and saved choices.").font(.caption) } }; if let error = store.error { Section { Text(error).foregroundStyle(.orange) } }
-            }.scrollDismissesKeyboard(.interactively).disabled(loading || sending || startIntent != .null).accessibilityIdentifier("new-chat-form").navigationTitle(internet ? "Internet Search" : "New chat").navigationBarTitleDisplayMode(.inline).toolbar {
+                if startIntent != .null && !retainedStartKnownStale { Section { Text("Start awaiting confirmation. Retry uses the same request and saved choices.").font(.caption) } }
+                if let error = store.error { Section { Text(error).foregroundStyle(.orange) } }
+            }.scrollDismissesKeyboard(.interactively).disabled(loading || sending || startIntent != .null && !retainedStartKnownStale).accessibilityIdentifier("new-chat-form").navigationTitle(internet ? "Internet Search" : "New chat").navigationBarTitleDisplayMode(.inline).toolbar {
                 ToolbarItem(placement: .cancellationAction) { HStack { if NativePhonePreview.enabled && onCancel != nil && lockedWorkspaceID == nil { NativeSidebarButton() }; Button("Cancel") { if let onCancel { onCancel() } else { dismiss() } } } }
                 ToolbarItem(placement: .confirmationAction) { if !internet || startIntent != .null { startButton } }
-            }
-            .onChange(of: workspace) { _, _ in
-                if !loading { applyWorkspaceDefaults(); project = lockedProjectID ?? store.projectCatalog.defaultProject(in: workspace)?["id"].string ?? "" }
             }
             .onChange(of: draftFields) { _, value in if !loading { promptDraft.persist(value) } }
             .task { await loadDraft() }
@@ -348,10 +502,29 @@ struct NewChatView: View {
                 guard !loading, lockedWorkspaceID != nil, draftKey.hasPrefix("chat-setup:") else { return }
                 let identity: [String: JSON] = ["kind": .string("setup"), "id": .string(String(draftKey.dropFirst(11))), "scope": .string(lockedProjectID == nil ? "workspace" : "project"), "scopeId": .string(lockedProjectID ?? lockedWorkspaceID ?? "")]
                 promptDraft.sync.activate(store: store, identity: identity, text: promptDraft.text) { value in
-                    if !sending && startIntent == .null { promptDraft.edit(value, fromOwner: true) }
+                    if !sending && (startIntent == .null || retainedStartKnownStale) { promptDraft.edit(value, fromOwner: true) }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { NativeDraftSyncStatus(sync: promptDraft.sync).padding(.horizontal) }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    contextRecoveryControls
+                    NativeDraftSyncStatus(sync: promptDraft.sync).padding(.horizontal)
+                }
+            }
+            .onChange(of: contextRecoveryMessage) { _, message in
+                if !message.isEmpty { AccessibilityNotification.Announcement(message).post() }
+            }
+            .sheet(isPresented: $showSources) {
+                NavigationStack {
+                    NativeForm {
+                        if !contextRecoveryMessage.isEmpty { Section { Text(contextRecoveryMessage).font(.footnote) } }
+                        sourceSelection
+                    }
+                        .navigationTitle("Chat context")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSources = false } } }
+                }
+            }
             .sheet(isPresented: $photoPicker) { NativePhotoSelection(limit: NativeAttachmentBudget.maxFiles - attachments.count) { results in photoPicker = false; if !results.isEmpty { Task { await importPhotos(results) } } } }
             .fileImporter(isPresented: $filePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in if case .success(let urls) = result { for url in urls { if !importFile(url) { break } } } else if case .failure(let error) = result { store.error = error.localizedDescription } }
             .nativeAttachmentViewer(item: $previewAttachment) { item in AttachmentPreview(attachment: item, siblings: attachments) { previewAttachment = nil } }
@@ -360,21 +533,21 @@ struct NewChatView: View {
         .nativeEditorSurface()
     }
     private var startButton: some View {
-        let cannotStart = loading || sending || !store.connected
+        let cannotStart = loading || sending || refreshingContext || contextBlocksSend || !store.connected
         let hasAttachments = !attachments.isEmpty || !workspaceReferences.isEmpty
-        let validOptions = !workspace.isEmpty && (provider == "rehearsal" || !model.isEmpty) && providerChoice?.available != false
+        let validOptions = !workspace.isEmpty && !provider.isEmpty && (provider == "rehearsal" || !model.isEmpty) && providerChoice?.available != false
         let validAttachments = missingAttachments.isEmpty && (attachments.isEmpty || attachmentsEnabled && !hasUnsupportedAttachment)
         return NativeNewChatSendControl(draft: promptDraft) { hasText in
             Button {
-                if startIntent != .null || !hasAttachments { start() } else { confirmAttachmentStart = true }
+                if startIntent != .null && !contextReadyToResend || !hasAttachments { start() } else { confirmAttachmentStart = true }
             } label: {
                 if sending { ProgressView() }
                 else {
                     Image(systemName: "arrow.up").font(.system(size: 19, weight: .semibold)).frame(width: 36, height: 36)
                         .background(NativeTheme.accent, in: Circle()).foregroundStyle(NativeTheme.background)
                 }
-            }.disabled(cannotStart || (startIntent == .null && ((!hasText && !hasAttachments) || !validOptions || !validAttachments)))
-                .accessibilityLabel(startIntent == .null ? "Send" : "Retry sending")
+            }.disabled(cannotStart || ((startIntent == .null || contextReadyToResend) && ((!hasText && !hasAttachments) || !validOptions || !validAttachments)))
+                .accessibilityLabel(startIntent == .null || contextReadyToResend ? "Send" : "Retry sending")
                 .accessibilityIdentifier("start-chat")
         }
     }
@@ -382,16 +555,22 @@ struct NewChatView: View {
     private func loadDraft() async {
         await store.refresh()
         guard !Task.isCancelled else { return }
-        workspace = store.stateValue("context")["defaultWorkspaceId"].string
+        workspace = lockedWorkspaceID ?? store.stateValue("context")["defaultWorkspaceId"].string
         let defaults = store.stateValue("defaults")
         provider = defaults["provider"].string; model = defaults["model"].string
         effort = defaults["reasoningEffort"].string; serviceTier = defaults["serviceTier"].string
         contextTier = defaults["contextTier"].string.isEmpty ? "default" : defaults["contextTier"].string
+        if !internet && !providerPickerPreferences.shows(provider, catalog: store.providerStatuses[provider] ?? .null) {
+            provider = ""; model = ""; effort = ""; contextTier = "default"; serviceTier = ""
+        }
         applyWorkspaceDefaults()
         if let saved = store.drafts[draftKey] { restore(saved) }
-        if let lockedWorkspaceID { workspace = lockedWorkspaceID; selected = []; agent = ""; includeDefaults = true }
+        if let lockedWorkspaceID {
+            workspace = lockedWorkspaceID
+            if !sourceOverride { applyWorkspaceDefaults() }
+        }
         project = lockedProjectID ?? (project.isEmpty ? store.projectCatalog.defaultProject(in: workspace)?["id"].string ?? "" : project)
-        if provider != "rehearsal" { await store.loadModels(provider: provider) }
+        if !provider.isEmpty && provider != "rehearsal" { await store.loadModels(provider: provider) }
         guard !Task.isCancelled else { return }
         promptDraft.activate(store: store, key: draftKey, fields: draftFields)
         loading = false
@@ -400,10 +579,15 @@ struct NewChatView: View {
         let defaults = store.stateValue("context")["workspaces"].array.first { $0["id"].string == workspace }?["defaults"] ?? .null
         selected = Set(defaults["selectedIds"].array.map(\.string)); agent = defaults["agentId"].string; includeDefaults = defaults["includeDefaults"] != .bool(false)
     }
-    private var draftFields: [String: JSON] { ["startIntent": startIntent, "project": .string(project), "name": .string(name), "providerRoute": .string(providerRoute), "provider": .string(provider), "model": .string(model), "effort": .string(effort), "contextTier": .string(contextTier), "serviceTier": .string(serviceTier), "workspace": .string(workspace), "selected": .array(selected.sorted().map(JSON.string)), "agent": .string(agent), "includeDefaults": .bool(includeDefaults)] }
-    private func restore(_ value: JSON) { providerRoute = value["providerRoute"].string; startIntent = value["startIntent"]; project = value["project"].string; name = value["name"].string; promptDraft.text = value["prompt"].string; provider = value["provider"].string; model = value["model"].string; effort = value["effort"].string; contextTier = value["contextTier"].string; serviceTier = value["serviceTier"].string; workspace = value["workspace"].string; selected = Set(value["selected"].array.map(\.string)); agent = value["agent"].string; includeDefaults = value["includeDefaults"] != .bool(false) }
+    private var draftFields: [String: JSON] { ["startIntent": startIntent, "project": .string(project), "name": .string(name), "providerRoute": .string(providerRoute), "provider": .string(provider), "model": .string(model), "effort": .string(effort), "contextTier": .string(contextTier), "serviceTier": .string(serviceTier), "workspace": .string(workspace), "selected": .array(selected.sorted().map(JSON.string)), "agent": .string(agent), "includeDefaults": .bool(includeDefaults), "sourceOverride": .bool(sourceOverride), "workspaceReferences": .array(workspaceReferences), "workspaceReferenceOwner": workspaceReferenceOwner.map(JSON.string) ?? .null] }
+    private func restore(_ value: JSON) { providerRoute = value["providerRoute"].string; startIntent = value["startIntent"]; project = value["project"].string; name = value["name"].string; promptDraft.text = value["prompt"].string; provider = value["provider"].string; model = value["model"].string; effort = value["effort"].string; contextTier = value["contextTier"].string; serviceTier = value["serviceTier"].string; workspace = value["workspace"].string; selected = Set(value["selected"].array.map(\.string)); agent = value["agent"].string; includeDefaults = value["includeDefaults"] != .bool(false); sourceOverride = value["sourceOverride"].bool; workspaceReferences = value["workspaceReferences"].array; workspaceReferenceOwner = value["workspaceReferenceOwner"] == .null ? nil : value["workspaceReferenceOwner"].string }
     private func start() {
-        guard !sending else { return }
+        guard !sending, !refreshingContext, !contextBlocksSend else { return }
+        if contextReadyToResend {
+            startIntent = .null
+            store.setDraft(recoveryKey, .null)
+            promptDraft.persist(draftFields)
+        }
         if startIntent == .null && promptDraft.sync.conflict != .null { store.error = "Choose which draft to use before sending. Both versions are retained."; return }
         if startIntent == .null && internet && store.stateValue("defaults")["internetSearches"][provider]["model"].string.isEmpty { store.error = "Configure Internet Search defaults for " + provider + " first."; return }
         guard startIntent != .null || missingAttachments.isEmpty else { store.error = "Remove or reattach the missing files before starting this chat."; return }
@@ -418,11 +602,16 @@ struct NewChatView: View {
                     let kind = lockedProjectID == nil ? "workspace" : "project", container = lockedProjectID ?? lockedWorkspaceID ?? ""
                     try await shared.confirmSetupRegistration(String(draftKey.dropFirst(11)), scope: kind + ":" + (store.connection?.hostId ?? "") + ":" + container, remote: store, kind: kind, id: container)
                 }
-                var ids = selected; if !agent.isEmpty { ids.insert(agent) }
-                var values: [String: JSON] = ["name": .string(name.trimmingCharacters(in: .whitespacesAndNewlines)), "prompt": .string(prompt), "provider": .string(provider), "model": .string(provider != "rehearsal" ? model : ""), "reasoningEffort": .string(effort), "contextTier": .string(contextTier), "serviceTier": .string(serviceTier), "workspaceId": .string(workspace), "selectedIds": .array(ids.sorted().map(JSON.string)), "agentId": .string(agent), "includeDefaults": .bool(includeDefaults)]
-                if internet { values = ["chatType": .string("internet"), "provider": .string(provider), "workspaceId": .string(workspace), "prompt": .string(prompt)] }
-                if lockedWorkspaceID != nil { values.removeValue(forKey: "selectedIds"); values.removeValue(forKey: "agentId"); values.removeValue(forKey: "includeDefaults") }
-                if store.supportsProjects && !project.isEmpty { values["projectId"] = .string(project) }
+                var values = sourceArguments
+                values["provider"] = .string(provider)
+                values["prompt"] = .string(prompt)
+                if !internet {
+                    values["name"] = .string(name.trimmingCharacters(in: .whitespacesAndNewlines))
+                    values["model"] = .string(provider != "rehearsal" ? model : "")
+                    values["reasoningEffort"] = .string(effort)
+                    values["contextTier"] = .string(contextTier)
+                    values["serviceTier"] = .string(serviceTier)
+                }
                 if lockedWorkspaceID != nil && draftKey.hasPrefix("chat-setup:") {
                     values["setupId"] = .string(String(draftKey.dropFirst(11))); values["setupScope"] = .string(lockedProjectID == nil ? "workspace" : "project"); values["setupScopeId"] = .string(lockedProjectID ?? lockedWorkspaceID ?? "")
                 }
@@ -444,11 +633,29 @@ struct NewChatView: View {
                     promptDraft.persist(draftFields)
                 }
                 let result = try await store.request("chat.start", startIntent["args"].object, requestID: startIntent["id"].string, issuedAt: startIntent["issuedAt"].string)
-                promptDraft.complete(); store.setDraft(draftKey + "-attachments", .null)
-                shared.draftAttachments[attachmentScope] = []; shared.draftMessageIDs[attachmentScope] = nil; shared.draftSessionIDs[attachmentScope] = nil
-                await store.refresh(); onStarted(result["runId"].string)
-            } catch { store.error = error.localizedDescription }
+                finishStart(result["runId"].string)
+            } catch {
+                let rejection = error as? RemoteError
+                let prefix = "Instructions changed. Refresh context before starting: "
+                if startIntent != .null, rejection?.code == "CHAT_CONTEXT_STALE" || error.localizedDescription.hasPrefix(prefix) {
+                    let typedName = rejection?.details["sourceName"].string ?? ""
+                    let name = typedName.isEmpty && error.localizedDescription.hasPrefix(prefix) ? String(error.localizedDescription.dropFirst(prefix.count)) : typedName
+                    let message = name.isEmpty ? error.localizedDescription : name + " changed on disk. Refresh context to load the latest instructions."
+                    store.setDraft(recoveryKey, .object(["phase": .string("stale"), "requestId": startIntent["id"], "proven": .bool(rejection?.code == "CHAT_CONTEXT_STALE"), "message": .string(message)]))
+                    store.error = nil
+                } else { store.error = error.localizedDescription }
+            }
         }
+    }
+    private func finishStart(_ runID: String) {
+        guard !runID.isEmpty else { store.error = "The owner did not return a chat ID. Check send status."; return }
+        promptDraft.complete()
+        store.setDraft(recoveryKey, .null)
+        store.setDraft(draftKey + "-attachments", .null)
+        shared.draftAttachments[attachmentScope] = []
+        shared.draftMessageIDs[attachmentScope] = nil
+        shared.draftSessionIDs[attachmentScope] = nil
+        Task { await store.refresh(); onStarted(runID) }
     }
     private func prepareStartAttachments() async throws -> (ids: [JSON], consentID: String) {
         var ids: [JSON] = [], claims: [JSON] = []
@@ -904,11 +1111,6 @@ struct ChatView: View {
             scrollFixtureControls
             Divider()
             if let documentNotice { HStack { ProgressView().controlSize(.small); Text(documentNotice).font(.caption); Spacer(); Button("Cancel") { documentTask?.cancel(); self.documentNotice = nil } }.padding(8).background(NativeTheme.surface) }
-            if !NativePhonePreview.enabled && !run["subagents"].array.isEmpty {
-                HStack { Spacer(); Button(selectedAgent == nil ? "Agents \(run["subagents"].array.count)" : "Parent conversation") {
-                    selectedAgent = selectedAgent == nil ? run["subagents"].array.first?["id"].string : nil
-                }.accessibilityIdentifier("chat-agents") }.padding(.horizontal)
-            }
             if selectedChild == "chat", let selectedAgent {
                 NativeSubagentConversation(parentID: id, summaries: run["subagents"].array, selected: Binding(get: { self.selectedAgent ?? selectedAgent }, set: { self.selectedAgent = $0 }))
             }
@@ -1089,6 +1291,11 @@ struct ChatView: View {
                     Button("Back to Chats", systemImage: "chevron.left", action: returnToChats).labelStyle(.iconOnly).accessibilityIdentifier("chat-back")
                 }
                 Text(run["title"].string.isEmpty ? "Conversation" : run["title"].string).font(.title3.bold()).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("chat-header-title")
+                if !NativePhonePreview.enabled, let first = run["subagents"].array.first {
+                    Button(selectedAgent == nil ? "Agents \(run["subagents"].array.count)" : "Parent conversation") {
+                        selectedAgent = selectedAgent == nil ? first["id"].string : nil
+                    }.font(.caption).lineLimit(1).padding(.horizontal, 6).frame(minHeight: 44).accessibilityIdentifier("chat-agents")
+                }
                 if !run["status"].string.isEmpty { Text(run["status"].string.replacingOccurrences(of: "_", with: " ").capitalized).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                 chatActions
             }
@@ -2407,6 +2614,7 @@ struct MessageView: View {
     @Environment(RemoteStore.self) var store
     @Environment(\.timeZone) private var timeZone
     @State private var height: CGFloat = 0
+    @State private var markdownReady = false
     @State private var renderVisibility = NativeMessageRenderVisibility()
     let role: String
     let text: String
@@ -2425,14 +2633,20 @@ struct MessageView: View {
     var searchKey = 0
     var renderViewport: NativeMessageRenderViewport? = nil
     var questionContent: AnyView? = nil
+    var rendersMarkdown = true
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack { Text(role.uppercased()).font(.caption2.weight(.bold)); Spacer(); if role != "user" && turn != .null { RuntimeTimerView(turns:[turn]) }; if let date = ProviderAllowance.date(timestamp) { Text(nativeTimestamp(date, timezone: timeZone.identifier)).font(.caption2).accessibilityIdentifier("message-timestamp") } }.foregroundStyle(.secondary)
             ZStack(alignment: .topLeading) {
-                if height == 0 { Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                if renderVisibility.isVisible {
-                    MarkdownView(text: text, runID: runID, store: store, height: $height, onDocumentLink: onDocumentLink, onResize: onResize, search: search, searchKey: searchKey).frame(height: max(height, 1)).opacity(height > 0 ? 1 : 0)
-                } else { Color.clear.frame(height: height) }
+                if rendersMarkdown && renderVisibility.isVisible {
+                    // Keep WebKit drawable during its first measurement. The native
+                    // fallback covers it until the renderer has a usable height.
+                    MarkdownView(text: text, runID: runID, store: store, height: $height, onDocumentLink: onDocumentLink, onResize: onResize, search: search, searchKey: searchKey, onRendered: { markdownReady = true })
+                        .frame(height: max(height, 1)).allowsHitTesting(markdownReady).accessibilityHidden(!markdownReady)
+                } else if rendersMarkdown { Color.clear.frame(height: height) }
+                if !markdownReady && (height == 0 || renderVisibility.isVisible) || !rendersMarkdown {
+                    Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
             }.frame(maxWidth: .infinity, alignment: .leading)
             ForEach(sentAttachments, id: \.self) { item in
                 let viewable = item["sha256"].string.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil && store.stateValue("capabilities").array.contains(.string("chat.attachments.view.v1"))
@@ -2454,7 +2668,8 @@ struct MessageView: View {
             renderViewport == nil ? geometry.frame(in: .global) : geometry.frame(in: .named("conversation-content"))
         } action: { frame in renderVisibility.updateFrame(frame) }
         .onAppear { renderVisibility.bind(renderViewport) }
-        .onDisappear { renderVisibility.detach() }
+        .onChange(of: renderVisibility.isVisible) { _, visible in if !visible { markdownReady = false } }
+        .onDisappear { renderVisibility.detach(); markdownReady = false }
         .sheet(isPresented: Binding(get: { referencePreview != nil }, set: { if !$0 { referencePreview = nil } })) {
             if let referencePreview, workspaceReferences.indices.contains(referencePreview) { NativeWorkspaceReferenceViewer(chatID: runID, item: workspaceReferences[referencePreview]).environment(store) }
         }
@@ -3192,55 +3407,141 @@ struct NativeRunFilesView: View {
 // Transcripts are read through the selected parent owner, never through a child
 // session file or another top-level conversation. Selection cancels old reads.
 private struct NativeSubagentConversation: View {
-    @Environment(RemoteStore.self) var store
     let parentID: String
     let summaries: [JSON]
     @Binding var selected: String
-    @State private var page: JSON = .null
-    @State private var error: String?
-    @State private var loading = false
-    private var revision: String { let summary = summaries.first { $0["id"].string == selected }; return (summary?["eventCount"].pretty ?? "") + ":" + (summary?["eventRevision"].pretty ?? "") + ":" + (summary?["status"].string ?? "") }
+    private var agent: JSON { summaries.first { $0["id"].string == selected } ?? .null }
+    private func name(_ summary: JSON) -> String { summary["name"].string.isEmpty ? "Agent" : summary["name"].string }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ScrollView(.horizontal) {
-                HStack { ForEach(summaries, id: \.self) { agent in
-                    Button((agent["name"].string.isEmpty ? "Agent" : agent["name"].string) + " · " + agent["status"].string) { selected = agent["id"].string }
-                        .buttonStyle(.bordered).tint(selected == agent["id"].string ? NativeTheme.accent : .secondary)
-                } }
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(summaries, id: \.self) { summary in
+                        Button { selected = summary["id"].string } label: {
+                            if selected == summary["id"].string { Label(name(summary), systemImage: "checkmark") }
+                            else { Text(name(summary)) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) { Text(name(agent)).font(.headline).lineLimit(1); Image(systemName: "chevron.up.chevron.down").font(.caption) }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }.accessibilityIdentifier("agent-transcript-picker")
+                Text(statusLabel(agent["status"].string)).font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
             }
-            Text("Read-only agent conversation").font(.caption).foregroundStyle(.secondary)
-            if loading { ProgressView() }
-            if let error { Text(error).foregroundStyle(.orange) }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if page["id"].string == selected && page["earlier"] != .null { Button("Earlier agent messages") { Task { await load(before: page["earlier"]) } } }
-                    if page["truncated"].bool { Text("Earlier detail is outside the retained agent journal.").font(.caption) }
-                    if !loading && page != .null && page["events"].array.isEmpty { Text("This provider has not exposed a transcript.") }
-                    if page["id"].string == selected {
-                        ForEach(page["liveMessages"].object.keys.sorted(), id: \.self) { key in
-                            VStack(alignment: .leading) { Text("Assistant · streaming").font(.caption); Text(page["liveMessages"][key].string).textSelection(.enabled) }
-                        }
+            .padding(.horizontal, 12)
+            NativeSubagentTranscriptView(parentID: parentID, agentID: selected, latestRevision: ["eventCount", "eventRevision", "status"].map { agent[$0].pretty }.joined(separator: ":"))
+                .id(selected)
+        }
+    }
+}
+
+private struct NativeSubagentTranscriptView: View {
+    @Environment(RemoteStore.self) var store
+    let parentID: String
+    let agentID: String
+    let latestRevision: String
+    @State private var transcript = NativeSubagentTranscript()
+    @State private var error: String?
+    @State private var earlierRequest: Int?
+    @State private var readingAnchor: String?
+    @State private var renderedStart: String?
+    @State private var followLatest = true
+    @State private var latestRequested = false
+    @State private var viewport = NativeScrollViewport()
+    @State private var renderViewport = NativeMessageRenderViewport()
+
+    var body: some View {
+        let rows = transcript.rows
+        let first = renderedStart.flatMap { id in rows.firstIndex { $0.id == id } } ?? max(0, rows.count - NativeHistoryWindow.pageCount)
+        ScrollViewReader { scroll in
+            VStack(spacing: 0) {
+                HStack {
+                    if first > 0 || transcript.earlier != nil {
+                        Button("Earlier messages", systemImage: "arrow.up") {
+                            followLatest = false
+                            latestRequested = false
+                            if first > 0 { renderedStart = rows[max(0, first - NativeHistoryWindow.olderPageCount)].id }
+                            else { earlierRequest = transcript.earlier }
+                        }.disabled(earlierRequest != nil).accessibilityIdentifier("agent-transcript-earlier")
                     }
-                    ForEach(Array((page["id"].string == selected ? page["events"].array : []).enumerated()), id: \.offset) { _, event in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(event["role"].string + " · " + event["at"].string).font(.caption).foregroundStyle(.secondary)
-                            Text(event["text"].string).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    if earlierRequest != nil { ProgressView().controlSize(.small).accessibilityLabel("Loading earlier messages") }
+                    Spacer()
+                    Button("Latest", systemImage: "arrow.down") {
+                        latestRequested = true
+                        followLatest = true
+                        readingAnchor = "agent-transcript-end"
+                        if let nativeScroll = viewport.scrollView, let snapshot = viewport.snapshot {
+                            nativeScroll.setContentOffset(CGPoint(x: nativeScroll.contentOffset.x, y: snapshot.maxOffset), animated: false)
                         }
+                        scroll.scrollTo("agent-transcript-end", anchor: .bottom)
+                    }.accessibilityIdentifier("agent-transcript-latest")
+                }.font(.caption).buttonStyle(.bordered).padding(.horizontal, 12).padding(.bottom, 8)
+                if let error { Text(error).font(.caption).foregroundStyle(.orange).padding(.horizontal, 12) }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if transcript.truncated { Text("Some earlier details are outside the retained agent journal.").font(.caption).foregroundStyle(.secondary) }
+                        if !transcript.loaded && error == nil { ProgressView().accessibilityLabel("Loading agent conversation") }
+                        if transcript.loaded && rows.isEmpty { Text("This provider has not exposed a transcript.").foregroundStyle(.secondary) }
+                        ForEach(rows.dropFirst(first)) { row in
+                            transcriptRow(row).id(row.id)
+                        }
+                        Color.clear.frame(height: 1).id("agent-transcript-end")
                     }
+                    .scrollTargetLayout()
+                    .padding(12)
+                    .coordinateSpace(name: "conversation-content")
+                    .background(NativeScrollProbe(command: nil, followBottom: followLatest, viewport: viewport, onSnapshot: { renderViewport.update($0) }, onInteraction: { reading in
+                        // A settled pan callback can arrive after Latest was tapped.
+                        // Only the start of a new gesture takes back scroll control.
+                        if reading { latestRequested = false; followLatest = false }
+                        else { followLatest = latestRequested || (viewport.snapshot?.atEnd ?? false) }
+                    }))
+                }.scrollPosition(id: $readingAnchor).accessibilityIdentifier("agent-transcript-scroll")
+                .onChange(of: transcript.loaded) { _, loaded in
+                    if loaded { scroll.scrollTo("agent-transcript-end", anchor: .bottom) }
+                }
+                .task(id: earlierRequest) {
+                    guard let before = earlierRequest else { return }
+                    await load(before: before)
+                    if !Task.isCancelled && earlierRequest == before { earlierRequest = nil }
                 }
             }
-        }.padding().task(id: parentID + ":" + selected + ":" + revision) { await load() }
+        }.task(id: latestRevision) { await load() }
     }
-    @MainActor private func load(before: JSON? = nil) async {
-        let agent = selected; loading = true; error = nil
+
+    @ViewBuilder private func transcriptRow(_ row: NativeSubagentTranscript.Row) -> some View {
+        if row.role == "tool" || row.tool != .null {
+            DisclosureGroup {
+                let output = row.tool["output"].string
+                let detail = [row.text, output == row.text ? "" : output, row.tool["error"].string].filter { !$0.isEmpty }
+                Text(detail.joined(separator: "\n\n"))
+                    .font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+            } label: {
+                Label(row.tool["summary"].string.isEmpty ? "Tool output" : row.tool["summary"].string, systemImage: "terminal").font(.caption.weight(.semibold))
+            }.padding(10).background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 8))
+        } else {
+            let role = row.streaming ? "assistant · streaming" : (row.role.isEmpty ? "system" : row.role)
+            MessageView(role: role, text: row.text, runID: parentID, timestamp: row.timestamp, renderViewport: renderViewport, rendersMarkdown: row.needsMarkdown)
+        }
+    }
+
+    @MainActor private func load(before: Int? = nil) async {
         do {
-            var args: [String: JSON] = ["id": .string(parentID), "agentId": .string(agent), "watch": .string("none")]
-            if let before { args["beforeEvent"] = before }
+            var args: [String: JSON] = ["id": .string(parentID), "agentId": .string(agentID)]
+            if let before { args["beforeEvent"] = .number(Double(before)) }
             let result = try await store.readChat(args)
-            guard !Task.isCancelled, agent == selected else { return }
-            guard result["id"].string == agent else { throw RemoteError(message: "This owner version does not provide agent transcripts.") }
-            page = result; loading = false
-        } catch { if !Task.isCancelled && agent == selected { self.error = error.localizedDescription; loading = false } }
+            guard !Task.isCancelled else { return }
+            guard result["id"].string == agentID else { throw RemoteError(message: "This owner version does not provide agent transcripts.") }
+            transcript.merge(result, older: before != nil)
+            let rows = transcript.rows
+            if before != nil || renderedStart != nil && !rows.contains(where: { $0.id == renderedStart }) {
+                renderedStart = rows.first?.id
+            } else if renderedStart == nil {
+                renderedStart = rows.suffix(NativeHistoryWindow.pageCount).first?.id
+            }
+            error = nil
+        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 }
 

@@ -15,6 +15,12 @@ purpose:build chat capturing destination updater defaults or explicit validated 
 Installation always uses a separate unassigned purpose:update chat with receiving-device defaults,
 whether initiated locally or from the controller. Preserve ordinary source/tool approvals.
 
+Include the [release storage instructions](docs/release-process.md#release-storage-for-build-and-upgrade-chats)
+in every dispatched build or upgrade chat, including unassigned coordinators. Use the destination
+owner’s private staging and the saved release-package permission for the named pairing. For source
+edits, reuse the designated build workspace’s grant to its editable checkout. If a step still
+needs local setup, identify the exact operation and computer.
+
 ## Named release workflow
 
 Follow [docs/release-process.md](docs/release-process.md) for every release. Resolve the current

@@ -244,7 +244,6 @@ struct TeamBrowserView: View {
         .background(NativeTheme.rail.ignoresSafeArea(edges: .bottom))
         .task(id: selectedID) {
             if let id = selectedID {
-                // Selecting an unloaded page recreates its view, as on desktop; hidden tabs stay unloaded.
                 // Unloaded pages keep navigation available; Load tab is the explicit residency action.
                 if tabID != nil, shared.selected(in: scope) != id { shared.select(id, in: scope, activateMainBrowser: false) }
                 shared.assignBrowserOwner(id, host: destinations.selected?.connection?.hostId)
@@ -540,6 +539,7 @@ struct BrowserHistoryFixture: View {
 // Observe the actual pressed anchor in an isolated script world so either menu
 // can offer the same link actions, including linked images and iframe links.
 @MainActor final class NativeLinkWebView: WKWebView {
+    var pageNavigation: NativeBrowserPageNavigation?
     var linkActions: ((URL) -> [UIMenuElement])?
     private(set) var pressedLink: URL?
     private(set) var pressedImage: URL?
@@ -599,6 +599,92 @@ struct BrowserHistoryFixture: View {
     }
 }
 
+/// WebKit keeps its navigation delegate weak. The resident page owns this delegate
+/// across tab switches so navigation policy and process recovery work off screen.
+@MainActor final class NativeBrowserPageNavigation: NSObject, WKNavigationDelegate {
+    private weak var shared: SharedAppStore?
+    private let id: String
+    private var activeNavigation: WKNavigation?
+    var onFinish: ((WKWebView) -> Void)?
+
+    init(shared: SharedAppStore, id: String) { self.shared = shared; self.id = id }
+
+    func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard shared?.isCurrentBrowserView(view, id: id) == true else { return }
+        activeNavigation = navigation
+    }
+    func webView(_ view: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        guard let shared, shared.isCurrentBrowserView(view, id: id), activeNavigation == nil || activeNavigation === navigation else { return }
+        shared.markBrowserRedirect(id, url: view.url)
+    }
+    func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+        activeNavigation = nil
+        shared?.browserContentTerminated(id, view: view)
+    }
+    func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let shared, shared.isCurrentBrowserView(view, id: id), let url = view.url,
+              activeNavigation == nil || activeNavigation === navigation else { return }
+        activeNavigation = navigation
+        onFinish?(view)
+        shared.restoreBrowserReadingPosition(id)
+        defer {
+            shared.captureBrowserPreview(id)
+            shared.scheduleBrowserPreview(id)
+        }
+        guard shared.browserSavedPages[id] == nil else { return }
+        shared.completeBrowserNavigation(url, title: view.title ?? url.host ?? "Browser", in: id, nativePosition: view.backForwardList.backList.count)
+        shared.captureBrowserPage(id)
+        Task { await shared.captureBrowserFavicon(id) }
+    }
+    private func failed(_ navigation: WKNavigation?, view: WKWebView, error: Error) {
+        guard let shared, shared.isCurrentBrowserView(view, id: id), (error as NSError).code != NSURLErrorCancelled,
+              activeNavigation == nil || activeNavigation === navigation else { return }
+        activeNavigation = navigation
+        shared.failBrowserNavigation(id, currentURL: view.url)
+    }
+    func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(navigation, view: view, error: error) }
+    func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(navigation, view: view, error: error) }
+    func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        guard let shared, shared.isCurrentBrowserView(view, id: id) else { decisionHandler(.cancel); return }
+        decisionHandler(response.canShowMIMEType ? .allow : shared.isIncognito(id) ? .cancel : .download)
+    }
+    private func handle(_ download: WKDownload, in view: WKWebView) {
+        guard let shared, shared.isCurrentBrowserView(view, id: id), !shared.isIncognito(id) else { download.cancel(); return }
+        shared.receiveDownload(download)
+    }
+    func webView(_ view: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { handle(download, in: view) }
+    func webView(_ view: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { handle(download, in: view) }
+    func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let shared, shared.isCurrentBrowserView(view, id: id),
+              let url = action.request.url, ["http", "https", "about"].contains(url.scheme) else { decisionHandler(.cancel); return }
+        if shared.browserSavedPages[id] != nil && action.navigationType == .linkActivated {
+            decisionHandler(.cancel); _ = shared.navigate(url, in: id); return
+        }
+        if shared.browserSavedPages[id] == nil && action.targetFrame?.isMainFrame == true {
+            shared.prepareBrowserLoad(url, in: id)
+            if action.navigationType == .backForward { shared.prepareBrowserHistoryNavigation(url, in: id) }
+        }
+        decisionHandler(action.shouldPerformDownload ? (shared.isIncognito(id) ? .cancel : .download) : .allow)
+    }
+}
+
+/// SwiftUI can dismantle an old host after the same page has moved to a new host.
+/// The host owns the presentation hierarchy. SharedAppStore owns the WebKit page.
+final class NativeBrowserHostView: UIView {
+    private(set) weak var page: WKWebView?
+
+    func mount(_ view: WKWebView) {
+        page = view
+        view.frame = bounds
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(view)
+    }
+    func unmount() {
+        if let page, page.superview === self { page.removeFromSuperview() }
+        page = nil
+    }
+}
+
 struct NativeBrowser: UIViewRepresentable {
     @EnvironmentObject var shared: SharedAppStore
     @EnvironmentObject var life: LifeStore
@@ -611,18 +697,28 @@ struct NativeBrowser: UIViewRepresentable {
     var onPinchChanged: ((CGFloat) -> Void)? = nil
     var onPinchEnded: ((Bool) -> Void)? = nil
     func makeCoordinator() -> Coordinator { Coordinator(shared: shared, life: life, destinations: destinations, id: tab.id, onOverview: onOverview) }
-    func makeUIView(context: Context) -> WKWebView { let view = shared.webView(tab); view.navigationDelegate = context.coordinator; view.uiDelegate = context.coordinator; context.coordinator.attachPinch(to: view); if pullToRefresh { context.coordinator.installRefresh(on: view) }; if let linkView = view as? NativeLinkWebView { linkView.linkActions = { [weak coordinator = context.coordinator, weak view] url in guard let coordinator, let view else { return [] }; return coordinator.linkMenuActions(url, in: view) } }; return view }
-    func updateUIView(_ view: WKWebView, context: Context) { context.coordinator.onOverview = onOverview; context.coordinator.onChromeToggle = onChromeToggle; context.coordinator.onChromeVisibility = onChromeVisibility; context.coordinator.onPinchChanged = onPinchChanged; context.coordinator.onPinchEnded = onPinchEnded }
-    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
-        if coordinator.shared.isCurrentBrowserView(view, id: coordinator.id) {
+    func makeUIView(context: Context) -> NativeBrowserHostView { NativeBrowserHostView() }
+    func updateUIView(_ host: NativeBrowserHostView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.onOverview = onOverview; coordinator.onChromeToggle = onChromeToggle
+        coordinator.onChromeVisibility = onChromeVisibility; coordinator.onPinchChanged = onPinchChanged; coordinator.onPinchEnded = onPinchEnded
+        if let view = host.page, view.superview != nil,
+           !(view is NativeLinkWebView) || shared.isCurrentBrowserView(view, id: tab.id) { return }
+        coordinator.detachPage()
+        let view = shared.webView(tab)
+        host.mount(view)
+        coordinator.attachPage(view, pullToRefresh: pullToRefresh)
+        shared.browserViewMounted(view, id: tab.id)
+    }
+    static func dismantleUIView(_ host: NativeBrowserHostView, coordinator: Coordinator) {
+        if let view = host.page, view.superview === host, coordinator.shared.isCurrentBrowserView(view, id: coordinator.id) {
             coordinator.shared.captureBrowserPreview(coordinator.id, leavingView: true)
         }
-        if view.navigationDelegate === coordinator { view.navigationDelegate = nil }
-        if view.uiDelegate === coordinator { view.uiDelegate = nil }
-        coordinator.detachRefresh(from: view)
-        coordinator.detachPinch()
+        coordinator.detachPage()
+        host.unmount()
+        coordinator.shared.scheduleBrowserPrune()
     }
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
+    @MainActor final class Coordinator: NSObject, WKUIDelegate, UIGestureRecognizerDelegate {
         let shared: SharedAppStore; let life: LifeStore; let destinations: DestinationStore; let id: String
         var onOverview: () -> Void
         var onChromeToggle: (() -> Void)?
@@ -638,8 +734,32 @@ struct NativeBrowser: UIViewRepresentable {
         private weak var view: WKWebView?
         private var beganAtMinimumZoom = false
         private var initialPageZoom: CGFloat?
-        private var activeNavigation: WKNavigation?
         private var refresh: UIRefreshControl?
+        func attachPage(_ view: WKWebView, pullToRefresh: Bool) {
+            view.uiDelegate = self
+            attachPinch(to: view)
+            if pullToRefresh { installRefresh(on: view) }
+            if let linkView = view as? NativeLinkWebView {
+                linkView.linkActions = { [weak self, weak view] url in
+                    guard let self, let view else { return [] }
+                    return self.linkMenuActions(url, in: view)
+                }
+                linkView.pageNavigation?.onFinish = { [weak self] view in self?.initialPageZoom = view.scrollView.zoomScale }
+            }
+        }
+        func detachPage() {
+            if let view {
+                if view.uiDelegate === self {
+                    view.uiDelegate = nil
+                    if let linkView = view as? NativeLinkWebView {
+                        linkView.linkActions = nil
+                        linkView.pageNavigation?.onFinish = nil
+                    }
+                }
+                detachRefresh(from: view)
+            }
+            detachPinch()
+        }
         func installRefresh(on view: WKWebView) {
             let control = UIRefreshControl()
             control.tintColor = UIColor(NativeTheme.accent)
@@ -761,36 +881,6 @@ struct NativeBrowser: UIViewRepresentable {
                 if source?.incognito == true { return actions.filter { element in guard let action = element as? UIAction else { return false }; return ["Open Link in Background Tab", "Open Link in Incognito Tab", "Copy Link"].contains(action.title) } }
                 return actions
         }
-        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { guard shared.isCurrentBrowserView(webView, id: id) else { return }; activeNavigation = navigation }
-        func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) { guard shared.isCurrentBrowserView(webView, id: id), activeNavigation == nil || activeNavigation === navigation else { return }; shared.markBrowserRedirect(id, url: webView.url) }
-        /// N11-25: iOS reclaims web content processes of background apps. Recover the same tab
-        /// (saved snapshot or live reload, keeping its reading position) instead of a blank page.
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { shared.browserContentTerminated(id, view: webView) }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard shared.isCurrentBrowserView(webView, id: id), let url = webView.url else { return }
-            if let activeNavigation, activeNavigation !== navigation { return }
-            activeNavigation = navigation
-            initialPageZoom = webView.scrollView.zoomScale
-            shared.restoreBrowserReadingPosition(id)
-            defer {
-                shared.captureBrowserPreview(id)
-                shared.scheduleBrowserPreview(id)
-            }
-            guard shared.browserSavedPages[id] == nil else { return }
-            shared.completeBrowserNavigation(url, title: webView.title ?? url.host ?? "Browser", in: id, nativePosition: webView.backForwardList.backList.count)
-            shared.captureBrowserPage(id)
-            Task { await shared.captureBrowserFavicon(id) }
-            if shared.browserTabs.first(where: { $0.id == id })?.profileId == "default" {
-                Task { await shared.record(url, title: webView.title ?? url.host ?? "Browser", life: life) }
-            }
-        }
-        private func failed(_ navigation: WKNavigation?, view: WKWebView, error: Error) { guard shared.isCurrentBrowserView(view, id: id) else { return }; if (error as NSError).code == NSURLErrorCancelled { return }; if let activeNavigation, activeNavigation !== navigation { return }; activeNavigation = navigation; shared.failBrowserNavigation(id, currentURL: view.url) }
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(navigation, view: webView, error: error) }
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(navigation, view: webView, error: error) }
-        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) { decisionHandler(navigationResponse.canShowMIMEType ? .allow : shared.isIncognito(id) ? .cancel : .download) }
-        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { if shared.isIncognito(id) { download.cancel() } else { shared.receiveDownload(download) } }
-        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { if shared.isIncognito(id) { download.cancel() } else { shared.receiveDownload(download) } }
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) { guard shared.isCurrentBrowserView(webView, id: id) else { decisionHandler(.cancel); return }; guard let url = navigationAction.request.url, ["http", "https", "about"].contains(url.scheme) else { decisionHandler(.cancel); return }; if shared.browserSavedPages[id] != nil && navigationAction.navigationType == .linkActivated { decisionHandler(.cancel); _ = shared.navigate(url, in: id); return }; if shared.browserSavedPages[id] == nil && navigationAction.targetFrame?.isMainFrame == true { shared.prepareBrowserLoad(url, in: id); if navigationAction.navigationType == .backForward { shared.prepareBrowserHistoryNavigation(url, in: id) } }; if navigationAction.shouldPerformDownload { decisionHandler(shared.isIncognito(id) ? .cancel : .download) } else { decisionHandler(.allow) } }
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { guard shared.isCurrentBrowserView(webView, id: id), let source = shared.browserTabs.first(where: { $0.id == id }),
             let url = navigationAction.request.url, ["http", "https"].contains(url.scheme) else { return nil }
             shared.open(url, title: url.host ?? "Browser", scope: source.scope, profileId: source.profileId,

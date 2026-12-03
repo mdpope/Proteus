@@ -66,6 +66,7 @@ struct MarkdownView: UIViewRepresentable {
     var onResize: () -> Void = {}
     var search: NativePageSearch? = nil
     var searchKey = 0
+    var onRendered: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> WKWebView {
@@ -92,6 +93,7 @@ struct MarkdownView: UIViewRepresentable {
         #if DEBUG
         NativeMarkdownDiagnostics.renderers.remove(ObjectIdentifier(web))
         #endif
+        coordinator.rendered = nil
         web.configuration.userContentController.removeScriptMessageHandler(forName: "markdown"); web.navigationDelegate = nil
         web.stopLoading(); web.loadHTMLString("", baseURL: nil)
     }
@@ -114,7 +116,10 @@ struct MarkdownView: UIViewRepresentable {
             // Measure the first render explicitly; later image/layout changes still use the bridge.
             web.callAsyncJavaScript("window.updateMarkdown(text); return document.body.getBoundingClientRect().height", arguments: ["text": text], in: nil, in: .page) { [weak self] result in
                 guard let self, self.rendered == text else { return }
-                if case .success(let value) = result, let height = value as? Double { self.resize(height) }
+                if case .success(let value) = result, let height = value as? Double, height > 1 {
+                    self.resize(height)
+                    self.parent.onRendered()
+                }
                 if case .failure = result { self.rendered = nil }
                 self.paint(web, force: true)
                 self.updateSearch(web)

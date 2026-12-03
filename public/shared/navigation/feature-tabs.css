@@ -2,7 +2,6 @@
 .feature-tab-bar{display:flex;align-items:stretch;flex-wrap:nowrap;gap:0;min-width:0;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;border-bottom:1px solid var(--proteus-line);background:var(--proteus-bg);margin:0 0 20px;padding:0;}
 .feature-tab-bar>a,.feature-tab-bar>button{display:flex;align-items:center;flex:none;white-space:nowrap;min-height:42px;margin:0;padding:9px 16px;border:0;border-right:1px solid var(--proteus-line);border-radius:0;background:transparent;color:var(--proteus-muted);font:inherit;text-decoration:none;}
 .feature-tab-bar>[aria-current=page],.feature-tab-bar>.active{background:var(--proteus-panel);color:var(--proteus-ink);box-shadow:inset 0 -2px var(--proteus-accent);}
-.feature-tab-bar>a:hover,.feature-tab-bar>button:hover{background:var(--proteus-control-hover);color:var(--proteus-ink);text-decoration:none;}
 .feature-tab-bar>:focus-visible{outline:2px solid var(--proteus-focus);outline-offset:-3px;}
 .feature-content-tab{display:flex;align-items:stretch;flex:none;border-right:1px solid var(--proteus-line);}
 .feature-content-tab>button{border:0;border-radius:0;background:transparent;color:var(--proteus-muted);min-height:42px;white-space:nowrap;}
@@ -20,7 +19,7 @@
 .feature-workspace-tabs .feature-content-tab.selected{background:var(--navigation-selected-tab-background);box-shadow:inset 0 calc(-1 * var(--navigation-tab-underline)) var(--proteus-accent);}
 .feature-workspace-tabs .feature-content-tab.selected>button[aria-current=page]{box-shadow:none;}
 .feature-workspace-tabs .tabclose{display:flex;align-items:center;justify-content:center;width:28px!important;min-width:28px;padding:0!important;opacity:.7;}
-.feature-workspace-tabs .tabclose:hover{opacity:1;background:var(--proteus-control-hover);}
+@media (any-hover: hover){.feature-workspace-tabs .tabclose:hover:not(:disabled,[aria-disabled=true]){opacity:1;}}
 .feature-workspace-tabs .tab-actions{display:flex;flex:none;align-items:stretch;gap:0;border-left:1px solid var(--proteus-line);}
 .feature-workspace-tabs .tab-actions>button,.feature-workspace-tabs summary{display:flex;align-items:center;justify-content:center;width:40px;height:40px;min-height:0;border:0;border-radius:0;margin:0;padding:0;background:transparent;color:var(--proteus-muted);}
 .feature-workspace-tabs .tab-add-menu{position:relative;}
@@ -57,11 +56,6 @@ body .feature-workspace-tabs .tab-actions svg{width:16px;height:16px;}
 body .feature-workspace-tabs .tabclose{font-size:18px;width:24px!important;min-width:24px;min-height:0;}
 .proteus-tab-hint{position:fixed;z-index:20000;pointer-events:none;box-sizing:border-box;max-width:min(360px,90vw);max-height:min(220px,calc(100vh - 16px));overflow:hidden;display:grid;gap:5px;padding:10px 12px;border:1px solid var(--proteus-line);border-radius:8px;background:var(--proteus-panel);color:var(--proteus-ink);box-shadow:0 8px 24px #0004;font-size:12px;line-height:1.5;overflow-wrap:anywhere;}
 .proteus-tab-hint span{font-size:11px;color:var(--proteus-muted);}
-/* Selection and closing have distinct, independently highlighted hit regions. */
-:is(#tabs,#chat-subtabs,#team-subtabs) :is([data-tab],[data-chat-subtab],[data-team-tab],[data-preview-page]):hover,
-.feature-content-tab>button:first-child:hover{background:var(--proteus-control-hover)!important;color:var(--proteus-ink)!important;}
-:is(#tabs,#chat-subtabs,#team-subtabs,.feature-tab-bar) :is(.tabclose,[data-chat-child-close],[data-team-close]):hover{background:color-mix(in srgb,var(--proteus-ink) 18%,var(--proteus-bg))!important;color:var(--proteus-ink)!important;}
-
 /* The same vector glyphs are used by root, project, chat and feature controls. */
 /* Fill existing hit regions; preserve strip heights and separator pseudo-elements. */
 body #tabs .tabitem{align-items:stretch;}

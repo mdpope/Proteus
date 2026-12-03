@@ -37,6 +37,7 @@ export class RemoteCommandStore {
         CREATE TRIGGER IF NOT EXISTS receipt_delete AFTER DELETE ON receipts BEGIN UPDATE totals SET records=records-1, bytes=bytes-old.bytes, pending=pending-old.pending WHERE id=1; END;
         CREATE TRIGGER IF NOT EXISTS receipt_update AFTER UPDATE ON receipts BEGIN UPDATE totals SET bytes=bytes+new.bytes-old.bytes, pending=pending+new.pending-old.pending WHERE id=1; END;`);
       this.get = this.db.prepare('SELECT r.digest,r.payload,e.compressed,e.hash,e.rawBytes FROM receipts r LEFT JOIN receipt_encoding e ON e.key=r.key WHERE r.key=?');
+      this.getMethod = this.db.prepare('SELECT method FROM receipt_methods WHERE key=?');
       this.insert = this.db.prepare('INSERT INTO receipts VALUES(?,?,?,?,?,?)');
       this.replace = this.db.prepare('UPDATE receipts SET pending=?,at=?,payload=?,bytes=? WHERE key=? AND digest=?');
       this.prune = this.db.prepare('DELETE FROM receipts WHERE pending=0 AND at<?');
@@ -105,7 +106,11 @@ export class RemoteCommandStore {
     });
     this.metrics.migrationRecords = migrationRecords; this.metrics.migrationBytes = migrationBytes;
   }
-  lookup(key) { const row=this.get.get(key);return row?this.decode(row):null; }
+  lookup(key, method) {
+    if (method !== undefined && this.getMethod.get(key)?.method !== method) return null;
+    const row = this.get.get(key);
+    return row ? this.decode(row) : null;
+  }
   claim(key, digest, issuedAt, now = Date.now(), method) {
     let prunedAt;
     const result = this.transaction(() => {

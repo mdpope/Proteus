@@ -13,6 +13,7 @@ import {mountWorkspaceTabs,reorderWorkspaceTabSiblings} from '../../../public/fe
 import {workspaceDeleteDialog} from '../../../public/features/workspaces/workspace-delete-dialog.js';
 import {chatLink} from '../../../public/features/chats/chat-links.js';
 import {openContextMenu} from './context-menu.js';
+import {launchLookupSearch} from './lookup-browser.js';
 import {renderWorkspaceList,mountWorkspaceConfiguration,mountWorkspaceApprovals,workspaceIcon} from '../../../public/features/workspaces/workspace-ui.js';
 import {browserTarget} from '../../../public/features/browser/browser-home.js';
 import {createScratchpadView} from '../../../public/features/scratchpad/scratchpad.js';
@@ -92,6 +93,20 @@ export function createWebWorkspaces(ui){
   if(change.event==='state'&&change.data?.context?.revision&&change.data.context.revision!==view.catalog?.revision){const context=await ui.request(ui.sessions.get(hostId),'context.get',{workspaceId:target.id});view.catalog=context;if(active===target){emit();ui.render();}}
  }
  async function mutateTabs(operations){const owner=active,view=record();if(!owner||!view)throw new Error('Open a workspace first.');const tabs=await request('tabs.mutate',{...ownerScope(),expectedRevision:view.tabs?.revision||0,operations});acceptTabs(view,tabs);persist();return view.tabs;}
+ function lookupOrigin(target){
+  const owner=active,snapshot=record();if(!owner||!snapshot)return null;
+  const source=target.closest('[data-workspace-child]')?.dataset.workspaceChild||snapshot.selected;
+  const valid=()=>active===owner&&(!source||visibleChildren(snapshot).some(tab=>tab.id===source));
+  return {valid,search:async url=>{
+   ui.preserve();
+   const id=crypto.randomUUID(),tabs=snapshot.tabs?.tabs||[],ids=tabs.map(tab=>tab.id);
+   const sourceTab=tabs.find(tab=>tab.id===source);
+   ids.splice(source?ids.indexOf(source)+1:0,0,id);
+   launchLookupSearch(url);
+   await mutateTabs([{action:'open',tab:{id,type:'browser',url,title:'Google Search',profileId:sourceTab?.profileId}},{action:'reorder',ids}]);
+   if(valid()){snapshot.selected=id;persist();ui.setView('workspaces');ui.render();}
+  }};
+ }
  async function navigateBrowser(tab,url,entry){const owner=active,view=record(),session=ui.sessions.get(owner.hostId);const tabs=await mutateBrowserNavigation((method,args)=>ui.request(session,method,args),{...ownerScope(),tab,revision:view.tabs?.revision||0,url,entry});acceptTabs(view,tabs);persist();if(active===owner)ui.render();}
  async function openChat(id,title){const row=projectRows().find(r=>r.id===id&&r.hostId===active?.hostId);if(projectEnabled()&&row?.projectId&&active.projectId!==row.projectId)await enter({...active,projectId:row.projectId},'chats');const owner=active,view=record();const existing=record()?.tabs?.tabs?.find(t=>t.type==='chat'&&t.chatId===id);if(!existing)await mutateTabs([{action:'open',tab:{id:'chat:'+id,type:'chat',chatId:id,title:title||'Chat'}}]);if(active!==owner)return;view.selected=existing?.id||'chat:'+id;persist();await ui.openChat(id,active.hostId,'conversation',{...active});emit();}
  async function sendChat(row){await enter({hostId:row.hostId,id:row.workspaceId,projectId:row.projectId,name:row.workspaceName});await openChat(row.id,row.title);}
@@ -302,5 +317,5 @@ export function createWebWorkspaces(ui){
  const pendingChats=new Set();
  async function adoptChat(run){if(!active)return;const member=membership(run);if(projectEnabled()&&member.projectId&&member.projectId!==active.projectId){await enter({...active,projectId:member.projectId},'chats');}const tab=record().tabs?.tabs?.find(t=>t.type==='chat'&&t.chatId===run.id);record().selected=tab?.id||'chat:'+run.id;if(!tab&&!pendingChats.has(run.id)){pendingChats.add(run.id);void attempt(async()=>{await mutateTabs([{action:'open',tab:{type:'chat',id:'chat:'+run.id,chatId:run.id,title:run.title||'Chat'}}]);ui.render();})().finally(()=>pendingChats.delete(run.id));}persist();emit();}
  document.addEventListener('proteus:workspace-close',event=>{if(active?.id===event.detail?.id&&active?.hostId===event.detail?.hostId){leave();ui.setView('workspaces');ui.render();}});
- return {get active(){return active;},get route(){return active?{...active,page:record()?.page,tab:record()?.selected}:null;},get profile(){return workspace();},get project(){return project();},refresh:sync,nearbyTab,openDocumentLocation,openReferenceFolder,retainSourceAfterChatMove,async openResource(id){const tab=viewTabs().find(tab=>tab.id===id);if(tab?.type==='workspace-file'){record().selected=id;ui.setView('workspaces');ui.render();}else if(tab)await manageTab('open',tab);},enter,leave,changed,restore,selectSetup(id){if(active){record().selected=id;persist();emit();}},selectChat(id){if(active){delete active.setupId;record().selected='chat:'+id;}},isChatCurrent(scope,id){return active?.hostId===scope.hostId&&active?.id===scope.id&&active?.projectId===scope.projectId&&record()?.selected==='chat:'+id;},render,nav,bindNav,openChat,sendChat,adoptChat,renderRecents,selectWorkspace,clear(){leaveScratchpad();scratchpads.clear();active=null;saved={recent:[],views:{}};localStorage.removeItem(key);renderRecents();}};
+ return {get active(){return active;},get route(){return active?{...active,page:record()?.page,tab:record()?.selected}:null;},get profile(){return workspace();},get project(){return project();},refresh:sync,nearbyTab,lookupOrigin,openDocumentLocation,openReferenceFolder,retainSourceAfterChatMove,async openResource(id){const tab=viewTabs().find(tab=>tab.id===id);if(tab?.type==='workspace-file'){record().selected=id;ui.setView('workspaces');ui.render();}else if(tab)await manageTab('open',tab);},enter,leave,changed,restore,selectSetup(id){if(active){record().selected=id;persist();emit();}},selectChat(id){if(active){delete active.setupId;record().selected='chat:'+id;}},isChatCurrent(scope,id){return active?.hostId===scope.hostId&&active?.id===scope.id&&active?.projectId===scope.projectId&&record()?.selected==='chat:'+id;},render,nav,bindNav,openChat,sendChat,adoptChat,renderRecents,selectWorkspace,clear(){leaveScratchpad();scratchpads.clear();active=null;saved={recent:[],views:{}};localStorage.removeItem(key);renderRecents();}};
 }

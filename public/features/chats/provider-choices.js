@@ -1,6 +1,29 @@
 const local=new Set(['mtplx','llama-cpp']);
-const names={copilot:'Copilot',codex:'Codex',claude:'Claude',openrouter:'OpenRouter',mtplx:'MTPLX','llama-cpp':'llama.cpp',rehearsal:'Local rehearsal'};
-export function inferenceProviderChoices(statuses={}, {ownerLabel='This computer',ownerId='',selected=''}={}) {
+const names={copilot:'Copilot',codex:'Codex',claude:'Claude',openrouter:'OpenRouter',deepseek:'DeepSeek',mtplx:'MTPLX','llama-cpp':'llama.cpp','shared-llm':'Shared local models',rehearsal:'Local rehearsal'};
+export const pickerProviderName=id=>names[id]||id;
+export const emptyProviderPicker='No providers are shown. Open Engine Room on this computer to show a provider.';
+
+export function providerPickerShows(provider, catalog, preferences) {
+  return !(Array.isArray(preferences?.hidden) && preferences.hidden.includes(provider)) && !(preferences?.hideUnconfigured===true &&
+    (catalog?.configured===false || catalog?.credentialConfigured===false || catalog?.authenticationRequired===true));
+}
+
+function inPickerOrder(items, providerId, preferences) {
+  if(!Array.isArray(preferences?.order) || !preferences.order.length)return items;
+  const positions=new Map(preferences.order.map((id,index)=>[id,index]));
+  return items.sort((first,second)=>(positions.get(providerId(first))??positions.size)-(positions.get(providerId(second))??positions.size));
+}
+
+export function providerPickerIDs(ids, statuses, preferences) {
+  return inPickerOrder(ids.filter(id=>providerPickerShows(id,statuses[id],preferences)),id=>id,preferences);
+}
+
+export function visiblePickerDefaults(defaults, statuses, preferences) {
+  if(!defaults.provider || providerPickerShows(defaults.provider,statuses[defaults.provider],preferences))return defaults;
+  return {...defaults,provider:'',model:'',reasoningMode:'',reasoningEffort:'',contextTier:'default',serviceTier:''};
+}
+
+export function inferenceProviderChoices(statuses={}, {ownerLabel='This computer',ownerId='',selected='',preferences}={}) {
   const choices=[];
   for(const [provider,catalog] of Object.entries(statuses)) {
     if(provider==='local-process'||provider==='shared-llm')continue;
@@ -21,7 +44,8 @@ export function inferenceProviderChoices(statuses={}, {ownerLabel='This computer
     const sharedChoice=selected==='shared-llm'||!!source;
     choices.push({id:selected,provider:sharedChoice?'shared-llm':selected,...source,label:sharedChoice?'Saved inference source · unavailable':selected+' · unavailable',available:false});
   }
-  return choices;
+  const visible=choices.filter(choice=>choice.id===selected || (selected==='shared-llm' && choice.provider===selected) || providerPickerShows(choice.provider,statuses[choice.provider],preferences));
+  return inPickerOrder(visible,choice=>choice.provider,preferences);
 }
 export function modelsForInferenceChoice(models=[],choice={}) {
   return choice.sourceHost?models.filter(model=>model.sharedSource?.hostId===choice.sourceHost&&model.sharedSource?.providerId===choice.sourceProvider):models;

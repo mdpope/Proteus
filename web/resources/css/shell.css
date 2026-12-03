@@ -15,7 +15,7 @@ body[data-browser-account] .account form button{font-size:12px;margin-top:12px;p
 .shell-workspace{min-width:0}.shell-tabs{height:49px;border-bottom:1px solid var(--proteus-line);display:flex;align-items:stretch;gap:3px;padding:0 16px;overflow-x:auto;background:var(--proteus-bg);position:sticky;top:0;z-index:5}
 .shell-tab{display:flex;align-items:stretch;flex-shrink:0;max-width:250px;border-bottom:2px solid transparent;cursor:pointer;padding:2px 0 0}.shell-tab.selected{border-bottom-color:var(--proteus-accent);background:#ffffff08}
 .shell-tab a{display:flex;align-items:center;padding:0 13px;color:var(--proteus-muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.shell-tab.selected a{color:var(--proteus-ink)}.shell-tab a:hover{text-decoration:none}
-.shell-tab .shell-tab-close{align-self:center;padding:4px 9px;background:transparent;border:0;border-radius:0;color:var(--proteus-muted);font-size:15px;font-weight:400}.shell-tab .shell-tab-close:hover{background:var(--proteus-control-hover);color:var(--proteus-ink)}
+.shell-tab .shell-tab-close{align-self:center;padding:4px 9px;background:transparent;border:0;border-radius:0;color:var(--proteus-muted);font-size:15px;font-weight:400}
 body[data-browser-account] .main{max-width:1500px;padding:36px 40px 60px}body[data-browser-account] .main:focus{outline:none}
 .shell-skip{position:fixed;left:245px;top:-100px;z-index:100;padding:10px;background:var(--proteus-accent);color:var(--proteus-accent-ink)}.shell-skip:focus{top:5px}
 body[data-browser-account] .sidebar #web-provider-usage{margin-top:auto;padding:14px 0}
@@ -58,12 +58,12 @@ body[data-browser-account] .sidebar .brand{display:none}body[data-browser-accoun
 .shell-tab.dragging{opacity:.5}.shell-tab.drop-target{outline:2px solid var(--proteus-accent);outline-offset:-2px}
 .proteus-context-menu{position:fixed;z-index:10000;min-width:170px;padding:5px;border:1px solid var(--proteus-line);border-radius:8px;background:var(--proteus-sidebar);box-shadow:0 12px 28px #0009}
 .proteus-context-menu button{display:block;width:100%;padding:8px 10px;text-align:left;background:transparent;border:0;border-radius:5px;color:var(--proteus-ink);font-size:12px}.proteus-context-menu button:hover,.proteus-context-menu button:focus-visible{background:var(--proteus-control-hover);outline:none}
-.shell-overview-button{flex:none;min-width:40px;height:39px;border:0;border-left:1px solid var(--proteus-line);border-radius:0;background:transparent;color:var(--proteus-muted);font-size:18px}.shell-overview-button:hover{color:var(--proteus-ink);background:var(--proteus-control-hover)}
+.shell-overview-button{flex:none;min-width:40px;height:39px;border:0;border-left:1px solid var(--proteus-line);border-radius:0;background:transparent;color:var(--proteus-muted);font-size:18px}
 .shell-overview{width:min(calc(100vw - 32px),1600px);height:calc(100dvh - 48px);max-height:calc(100dvh - 48px);overflow:auto;padding:20px;border:1px solid var(--proteus-line);border-radius:12px;background:var(--proteus-sidebar);color:var(--proteus-ink)}.shell-overview::backdrop{background:#000a}.shell-overview h2{margin:0 0 12px}.shell-overview section{display:grid;gap:4px;margin:16px 0;padding-top:10px;border-top:1px solid var(--proteus-line)}.shell-overview h3{margin:0 0 4px;font-size:14px}.shell-overview a,.shell-overview section button,.shell-overview>button{display:block;padding:8px 10px;border:0;border-radius:5px;text-align:left;background:transparent;color:var(--proteus-ink);font-size:13px;text-decoration:none}.shell-overview a:hover,.shell-overview button:hover{background:var(--proteus-control-hover)}
 .shell-tabbar .shell-tabs::-webkit-scrollbar{display:none}
 .shell-add-menu{position:relative;flex:none;min-width:50px;border-left:1px solid var(--proteus-line)}
 .shell-add-menu summary{display:grid;place-items:center;height:48px;cursor:pointer;list-style:none;color:var(--proteus-ink);font-size:23px}
-.shell-add-menu summary::-webkit-details-marker{display:none}.shell-add-menu summary:hover{background:var(--proteus-control-hover)}
+.shell-add-menu summary::-webkit-details-marker{display:none}
 .shell-add-options{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:190px;padding:6px;border:1px solid var(--proteus-line);border-radius:9px;background:var(--proteus-panel);box-shadow:0 12px 30px #0009;display:grid;gap:2px}
 .shell-add-options button{display:flex;align-items:center;gap:10px;width:100%;padding:9px;border:0;border-radius:5px;background:transparent;text-align:left;color:var(--proteus-ink);font-size:12px}
 .shell-add-options button:hover:not(:disabled){background:var(--proteus-control-hover)}.shell-add-options button:disabled{opacity:.55}

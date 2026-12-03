@@ -38,7 +38,7 @@ export class ModelCatalog {
         if (!this.reportConnection && (result.error || result.available === false)) throw new Error(result.error || 'Provider unavailable.');
         this.value = { ...result, models: uniqueModels(result.models), stale: false, attemptedAt: null, checkedAt: new Date(this.now()).toISOString(), refreshIntervalMs: this.ttl, error: null };
       } catch (error) {
-        this.value = { ...(this.value || { available: false, models: [], checkedAt: null }), ...(Array.isArray(reported?.sources)?{sources:reported.sources}:{}), ...(reported?.authenticationCommand ? { authenticationCommand: reported.authenticationCommand } : {}), stale: true, error: error.message, attemptedAt: new Date(this.now()).toISOString(), refreshIntervalMs: this.ttl };
+        this.value = { ...(this.value || { available: false, models: [], checkedAt: null }), ...(Array.isArray(reported?.sources)?{sources:reported.sources}:{}), ...(typeof reported?.configured==='boolean'?{configured:reported.configured}:{}), ...(reported?.authenticationCommand ? { authenticationCommand: reported.authenticationCommand } : {}), ...(reported?.authenticationRequired != null || this.value?.authenticationRequired != null ? { authenticationRequired: reported?.authenticationRequired === true } : {}), stale: true, error: error.message, attemptedAt: new Date(this.now()).toISOString(), refreshIntervalMs: this.ttl };
       }
       return this.value;
     })().finally(() => { this.pending = null; });

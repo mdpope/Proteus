@@ -6,6 +6,7 @@ import { Worker } from 'node:worker_threads';
 import { atomicJSON, readJSON, isWithin } from '../../shared/files.js';
 import { revision } from '../scheduling/schedules.js';
 import { agentMetadata } from '../chats/agent-tools.js';
+import { changedChatSource } from '../chats/new-chat-context.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const sourceFolders = profile => (profile.additionalDirectories || []).filter(folder => !profile.accessOnlyWorkingFolders?.includes(folder));
@@ -130,7 +131,7 @@ export class ContextStore {
     const profile = options.execution?this.executionScope(workspaceId,config):this.scope(workspaceId,config), roots = [profile.cwd,...sourceFolders(profile),...profile.libraryFolders,...profile.universalFolders];
     const excluded = exclusionMatcher(profile.discovery.exclusions,profile.discovery.inclusions);
     const localSource = entry => config.documents.some(doc => doc.path === entry.path) || config.workspaceFiles.includes(entry.path) || entry.roots.some(root => roots.includes(root) && !excluded(entry.path,root));
-    return { ...config, ...this.catalog, approvalProfiles: this.permissionStore?.get().workspaces.filter(item => item.workspaceId === profile.id) || [], entries: this.catalog.entries.filter(entry => config.documents.some(doc => doc.path === entry.path) || config.workspaceFiles.includes(entry.path) || entry.roots.some(root => roots.includes(root) && !excluded(entry.path,root)) || Object.hasOwn(config.modes,entry.id) || config.favorites.includes(entry.id) || (profile.defaults.selectedIds||[]).includes(entry.id)).map(entry => ({ ...entry, defaultMode: localSource(entry) ? entry.defaultMode : entry.kind === 'mcp' ? 'disabled' : 'available', mode: config.modes[entry.id] || (localSource(entry) ? entry.defaultMode : entry.kind === 'mcp' ? 'disabled' : 'available') })) };
+    return { ...config, ...this.catalog, approvalProfiles: this.permissionStore?.get().workspaces.filter(item => item.workspaceId === profile.id) || [], entries: this.catalog.entries.filter(entry => localSource(entry) || Object.hasOwn(config.modes,entry.id) || config.favorites.includes(entry.id) || (profile.defaults.selectedIds||[]).includes(entry.id) || profile.defaults.agentId === entry.id).map(entry => ({ ...entry, defaultMode: localSource(entry) ? entry.defaultMode : entry.kind === 'mcp' ? 'disabled' : 'available', mode: config.modes[entry.id] || (localSource(entry) ? entry.defaultMode : entry.kind === 'mcp' ? 'disabled' : 'available') })) };
   }
   save(value, expectedRevision, folderGrantReceipt) {
     if (this.config().revision !== expectedRevision) throw new Error('Workspace settings changed. Refresh before saving.');
@@ -269,21 +270,30 @@ export class ContextStore {
     this.mutate(config => { config.favorites = unique([...config.favorites, ...profile.favorites]); config.workspaces.push(profile); }, expectedRevision);
     return { ...this.get(id), copiedWorkspaceId:id };
   }
-  async refreshAsync(options = {}) {
-    if (this.refreshing) { await this.refreshing; return this.refreshAsync(options); }
-    this.refreshing = new Promise((resolve, reject) => {
+  async refreshAsync(options = {}, { coalesce = false } = {}) {
+    const key = coalesce ? revision(options) : null;
+    if (this.refreshing) {
+      if (key && this.refreshing.key === key) return this.refreshing.task;
+      await this.refreshing.task.catch(() => {});
+      return this.refreshAsync(options, { coalesce });
+    }
+    const task = new Promise((resolve, reject) => {
       const worker = new Worker(new URL('./context-worker.js', import.meta.url), { execArgv: [], workerData: { home: this.home, options } });
       worker.once('message', message => message.error ? reject(new Error(message.error)) : resolve(message.catalog));
       worker.once('error', reject); worker.once('exit', code => { if (code) reject(new Error('Folder discovery stopped unexpectedly.')); });
-    });
-    try { const catalog = await this.refreshing; this.catalog = catalog; return this.get(options.workspaceId); } finally { this.refreshing = null; }
+    }).then(catalog => { this.catalog = catalog; return this.get(options.workspaceId); }).finally(() => { this.refreshing = null; });
+    this.refreshing = { key, task };
+    return task;
   }
-  refresh({ workspaceId, root: selectedRoot, nestedMcp = false } = {}) {
+  refresh({ workspaceId, root: selectedRoot, relatedRoots = [], scanRoots, nestedMcp = false, expectedConfigRevision } = {}) {
     const config = this.config();
+    if (expectedConfigRevision && config.revision !== expectedConfigRevision) throw new Error('Source settings changed before scanning. Retry refresh.');
     const allRoots = workspaceId ? this.sourceRoots({ workspaces: [this.scope(workspaceId, config)] }) : this.sourceRoots(config);
     if(selectedRoot)selectedRoot=directory(selectedRoot);
     if (selectedRoot && !allRoots.includes(selectedRoot)) throw new Error('Choose a configured source folder.');
-    const roots = selectedRoot ? [selectedRoot] : allRoots;
+    if (scanRoots?.some(root => !allRoots.includes(root))) throw new Error('Choose configured source folders.');
+    const configuredRoots = new Set(this.sourceRoots(config));
+    const roots = selectedRoot ? [selectedRoot] : scanRoots || unique([...allRoots, ...relatedRoots.filter(root => configuredRoots.has(root))]);
     const discoveredMcp=[];
     const entries = new Map(); const errors = (this.catalog.errors || []).filter(error => !roots.some(root => error.path === root || error.path.startsWith(root + path.sep))); let visited = new Set(); let scanned = 0, policy, excluded;
     const rootStatus = { ...(this.catalog.rootStatus || {}) };
@@ -342,7 +352,7 @@ export class ContextStore {
       } catch (error) { errors.push({ path: source.file, message: error.message }); }
     }
     // Retain missing selected entries so disappearance cannot look like successful loading.
-    for (const previous of this.catalog?.entries || []) if (!entries.has(previous.id) && (config.workspaces.some(w => w.modes[previous.id] || w.favorites.includes(previous.id)))) entries.set(previous.id, { ...previous, missing: true });
+    for (const previous of this.catalog?.entries || []) if (!entries.has(previous.id) && config.workspaces.some(w => w.modes[previous.id] || w.favorites.includes(previous.id) || (w.defaults.selectedIds || []).includes(previous.id) || w.defaults.agentId === previous.id)) entries.set(previous.id, { ...previous, missing: true });
     this.catalog = { refreshedAt: new Date().toISOString(), rootStatus, entries: [...entries.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name)), errors };
     atomicJSON(this.catalogFile, this.catalog);
     return this.get();
@@ -373,29 +383,41 @@ export class ContextStore {
     const chosen = contextPlan(catalog, { workspace: { cwd, additionalDirectories: original.additionalDirectories }, selectedIds, agentId, includeDefaults }).entries;
     const records = [], changes = []; let total = 0;
     for (const entry of chosen) {
-      const availableRoots = entry.roots.map(availableDirectory).filter(Boolean);
-      const sourceFolderMissing = [...unavailableRoots].some(root => { const relative = path.relative(root, entry.path); return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)); });
-      if (entry.roots.length && (!availableRoots.length || sourceFolderMissing)) {
-        if (entry.id === agentId) throw new Error('The main agent folder is unavailable. Choose another main agent: ' + entry.name);
-        continue;
-      }
-      if (entry.missing) throw new Error('Selected source is missing: ' + entry.path);
-      if (entry.kind === 'agent' && entry.unsupportedAgentFields?.length) throw new Error('Agent is unavailable: ' + entry.name + '. ' + entry.unsupportedAgentFields.join('; '));
-      let record = { ...entry }; delete record.defaultMode;
-      if (entry.kind !== 'mcp') {
-        const text = autoRefreshSources ? readCapturedDocument(entry) : readDocument(entry.path);
-        const currentHash = hash(text);
-        if (currentHash !== entry.hash) {
-          if (!autoRefreshSources || !isRefreshableText(entry)) throw new Error('Instructions changed. Refresh context before starting: ' + entry.name);
-          record = refreshText(record, text, currentHash);
-          changes.push(sourceRevisionChange(entry, record));
+      try {
+        const availableRoots = entry.roots.map(availableDirectory).filter(Boolean);
+        const sourceFolderMissing = [...unavailableRoots].some(root => { const relative = path.relative(root, entry.path); return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)); });
+        if (entry.roots.length && (!availableRoots.length || sourceFolderMissing)) {
+          if (entry.id === agentId) throw new Error('The main agent folder is unavailable. Choose another main agent: ' + entry.name);
+          continue;
         }
-        total += Buffer.byteLength(text);
-        if (total > 300_000) throw new Error('Selected context exceeds 300 KB. Select fewer sources for this chat.');
-        record.content = text;
-      } else { record.canonicalSource=fs.realpathSync(entry.path);record.canonicalRoot=fs.realpathSync(entry.roots[0]);this.resolveMcp(record, false); }
-      records.push(record);
-      for (const root of availableRoots) if (!roots.includes(root)) roots.push(root);
+        if (entry.missing) throw new Error('Selected source is missing: ' + entry.path);
+        if (entry.kind === 'agent' && entry.unsupportedAgentFields?.length) throw new Error('Agent is unavailable: ' + entry.name + '. ' + entry.unsupportedAgentFields.join('; '));
+        let record = { ...entry }; delete record.defaultMode;
+        if (entry.kind !== 'mcp') {
+          const text = autoRefreshSources ? readCapturedDocument(entry) : readDocument(entry.path);
+          const currentHash = hash(text);
+          if (currentHash !== entry.hash) {
+            if (!autoRefreshSources || !isRefreshableText(entry)) throw changedChatSource(entry);
+            record = refreshText(record, text, currentHash);
+            changes.push(sourceRevisionChange(entry, record));
+          }
+          total += Buffer.byteLength(text);
+          if (total > 300_000) throw new Error('Selected context exceeds 300 KB. Select fewer sources for this chat.');
+          record.content = text;
+        } else {
+          record.canonicalSource = fs.realpathSync(entry.path); record.canonicalRoot = fs.realpathSync(entry.roots[0]);
+          this.resolveMcp(record, false);
+        }
+        records.push(record);
+        for (const root of availableRoots) if (!roots.includes(root)) roots.push(root);
+      } catch (error) {
+        if (error.code === 'MCP_DEFINITION_CHANGED') throw changedChatSource(entry);
+        // JSON parser errors can embed snippets of MCP definitions, including secrets.
+        const failure = error instanceof SyntaxError && entry.kind === 'mcp'
+          ? new Error('Cannot read the MCP definition for ' + entry.name + '.', { cause: error }) : error;
+        failure.details ??= { sourceId: entry.id, sourceName: entry.name };
+        throw failure;
+      }
     }
     if (agentId && records.find(e => e.id === agentId)?.agent?.userInvocable === false) throw new Error('This agent cannot be selected as the main agent.');
     if (agentId && !records.some(e => e.id === agentId && e.kind === 'agent')) throw new Error('Select the agent in this chat context first.');
@@ -433,7 +455,7 @@ export class ContextStore {
     if((record.canonicalSource&&this.mcpCanonicalPath(record.path)!==record.canonicalSource)||(record.canonicalRoot&&this.mcpCanonicalPath(record.roots[0])!==record.canonicalRoot))throw new Error('Selected MCP source or folder changed. Refresh this chat context: '+record.name);
     const data = this.mcpSourceDocument(record.path); const cfg = record.workspaceFile ? data.mcp || data.settings?.mcp || {} : data;
     const definition = (cfg.servers || cfg.mcpServers || {})[record.key];
-    if (!definition || revision(definition) !== record.hash) throw new Error('MCP definition changed. Refresh this chat context: ' + record.name);
+    if (!definition || revision(definition) !== record.hash) throw Object.assign(new Error('MCP definition changed. Refresh this chat context: ' + record.name), { code: 'MCP_DEFINITION_CHANGED' });
     const type = definition.type || 'stdio';
     const keys = ['http', 'sse'].includes(type) ? ['type', 'url', 'headers', 'tools', 'timeout'] : ['type', 'command', 'args', 'env', 'workingDirectory', 'tools', 'timeout'];
     const result = Object.fromEntries(Object.entries(definition).filter(([key]) => keys.includes(key))); result.type = type;

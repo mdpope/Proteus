@@ -1,3 +1,7 @@
+## Nov 30 — synchronize dormant project tabs
+
+The desktop matches an owner update against an index of the window’s local tab IDs. Multiple local views of one shared tab keep their relative order. An unloaded browser can receive a title, history change, move or close without starting its page. The sync also preserves local drag order if it changes while native tab calls are in flight.
+
 ## Nov 11 — file-root scope investigation
 
 Workspace Files resolves only the chosen workspace's configured primary, additional, library and
@@ -170,6 +174,10 @@ Hidden/closed/paused/moved or foreign-owner stale entries stop restoration witho
 recreating resources. Unit tests cover chat/browser chains and stale/cyclic records; actual
 desktop tests cover project/document return and a real restart. Existing legacy inactive browser
 selection, complete history and descriptor-identity remapping pass through three process launches.
+
+On iPad, the top-level workspace tab restores the owner-bound project and child selection or the
+last workspace page. Selecting the workspace name in the sidebar opens Projects. The existing
+project tab reconciliation selects an available view when the previous child is closed or hidden.
 
 ## October 22 — selected-scope desktop following
 

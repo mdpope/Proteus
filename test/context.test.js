@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ContextStore, parseJSONC } from '../src/services/workspaces/context.js';
+import { refreshChatDraftContext } from '../src/services/chats/new-chat-context.js';
 import { SettingsStore } from '../src/services/settings/settings.js';
 import { Engine } from '../src/engine.js';
 import { StandupStore } from '../src/services/tools/standup.js';
@@ -32,6 +33,84 @@ test('partial refresh rereads a shared source retained by another discovery root
  fs.writeFileSync(f.context.catalogFile,JSON.stringify(f.context.catalog));f.write(file,'Changed shared source');
  await f.context.refreshAsync({root:f.repo});
  const captured=f.context.capture({selectedIds:[entry.id],includeDefaults:false});assert.equal(captured.entries[0].content,'Changed shared source');assert.notEqual(captured.entries[0].hash,entry.hash);
+});
+test('New Chat refresh follows effective sources registered in another workspace without changing choices or permissions', async t => {
+  const f = fixture(t), workspaceId = f.context.config().defaultWorkspaceId;
+  const source = path.join(f.library, 'AGENTS.md'), agent = path.join(f.library, '.github/agents/check.agent.md');
+  f.write(source, '# Shared instruction\nOriginal');
+  f.write(agent, '---\nname: Review agent\n---\nOriginal');
+  f.context.mutate(config => {
+    config.workspaces.push({ ...structuredClone(config.workspaces[0]), id: 'other', name: 'Other Workspace', cwd: f.library });
+  }, f.context.config().revision);
+  const entry = f.context.get('other').entries.find(item => item.path === source);
+  const agentId = f.context.get('other').entries.find(item => item.path === agent).id;
+  const cases = [
+    { name: 'explicit favorite', defaults: {}, modes: {}, favorites: [entry.id], options: { selectedIds: [entry.id], includeDefaults: false } },
+    { name: 'saved selection', defaults: { selectedIds: [entry.id] }, modes: {}, favorites: [], options: {} },
+    { name: 'every chat', defaults: {}, modes: { [entry.id]: 'universal' }, favorites: [], options: {} },
+    { name: 'saved main agent', defaults: { agentId }, modes: {}, favorites: [], options: {} },
+  ];
+  for (const { name, defaults, modes, favorites, options } of cases) {
+    f.context.mutate(config => {
+      Object.assign(config.workspaces[0], { defaults, modes });
+      config.favorites = favorites;
+    }, f.context.config().revision);
+    const choices = { workspaceId, ...options }, before = fs.readFileSync(f.context.file);
+    const changed = defaults.agentId ? agent : source;
+    const content = `${defaults.agentId ? '---\nname: Review agent\n---' : '# Shared instruction'}\nRefresh through ${name}`;
+    f.write(changed, content);
+    assert.throws(() => f.context.capture(choices), { code: 'CHAT_CONTEXT_STALE' });
+    const [a, b] = await Promise.all([refreshChatDraftContext(f.context, () => choices), refreshChatDraftContext(f.context, () => choices)]);
+    assert.equal(a.refreshed, true, JSON.stringify(a.issues));
+    assert.deepEqual(a.issues, []);
+    assert.equal(a.catalog.refreshedAt, b.catalog.refreshedAt);
+    assert.equal(f.context.capture(choices).entries.find(item => item.path === changed).content, content);
+    assert.deepEqual(fs.readFileSync(f.context.file), before);
+  }
+});
+test('New Chat refresh names missing selections and rejects a still-stale result from a real partial scan', async t => {
+  const f = fixture(t), source = path.join(f.repo, 'AGENTS.md');
+  f.write(source, '# Check this source\nBefore');
+  fs.mkdirSync(path.join(f.repo, 'partial-folder'));
+  f.context.mutate(config => { config.discovery.maxFolders = 1; }, f.context.config().revision);
+  // Ensure a folder appears after the top-level instruction in the discovery
+  // order and simulate another local edit before the response is validated.
+  const refresh = f.context.refreshAsync.bind(f.context);
+  f.context.refreshAsync = async (...args) => {
+    await refresh(...args);
+    f.write(source, '# Check this source\nEdited during refresh');
+  };
+  const result = await refreshChatDraftContext(f.context, () => ({}));
+  assert.equal(result.refreshed, false);
+  assert.equal(result.catalog.rootStatus[f.repo].partial, true);
+  assert.equal(result.issues[0].code, 'CHAT_CONTEXT_STALE');
+  assert.equal(result.issues[0].sourceName, 'Check this source');
+  f.context.refreshAsync = refresh;
+  const entry = f.context.get().entries.find(item => item.path === source);
+  fs.unlinkSync(source);
+  const missing = await refreshChatDraftContext(f.context, () => ({ selectedIds: [entry.id] }));
+  assert.equal(missing.refreshed, false);
+  assert.equal(missing.issues[0].code, 'CONTEXT_SOURCE_UNAVAILABLE');
+  assert.equal(missing.issues[0].sourceName, 'Check this source');
+  assert.equal(missing.catalog.entries.find(item => item.id === entry.id).missing, true);
+});
+test('New Chat refresh preserves an already discovered alias across configured roots', async t => {
+  const f = fixture(t), targetRoot = path.join(f.home, 'target-root');
+  const target = path.join(targetRoot, 'instruction-text.md');
+  f.write(target, '# Aliased instruction\nOriginal');
+  fs.symlinkSync(target, path.join(f.library, 'alias.instructions.md'));
+  f.context.mutate(config => {
+    for (const [id, cwd] of [['alias', f.library], ['target', targetRoot]]) {
+      config.workspaces.push({ ...structuredClone(config.workspaces[0]), id, name: id, cwd });
+    }
+  }, f.context.config().revision);
+  const entry = f.context.get('alias').entries.find(item => item.path === target);
+  assert.deepEqual(entry.roots, [f.library]);
+  f.mode(entry, 'universal');
+  f.write(target, '# Aliased instruction\nFresh bytes');
+  const result = await refreshChatDraftContext(f.context, () => ({}));
+  assert.equal(result.refreshed, true, JSON.stringify(result.issues));
+  assert.equal(f.context.capture().entries.find(item => item.id === entry.id).content, '# Aliased instruction\nFresh bytes');
 });
 test('missing supplemental folders skip stale sources, preserve configuration and report chat warnings', async t => {
   const f = fixture(t);

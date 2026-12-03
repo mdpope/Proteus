@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Remote Desktop · Proteus design demo</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f7f8f4, #19241d); --rail: light-dark(#edf1e9, #1c281f);
+    --panel: light-dark(#fff, #233228); --raised: light-dark(#e3ebdd, #314235);
+    --ink: light-dark(#203024, #edf3eb); --muted: light-dark(#566653, #afc0b0);
+    --accent: light-dark(#3f652a, #c3e8a6); --on-accent: light-dark(#fff, #203219);
+    --line: light-dark(#cdd6c9, #405145); --alert: light-dark(#903e25, #ffb294);
+    font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink);
+  }
+  * { box-sizing: border-box } body { margin: 0; font-size: 15px }
+  button, select, input, textarea { font: inherit; color: inherit }
+  button { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 7px 12px; cursor: pointer }
+  button:hover:enabled { background: var(--raised); border-color: var(--accent) }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+  button:disabled { opacity: .52; cursor: default } button.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600 }
+  button.primary:hover:enabled { background: color-mix(in srgb, var(--accent) 82%, var(--panel)); color: var(--on-accent) }
+  button.quiet { background: transparent; border-color: transparent } button.danger { color: var(--alert) }
+  .shell { min-height: 100dvh; display: grid; grid-template-columns: 200px minmax(0,1fr) }
+  aside { display: flex; flex-direction: column; gap: 5px; background: var(--rail); border-right: 1px solid var(--line); padding: 20px 12px }
+  .brand { margin: 0 10px 22px; font-size: 22px; font-weight: 650 }
+  .mark { color: var(--accent); margin-right: 5px } .rail-group { font-size: 12px; font-weight: 600; color: var(--muted); margin: 22px 10px 4px }
+  aside button { text-align: left; border-color: transparent; background: transparent; padding: 10px }
+  aside button.selected { background: var(--raised); color: var(--accent) }
+  .indent { margin-left: 13px } .identity { margin: auto 10px 0; padding-top: 30px }
+  .desk { min-width: 0; position: relative } .strip { display: flex; align-items: stretch; border-bottom: 1px solid var(--line); background: var(--rail); min-height: 42px }
+  .strip-list { display: flex; overflow-x: auto; scrollbar-width: thin; flex: 1; min-width: 0 }
+  .tab { display: inline-flex; flex: none; border-right: 1px solid var(--line); align-items: stretch }
+  .tab button, .strip>.plus { background: transparent; border: 0; border-radius: 0; white-space: nowrap }
+  .tab.current { background: var(--raised); box-shadow: inset 0 -2px var(--accent) } .tab.current button:first-child { color: var(--accent) }
+  .tab .close { padding: 0 8px; color: var(--muted) } .plus { min-width: 44px; font-size: 21px }
+  main { max-width: 1120px; margin: auto; padding: clamp(18px, 3.6vw, 46px) }
+  .crumb, .muted, small { color: var(--muted) } .crumb { margin: 0 0 12px; font-size: 13px }
+  .head, .tools, .row, .row-end { display: flex; gap: 12px; align-items: center }
+  .head { justify-content: space-between; flex-wrap: wrap; margin-bottom: 24px } .tools, .row-end { flex-wrap: wrap; gap: 8px }
+  h1 { font-size: clamp(24px, 3vw, 32px); margin: 0; letter-spacing: -.035em } h2 { font-size: 17px; margin: 0 0 8px }
+  h3 { font-size: 16px; margin: 0 } p { line-height: 1.5 } small { font-size: 12px }
+  section + section { margin-top: 27px } .group { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden }
+  .row { padding: 13px 16px; min-height: 62px } .row + .row { border-top: 1px solid var(--line) }
+  .grow { flex: 1; min-width: 0; overflow-wrap: anywhere } .grow small { display: block; margin-top: 3px }
+  .device-icon { font-size: 23px; color: var(--muted); width: 31px; text-align: center }
+  .status { color: var(--muted); font-size: 12px; white-space: nowrap } .online::before { content: '●'; color: var(--accent); margin-right: 5px }
+  .pad { padding: 18px } .notice { border-left: 3px solid var(--accent); padding: 5px 12px; margin: 14px 0 }
+  .page-form { display: grid; gap: 12px; max-width: 600px } label.field { display: grid; gap: 5px }
+  input:not([type=checkbox]), textarea, select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; width: 100% }
+  textarea { min-height: 120px; resize: vertical } input[type=checkbox] { accent-color: var(--accent) }
+  label.check { display: flex; gap: 8px; align-items: start } label.check input { margin-top: 4px }
+  dialog { width: min(490px, calc(100vw - 32px)); max-height: 85dvh; overflow: auto; background: var(--panel); color: var(--ink); padding: 22px; border: 1px solid var(--line); border-radius: 14px }
+  dialog::backdrop { background: #10191399 } dialog .tools { margin-top: 18px } dialog input, dialog select { margin-bottom: 8px }
+  .menu-list { display: grid; gap: 6px; margin-top: 12px } .menu-list button { text-align: left }
+  .viewer-main { max-width: none; padding: 18px } .viewer-tools { justify-content: space-between; margin: 0 0 12px; align-items: start; flex-wrap: wrap }
+  .viewer-tools h1 { font-size: 21px } .display { background: var(--rail); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; min-height: min(54dvh, 520px); display: flex; flex-direction: column }
+  .os-bar { padding: 7px 13px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); background: var(--panel) }
+  .screen-area { flex: 1; padding: clamp(15px, 5vw, 72px); background: linear-gradient(135deg,var(--raised),var(--rail) 68%) }
+  .os-window { max-width: 535px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin: auto; overflow: hidden }
+  .os-title { background: var(--raised); border-bottom: 1px solid var(--line); padding: 8px 14px; font-size: 13px }
+  .os-content { padding: 18px } .os-content p { margin: 7px 0 18px }
+  .full aside, .full header { display: none } .shell.full { grid-template-columns: minmax(0,1fr) }
+  .full .viewer-main { display: flex; flex-direction: column; min-height: 100dvh } .full .display { flex: 1 }
+  .announcement { margin: 8px 16px; color: var(--accent); min-height: 1em; font-size: 13px } [hidden] { display:none !important }
+  @media(max-width: 760px) {
+    .shell { grid-template-columns: minmax(0,1fr) } aside { flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--line); padding: 6px; gap: 2px }
+    aside .brand, aside .identity, aside .rail-group, aside .home-nav { display:none } aside button { font-size: 13px; padding: 7px } .indent { margin-left: 0 }
+    .device-icon { display: none } .row { flex-wrap: wrap; padding: 12px; gap: 8px } .row .grow { min-width: min(125px,100%) }
+    .device .status { display: none } .head { gap: 10px; margin-bottom: 16px } .viewer-main { padding: 12px }
+  }
+  @media(pointer:coarse) { button, select, input:not([type=checkbox]) { min-height: 44px } input, select, textarea { font-size: 16px } }
+</style>
+</head>
+<body>
+<div class="shell" id="remote-desktop-demo">
+  <aside aria-label="Sidebar">
+    <div class="brand"><span class="mark" aria-hidden="true">↗</span>Proteus</div>
+    <button class="home-nav" data-space="app">Home</button>
+    <button data-space="remote">Remote Desktop</button>
+    <div class="rail-group">Workspaces</div>
+    <button data-space="workspace">Support workspace</button>
+    <button class="indent" data-space="project">Service desk project</button>
+    <div class="identity"><strong>Morgan Lee</strong><br><small>Life account · Design demo</small></div>
+  </aside>
+  <div class="desk">
+    <header><nav id="top" class="strip" aria-label="Application tabs"></nav><nav id="sub" class="strip" aria-label="Container tabs"></nav></header>
+    <main id="page"></main><p class="announcement" id="message" role="status"></p>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
+</div>
+<script>
+'use strict';
+// An offline interaction study. Every person, grant, endpoint and screen below is simulated.
+const root = document.getElementById('remote-desktop-demo');
+const page = document.getElementById('page');
+const dialog = document.getElementById('dialog');
+const message = document.getElementById('message');
+const technician = 'Morgan Lee';
+const operatorEmail = 'morgan@example.org';
+const fixtureRecipients = new Set([operatorEmail, 'jordan@example.org', 'casey@example.org']);
+const computers = [
+  { id: 'linux', name: 'Linux laptop', os: 'Linux · X11', owner: 'Morgan Lee', policy: 'managed', online: true },
+  { id: 'office', name: 'Office PC', os: 'Windows', owner: 'Sam Patel', policy: 'managed', online: true },
+  { id: 'studio', name: 'Studio Mac', os: 'macOS', owner: 'Riley Chen', policy: 'ask', online: true },
+  { id: 'field', name: 'Field laptop', os: 'Windows', owner: 'Riley Chen', policy: 'ask', online: false, lastSeen: 'yesterday' },
+  { id: 'workshop', name: 'Workshop PC', os: 'Windows', owner: 'Casey Hall', policy: 'ask', online: true, unlisted: true }
+];
+const places = {
+  app: { name: 'Application', tabs: [{ id: 'home', kind: 'home', title: 'Home' }], selected: 'home' },
+  remote: { name: 'Remote Desktop', tabs: [{ id: 'computers', kind: 'computers', title: 'Computers' }, { id: 'settings', kind: 'settings', title: 'Configuration' }], selected: 'computers' },
+  workspace: { name: 'Support workspace', tabs: [{ id: 'projects', kind: 'projects', title: 'Projects' }], selected: 'projects' },
+  project: { name: 'Service desk', tabs: [{ id: 'chat', kind: 'chat', title: 'Support chat' }], selected: 'chat' }
+};
+const config = { life: 'https://life.example.org', support: 'https://assist.example.net' };
+for (const c of computers) {
+  c.appState = 'running'; c.service = 'running';
+  c.grants = new Map(c.unlisted ? [] : [[operatorEmail, c.policy === 'managed' ? 'managed' : 'request']]);
+  c.invitations = [];
+}
+let space = 'remote', workspacePlace = 'workspace', nextID = 1, full = false, modal = null;
+const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
+const machine = id => computers.find(c => c.id === id);
+const serviceUp = c => c.online && !c.disabled && c.service === 'running';
+const managedAccess = c => c.policy === 'managed' && c.grants.get(operatorEmail) === 'managed';
+const reachable = c => serviceUp(c) && c.grants.has(operatorEmail) && (c.appState === 'running' || managedAccess(c));
+const accessLabel = scope => scope === 'managed' ? 'Manage remotely' : 'Request a support session';
+const current = () => places[space].tabs.find(t => t.id === places[space].selected);
+const allTabs = () => Object.values(places).flatMap(p => p.tabs);
+const pendingTabs = () => allTabs().filter(t => t.state === 'pending' || t.agent === 'pending');
+const announce = text => { message.textContent = text; };
+function button(action, label, value = '', cls = '') {
+  return '<button type="button" data-action="' + action + '" data-value="' + esc(value) + '" class="' + cls + '">' + esc(label) + '</button>';
+}
+function head(title, actions = '') {
+  return '<p class="crumb">' + esc(places[space].name) + ' &nbsp;/&nbsp; Design demo</p><div class="head"><h1>' + esc(title) + '</h1><div class="tools">' + actions + '</div></div>';
+}
+function trail(tab) { return Object.entries(places).find(([, p]) => p.tabs.includes(tab))[0]; }
+function go(place, id) {
+  space = place; if (id) places[place].selected = id;
+  if (place === 'workspace' || place === 'project') workspacePlace = place;
+  full = false; announce(''); render();
+}
+function add(place, kind, title) {
+  const tab = { id: 'view-' + nextID++, kind, title }; places[place].tabs.push(tab);
+  return tab;
+}
+function tabNode(title, action, value, on, closable = false) {
+  return '<span class="tab' + (on ? ' current' : '') + '"><button type="button" data-action="' + action + '" data-value="' + esc(value) + '"' + (on ? ' aria-current="page"' : '') + '>' + esc(title) + '</button>' +
+    (closable ? '<button class="close" data-action="close" data-value="' + esc(value) + '" aria-label="Close ' + esc(title) + '">×</button>' : '') + '</span>';
+}
+function drawStrip(node, tabs, dest) {
+  node.innerHTML = '<div class="strip-list">' + tabs + '</div><button class="plus" data-action="new" data-value="' + dest + '" aria-label="New tab in ' + esc(places[dest].name) + '">+</button>';
+  node.querySelector('.current')?.scrollIntoView({block:'nearest', inline:'nearest'});
+}
+function renderNav() {
+  root.classList.toggle('full', full);
+  root.querySelectorAll('[data-space]').forEach(el => el.classList.toggle('selected', el.dataset.space === space));
+  const top = tabNode('Remote Desktop','place','remote',space === 'remote') +
+    tabNode('Support workspace','place',workspacePlace,space === 'workspace' || space === 'project') +
+    places.app.tabs.map(t => tabNode(t.title,'select',t.id,space === 'app' && current() === t,t.id !== 'home')).join('');
+  drawStrip(document.getElementById('top'), top, 'app');
+  const sub = document.getElementById('sub'); sub.hidden = space === 'app';
+  if (!sub.hidden) drawStrip(sub, places[space].tabs.map(t => tabNode(t.title,'select',t.id,current() === t,t.id.startsWith('view-'))).join(''), space);
+}
+function machineRows(items) {
+  if (!items.length) return '<div class="pad muted">No computers in this list.</div>';
+  return items.map(c => '<div class="row device" data-device="' + c.id + '"><span class="device-icon" aria-hidden="true">▣</span><div class="grow"><strong>' + esc(c.name) +
+    '</strong><small>' + esc(c.os + ' · ' + c.owner + (c.appState === 'recovering' ? ' · App recovery' : c.lastSeen ? ' · Last seen ' + c.lastSeen : '')) + '</small></div><span class="status ' + (reachable(c) ? 'online' : '') + '">' +
+    (reachable(c) ? 'Online' : c.online ? 'Unavailable' : 'Offline') + '</span>' + (reachable(c) ? button('connect', managedAccess(c) ? 'Connect' : 'Request access', c.id, managedAccess(c) ? 'primary' : '') : '<button disabled>Connect</button>') + '</div>').join('');
+}
+function fleet(picker) {
+  const visible = computers.filter(c => c.grants.has(operatorEmail));
+  let html = head(picker ? 'Choose a computer' : 'Computers', button('invite','Ask a Life user') + (picker ? button('settings','Configuration') : ''));
+  for (const managed of [true, false]) html += '<section><h2>' + (managed ? 'Managed computers' : 'Ask each time') + '</h2><div class="group">' + machineRows(visible.filter(c => managedAccess(c) === managed)) + '</div></section>';
+  const pending = pendingTabs();
+  if (!picker && pending.length) html += '<section><h2>Access requests</h2><div class="group">' + pending.map(t => '<div class="row"><div class="grow">' + esc(t.title) + '<small>Awaiting ' + esc(owner(t)) + (t.agent === 'pending' ? ' · Agent access' : ' · Technician access') + '</small></div>' + button('jump','Open request',t.id) + '</div>').join('') + '</div></section>';
+  return html;
+}
+function settings() {
+  return head('Configuration') + '<section><h2>Deployment</h2><form class="group pad page-form" id="deployment-form">' +
+    '<label class="field">Life server<input type="url" name="life" required value="' + esc(config.life) + '"></label>' +
+    '<label class="field">MeshCentral service<input type="url" name="support" required value="' + esc(config.support) + '"></label>' +
+    '<small>Example addresses. Changes apply only to this demo.</small><div><button type="submit">Save addresses</button></div></form></section>' +
+    '<section><h2>Endpoint previews</h2><p class="muted">Try each computer’s local settings and system tray as its owner.</p><div class="group">' + computers.filter(c => !c.unlisted).map(c => '<div class="row"><div class="grow"><strong>' + esc(c.name) + '</strong><small>' +
+      esc(c.owner) + ' · ' + (c.disabled ? 'Feature off' : 'Feature on · Service ' + c.service) + '</small></div>' +
+      (c.appState === 'running' ? button('owner','Owner settings',c.id) : '') + button('tray',c.appState === 'running' ? 'System tray' : 'Endpoint status',c.id) + '</div>').join('') + '</div></section>' +
+    '<section><h2>Recipient preview</h2>' + button('inbox','Open a sample Life inbox') + '</section>';
+}
+function owner(t) { return t.device ? machine(t.device).owner : t.recipient || 'Casey Hall'; }
+function openComputer(id, fromChat = false) {
+  const c = machine(id); if (!reachable(c)) { announce('This computer is unavailable for this session.'); return; }
+  let t = current();
+  if (t.kind !== 'picker') {
+    t = places[space].tabs.find(v => v.device === id && ['live','request','pending'].includes(v.state)) || add(space,'session',c.name);
+    if (t.state) { go(space,t.id); return; }
+  }
+  Object.assign(t, {kind:'session', title:c.name, device:id, state:managedAccess(c) ? 'live' : 'request', agent:'off', askedByChat:fromChat && !managedAccess(c), app:'System information', namedGrant:managedAccess(c)});
+  go(space,t.id);
+  if (fromChat) announce(managedAccess(c) ? 'Opened beside Support chat under the technician’s managed access.' : 'The session request will identify Support chat to the owner.');
+}
+function session(t) {
+  if (t.state === 'live') return viewer(t);
+  const c = machine(t.device), person = owner(t);
+  let html = head(t.title);
+  if (t.state === 'request') return html + '<section class="group pad"><h2>Request access from ' + esc(person) + '</h2><p>' + (c?.disabled ? 'Sharing is off. Ask the owner to enable the access below.' : 'Ask to see the screen and use the keyboard and mouse.') + '</p><form class="page-form" id="access-form"><label class="field">Access requested<select name="mode"><option value="once">One session</option><option value="managed">Ongoing remote management</option></select></label><div><button class="primary" type="submit">Send request</button></div></form></section>';
+  if (t.state === 'pending') return html + '<section class="group pad"><h2>Waiting for ' + esc(person) + '</h2><p>' + (t.mode === 'managed' ? 'Ongoing remote management' : 'One session') + ' requested by ' + technician + '. The recipient can approve or decline.</p><div class="tools">' +
+    button('review','Preview recipient decision',t.id,'primary') + button('cancel-request','Withdraw request',t.id) + '</div></section>';
+  return html + '<section class="group pad"><h2>' + esc(t.outcome || 'Disconnected') + '</h2><p>Screen and input access have ended.</p>' +
+    (c && reachable(c) ? button('again',managedAccess(c) ? 'Connect again' : 'Request a new session',c.id) : button('reset-picker','Choose another computer')) + '</section>';
+}
+function viewer(t) {
+  const c = machine(t.device);
+  let agentAction = button('ask-agent',managedAccess(c) ? 'Use Support chat agent' : 'Request agent access');
+  if (t.agent === 'pending') agentAction = button('review','Preview agent approval',t.id);
+  if (t.agent === 'active') agentAction = button('release-agent','Release agent access');
+  return '<div class="tools viewer-tools"><div><h1>' + esc(c.name) + '</h1><small>Simulated viewer · ' + (t.namedGrant ? 'Managed' : 'One session') + ' · ' + (t.agent === 'active' ? 'Agent has screen and input access' : t.agent === 'pending' ? 'Agent approval pending' : 'Human control') +
+    '</small></div><div class="tools">' + agentAction + button('fill',full ? 'Exit fill window' : 'Fill window') + button('disconnect','Disconnect','','danger') + '</div></div>' +
+    '<div class="display" aria-label="Simulated remote display"><div class="os-bar"><span>' + esc(c.os) + '</span><span>Sharing with ' + technician + '</span>' + button('stop','Stop sharing','','danger') +
+    '</div><div class="screen-area"><div class="os-window"><div class="os-title">Desktop settings</div><div class="os-content"><h2>' + esc(t.app) + '</h2><p>' +
+    (t.app === 'Displays' ? 'Main display · 1920 × 1080' : esc(c.name + ' · ' + c.os)) + '</p>' + button('screen',t.app === 'Displays' ? 'System information' : 'Displays') +
+    '</div></div></div></div><div class="tools" style="margin-top:12px">' + (c.appState === 'running' ? button('owner','Preview owner controls',c.id) : '') + (t.agent === 'active' ? button('agent-displays','Try chat action: open Displays') : '') + '</div>';
+}
+function render() {
+  renderNav(); const t = current();
+  page.classList.toggle('viewer-main', t.state === 'live');
+  if (t.kind === 'computers' || t.kind === 'picker') page.innerHTML = fleet(t.kind === 'picker');
+  else if (t.kind === 'settings') page.innerHTML = settings();
+  else if (t.kind === 'session') page.innerHTML = session(t);
+  else if (t.kind === 'projects') page.innerHTML = head('Projects') + '<div class="group row"><div class="grow">Service desk</div>' + button('place','Open project','project') + '</div>';
+  else if (t.kind === 'chat') page.innerHTML = head(t.title) + '<section class="group pad"><h2>Remote support</h2><p>“Open a remote desktop session for Linux laptop.”</p><div class="tools">' + button('chat-open','Open Linux laptop','','primary') + button('chat-attended','Request Studio Mac from chat') + '</div></section><section class="group pad"><h2>Remote configuration</h2><p>Ask the owner to change Remote Desktop on Linux laptop.</p>' + button('chat-setting','Request sharing change') + '</section>';
+  else if (t.kind === 'home') page.innerHTML = head('Home') + button('place','Remote Desktop','remote');
+  else page.innerHTML = head(t.title) + (t.kind === 'note' ? '<label class="field">Note<textarea id="note">' + esc(t.draft || '') + '</textarea></label>' : '<p class="muted">Example ' + esc(t.title.toLowerCase()) + ' tab in ' + esc(places[space].name) + '.</p>');
+}
+function showModal(kind, title, content, id = '') {
+  modal = {kind, id};
+  document.getElementById('dialog-body').innerHTML = '<h2 id="dialog-title">' + esc(title) + '</h2>' + content;
+  if (!dialog.open) dialog.showModal();
+}
+function closeModal() { dialog.close(); modal = null; }
+function approveDialog(t) {
+  if (!t.device && t.recipient !== 'casey@example.org') {
+    showModal('sample','Recipient preview','<p>The sample endpoint for this walkthrough belongs to casey@example.org.</p>' + button('dismiss','Done')); return;
+  }
+  const forAgent = t.agent === 'pending'; const c = machine(t.device);
+  const caption = (forAgent || t.askedByChat) ? technician + ' wants Support chat to see the screen and use the keyboard and mouse.' : technician + ' requests screen, keyboard and mouse access.';
+  const subject = c ? '<p><strong>' + esc(c.name) + '</strong></p>' : '<label class="field">Choose your computer<select id="invited-device"><option value="workshop">Workshop PC</option></select></label>';
+  const standing = !forAgent && t.mode === 'managed';
+  showModal('review','Approve access?', '<p class="crumb">Recipient preview · ' + esc(owner(t)) + '</p>' + subject + '<p>' + esc(caption) + '</p>' +
+    (forAgent ? '<small>Chat: ' + esc(t.requestChat || 'Support chat') + '</small>' : '') +
+    '<div class="tools">' + button('grant-once','Allow once','','primary') +
+    (standing ? button('grant-standing','Allow ongoing management') : '') +
+    button('deny','Decline','','danger') + button('dismiss','Decide later') + '</div>',t.id);
+}
+function showOwner(c) {
+  const grants = [...c.grants].map(([email,role]) => '<div class="row"><div class="grow"><strong>' + esc(email) + '</strong><small>' + accessLabel(role) + ' · Accepted</small></div>' + button('remove-user','Revoke',email,'danger') + '</div>').join('');
+  const invites = c.invitations.map(i => '<div class="row"><div class="grow"><strong>' + esc(i.email) + '</strong><small>' + accessLabel(i.role) + ' · Awaiting acceptance</small></div>' + button('withdraw-invite','Withdraw',i.id) + '</div>').join('');
+  showModal('owner','Sharing on ' + c.name,'<p class="crumb">Owner preview · ' + esc(c.owner) + ' · Signed in to Life</p><p>Remote Desktop is <strong>' + (c.disabled ? 'off' : 'on') + '</strong>.</p>' +
+    (c.disabled ? '' : '<form class="page-form" id="policy-form"><label class="field">Computer access mode<select name="policy"><option value="ask"' + (c.policy === 'ask' ? ' selected' : '') + '>Ask each time</option><option value="managed"' + (c.policy === 'managed' ? ' selected' : '') + '>Managed computer</option></select></label><div><button type="submit">Save access mode</button></div></form><p></p><h3>People with access</h3>' + (grants || '<p class="muted">No accepted invitations.</p>') + invites +
+    '<form class="page-form" id="grant-form"><label class="field">Invite by email<input type="email" required name="email" placeholder="jordan@example.org"></label><label class="field">Access<select name="role"><option value="request">Request a support session</option>' + (c.policy === 'managed' ? '<option value="managed">Manage remotely</option>' : '') + '</select></label><div><button type="submit">Send Life invitation</button></div></form>') +
+    '<div class="tools">' + button('sharing',c.disabled ? 'Enable Remote Desktop' : 'Turn off Remote Desktop','','danger') + button('tray','System tray',c.id) + button('dismiss','Done') + '</div>',c.id);
+}
+function end(t, why) { t.state = 'ended'; t.outcome = why; t.agent = 'off'; if (t === current()) full = false; }
+function endOn(c, why) {
+  allTabs().filter(v => v.device === c.id && v.state !== 'ended').forEach(v => end(v,why));
+}
+function showTray(c) {
+  const running = c.appState === 'running', enabled = !c.disabled;
+  const ctl = (action,label,available) => available ? button(action,label) : '<button disabled>' + label + '</button>';
+  const state = running ? 'Proteus running' : c.appState === 'quit' ? 'Proteus quit from tray' : 'Proteus upgrade failed';
+  const controls = ctl('svc-start','Start',enabled && c.service === 'stopped') + ctl('svc-restart','Restart',enabled && c.service === 'running') + ctl('svc-stop','Stop',enabled && c.service === 'running');
+  showModal('tray',running ? 'Proteus system tray' : 'Endpoint status','<p class="crumb">' + esc(c.name) + ' · Owner preview</p><p><strong>' + state + '</strong></p><p>Remote Desktop service: <strong>' + (enabled ? c.service : 'disabled') + '</strong></p>' +
+    (c.receipt ? '<p class="notice">' + esc(c.receipt) + '</p>' : '') +
+    (running ? '<div class="tools">' + controls + button('tray-quit','Quit Proteus','','danger') + '</div><hr><h3>Upgrade rehearsal</h3><div class="tools">' +
+      button('app-fails','Simulate failed app upgrade') + ctl('service-fails','Simulate failed service update',enabled && c.service === 'running') + '</div>' : button('launch','Simulate launching Proteus')) +
+    '<div class="tools">' + button('dismiss','Done') + '</div>',c.id);
+}
+function showInbox(email) {
+  const invites = fixtureRecipients.has(email) ? computers.flatMap(c => c.invitations.filter(i => i.email === email).map(i => ({c,i}))) : [];
+  const items = invites.map(({c,i}) => '<div class="pad"><h3>' + esc(c.name) + '</h3><p>' + esc(c.owner) + ' invites you to ' + accessLabel(i.role).toLowerCase() + '.</p><div class="tools">' + button('accept-invite','Accept',i.id,'primary') + button('decline-invite','Decline',i.id) + '</div></div>').join('');
+  showModal('inbox','Life notifications','<p class="crumb">Recipient preview · ' + esc(email) + '</p>' + (items || '<p>No pending demo invitations.</p>') + '<div class="tools">' + button('dismiss','Done') + '</div>',email);
+}
+function decide(action) {
+  const t = allTabs().find(v => v.id === modal.id); if (!t) { closeModal(); return; }
+  const forAgent = t.agent === 'pending';
+  if (!forAgent && t.state !== 'pending') { closeModal(); return; }
+  let c = machine(t.device);
+  if (action === 'deny') {
+    if (forAgent) t.agent = 'off'; else end(t,'Request declined');
+  } else if (forAgent) t.agent = 'active';
+  else {
+    if (!c) { c = machine(document.getElementById('invited-device').value); t.device = c.id; t.title = c.name; }
+    if (!serviceUp(c) || c.appState !== 'running') { closeModal(); end(t,'Computer unavailable'); render(); return; }
+    if (action === 'grant-standing' && t.mode === 'managed') { c.grants.set(operatorEmail,'managed'); c.policy = 'managed'; c.unlisted = false; }
+    t.namedGrant = action === 'grant-standing'; t.state = 'live'; t.agent = t.askedByChat ? 'active' : 'off'; t.app = 'System information';
+  }
+  closeModal(); go(trail(t),t.id); announce(action === 'deny' ? 'The owner declined the request.' : 'The owner approved the displayed access.');
+}
+root.addEventListener('input', e => { if (e.target.id === 'note') current().draft = e.target.value; });
+root.addEventListener('submit', e => {
+  e.preventDefault(); const form = e.target, fields = new FormData(form), t = current();
+  if (form.id === 'access-form') { t.mode = fields.get('mode'); t.state = 'pending'; render(); announce('Request sent in demo.'); }
+  if (form.id === 'policy-form' && modal?.kind === 'owner') {
+    const c = machine(modal.id), policy = fields.get('policy');
+    if (c.policy !== policy && policy === 'ask') {
+      endOn(c,'Owner changed this computer to Ask each time');
+      for (const email of c.grants.keys()) c.grants.set(email,'request');
+      c.invitations = c.invitations.filter(i => i.role === 'request');
+    }
+    c.policy = policy; showOwner(c); render(); announce('Computer access mode saved.');
+  }
+  if (form.id === 'grant-form' && modal?.kind === 'owner') {
+    const c = machine(modal.id), email = fields.get('email').trim().toLowerCase(), role = fields.get('role');
+    c.invitations = c.invitations.filter(i => i.email !== email);
+    c.invitations.push({id:'invite-' + nextID++, email, role});
+    showOwner(c); render(); announce('Invitation recorded. Access takes effect on recipient acceptance.');
+  }
+  if (form.id === 'inbox-form') showInbox(fields.get('email').trim().toLowerCase());
+  if (form.id === 'invite-form') {
+    const email = fields.get('recipient').trim().toLowerCase();
+    const target = current().kind === 'picker' ? current() : add(space,'session','Access request');
+    Object.assign(target, {kind:'session', title:'Request to ' + email, recipient:email, state:'pending', mode:fields.get('mode'), agent:'off'});
+    closeModal(); go(space,target.id);
+  }
+  if (form.id === 'deployment-form') {
+    const urls = ['life','support'].map(key => new URL(fields.get(key)));
+    if (urls.some(u => u.protocol !== 'https:' || u.username || u.password)) { announce('Use HTTPS addresses without credentials.'); return; }
+    [config.life, config.support] = urls.map(u => u.href.replace(/\/$/,''));
+    render(); announce('Example deployment addresses saved for this demo.');
+  }
+});
+root.addEventListener('dblclick', e => { const row = e.target.closest('[data-device]'); if (row && !e.target.closest('button')) openComputer(row.dataset.device); });
+root.addEventListener('click', e => {
+  const el = e.target.closest('button'); if (!el || el.disabled) return;
+  if (el.dataset.space) { go(el.dataset.space); return; }
+  const action = el.dataset.action, value = el.dataset.value, t = current();
+  if (action === 'place') go(value);
+  if (action === 'select' || action === 'jump') { const v = allTabs().find(x => x.id === value); if (v) go(trail(v),v.id); }
+  if (action === 'settings') go('remote','settings');
+  if (action === 'new') showModal('new','New tab','<p class="crumb">' + esc(places[value].name) + '</p><div class="menu-list">' +
+    button('make','Remote Desktop','picker') + button('make','Note','note') + button('make','Website','website') + button('make','Chat','chat') + button('make','Terminal','terminal') + button('dismiss','Cancel') + '</div>',value);
+  if (action === 'make') {
+    const dest = modal.id; const titles = {picker:'Remote Desktop', note:'Note', website:'Website', chat:'Support chat', terminal:'Terminal'};
+    const v = add(dest,value,titles[value]); closeModal(); go(dest,v.id);
+  }
+  if (action === 'close') {
+    const v = allTabs().find(x => x.id === value); if (!v || !v.id.startsWith('view-')) return;
+    const dest = trail(v), p = places[dest]; if (v.kind === 'session') end(v,'Session closed');
+    const i = p.tabs.indexOf(v); p.tabs.splice(i,1); if (p.selected === value) p.selected = p.tabs[Math.max(0,i-1)].id;
+    render(); announce('Tab closed.');
+  }
+  if (action === 'connect') openComputer(value);
+  if (action === 'chat-open') openComputer('linux',true);
+  if (action === 'chat-attended') openComputer('studio',true);
+  if (action === 'chat-setting') {
+    const c = machine('linux');
+    if (!c.online || c.appState !== 'running') { announce('Linux laptop cannot acknowledge a configuration change.'); return; }
+    showModal('chat-setting','Sharing change requested','<p class="crumb">Approval in the owner’s Life chat · ' + esc(c.owner) + '</p><p>Support chat asks to turn Remote Desktop <strong>' + (c.disabled ? 'on' : 'off') + '</strong> on Linux laptop.</p><p>' +
+      (c.disabled ? 'New technician invitations will require acceptance.' : 'The service stops and current access is revoked.') + '</p><div class="tools">' + button('approve-setting','Approve change','','primary') + button('dismiss','Decline') + '</div>',c.id);
+  }
+  if (action === 'again') { t.kind = 'picker'; openComputer(value); }
+  if (action === 'reset-picker') { delete t.device; delete t.state; t.kind = 'picker'; t.title = 'Remote Desktop'; render(); }
+  if (action === 'invite') showModal('invite','Ask a Life user','<form class="page-form" id="invite-form"><p>The recipient chooses which computer to share. Try casey@example.org in the demo.</p><label class="field">Recipient email<input type="email" name="recipient" required placeholder="casey@example.org"></label><label class="field">Access requested<select name="mode"><option value="once">One session</option><option value="managed">Ongoing remote management</option></select></label><div class="tools"><button class="primary" type="submit">Send request</button>' + button('dismiss','Cancel') + '</div></form>');
+  if (action === 'review') { const v = allTabs().find(x => x.id === value); if (v) approveDialog(v); }
+  if (action === 'grant-once' || action === 'grant-standing' || action === 'deny') decide(action);
+  if (action === 'cancel-request') { end(t,'Request withdrawn'); render(); }
+  if (action === 'ask-agent') {
+    t.requestChat = 'Support chat';
+    if (managedAccess(machine(t.device))) { t.agent = 'active'; render(); announce('Support chat is using the technician’s accepted managed access.'); }
+    else { t.agent = 'pending'; render(); announce('Agent access requested. The chat is waiting for the owner.'); }
+  }
+  if (action === 'release-agent') { t.agent = 'off'; render(); announce('Chat agent access ended for this session.'); }
+  if (action === 'fill') { full = !full; render(); page.querySelector('[data-action="fill"]').focus(); }
+  if (action === 'disconnect' || action === 'stop') { end(t,action === 'stop' ? 'Sharing stopped by the owner' : 'Disconnected'); render(); }
+  if (action === 'screen') { t.app = t.app === 'Displays' ? 'System information' : 'Displays'; render(); }
+  if (action === 'agent-displays' && t.agent === 'active') { t.app = 'Displays'; render(); announce('Support chat opened Displays in the simulated session.'); }
+  if (action === 'owner') showOwner(machine(value));
+  if (action === 'tray') showTray(machine(value));
+  if (['svc-start','svc-stop','svc-restart','tray-quit','launch','app-fails','service-fails'].includes(action)) {
+    const c = machine(modal.id);
+    c.receipt = '';
+    if (action === 'svc-stop' || action === 'tray-quit') { c.service = 'stopped'; endOn(c,'Remote Desktop service stopped'); }
+    if (action === 'tray-quit') c.appState = 'quit';
+    if (action === 'svc-start') c.service = 'running';
+    if (action === 'svc-restart') { endOn(c,'Service restarted · reconnect to continue'); c.service = 'running'; }
+    if (action === 'launch') { c.appState = 'running'; c.service = c.disabled ? 'stopped' : 'running'; }
+    if (action === 'service-fails') c.receipt = 'Service update failed its health check. Previous version restored. Proteus is still running.';
+    if (action === 'app-fails') {
+      c.appState = 'recovering';
+      if (!c.disabled && c.service === 'running') {
+        endOn(c,'Service updated · reconnect to continue');
+        c.receipt = 'Support service updated and verified first. Proteus then stopped for its upgrade and failed to restart. Accepted managed access is available.';
+      } else c.receipt = 'Proteus failed to restart. The support service stayed stopped as the owner chose.';
+    }
+    showTray(c); render();
+  }
+  if (action === 'inbox') showModal('inbox-login','Recipient preview','<form class="page-form" id="inbox-form"><p>Use the sample recipient address you invited, such as jordan@example.org.</p><label class="field">Demo recipient email<input type="email" name="email" required placeholder="jordan@example.org"></label><div class="tools"><button type="submit">Preview notifications</button>' + button('dismiss','Cancel') + '</div></form>');
+  if (action === 'accept-invite' || action === 'decline-invite') {
+    const c = computers.find(x => x.invitations.some(i => i.id === value && i.email === modal.id));
+    if (!c || c.disabled) return;
+    const i = c.invitations.find(i => i.id === value); c.invitations = c.invitations.filter(item => item !== i);
+    if (action === 'accept-invite') {
+      if (i.email === operatorEmail && managedAccess(c) && i.role !== 'managed') endOn(c,'Managed access changed to attended');
+      c.grants.set(i.email,i.role);
+      if (i.email === operatorEmail) c.unlisted = false;
+    }
+    closeModal(); render(); announce(action === 'accept-invite' ? 'Life invitation accepted.' : 'Life invitation declined.');
+  }
+  if (action === 'withdraw-invite') { const c = machine(modal.id); c.invitations = c.invitations.filter(i => i.id !== value); showOwner(c); render(); }
+  if (action === 'remove-user' || action === 'sharing' || action === 'approve-setting') {
+    const c = machine(modal.id);
+    if (action === 'remove-user') {
+      c.grants.delete(value); c.invitations = c.invitations.filter(i => i.email !== value);
+      if (value === operatorEmail) { endOn(c,'Access revoked by the owner'); }
+    } else {
+      c.disabled = !c.disabled; c.service = c.disabled || c.appState !== 'running' ? 'stopped' : 'running';
+      if (c.disabled) { c.invitations = []; c.grants.clear(); c.policy = 'ask'; endOn(c,'Remote Desktop turned off'); }
+    }
+    closeModal(); render(); announce(action === 'remove-user' ? 'Access revoked for ' + value + '.' : c.disabled ? 'Remote Desktop is off.' : 'Remote Desktop is on.');
+  }
+  if (action === 'dismiss') closeModal();
+});
+dialog.addEventListener('close', () => { if (!dialog.open) modal = null; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && full && !dialog.open) { full = false; render(); page.querySelector('[data-action="fill"]')?.focus(); } });
+render();
+</script>
+</body>
+</html>

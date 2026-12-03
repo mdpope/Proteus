@@ -1,4 +1,12 @@
 import {createHash, randomUUID} from 'node:crypto';
+// DeepSeek's saved protocol transcript carries the provider's opaque
+// reasoning for later requests. Chat views expose the ordinary event history.
+export function withoutDeepSeekHistory(run) {
+  if (run?.schedule?.provider !== 'deepseek' || !run.mtplxHistory) return run;
+  const {mtplxHistory, ...view} = run;
+  return view;
+}
+
 // Bounded, transient cursors. A stale/foreign cursor falls back to an ordinary page.
 const snapshots=new Map();
 // Fields a client always needs to place a patch. The rest of a page (captured context,

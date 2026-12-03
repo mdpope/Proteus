@@ -4,10 +4,14 @@ These are the shared product rules for new features and corrections to existing 
 Use Projects and Team Tools as reference implementations; reuse shared navigation controls
 instead of copying a feature-specific variation. Platform differences must preserve these rules.
 
+## Desktop two-finger navigation
+
+App tabs and embedded websites share the pause configured in **Engine Room → Application → Navigation**. The default is **100 ms**, adjustable from **50 to 400 ms**. At a horizontal scroll edge, continue until the arrow fills, hold still and lift when prompted. When a device or remote connection sends only wheel events, nudge farther in the same direction at the cue. Enter also confirms. In browser tabs, Back and Forward follow page history first. At the end of history, Back closes the tab and Forward can reopen a swipe-closed tab. [Gesture and demo](2026-11-30-release-plan.md#n30-24--pause-before-a-two-finger-swipe-changes-tabs-or-browser-history)
+
 ## Containers and resource views
 
 - A browser tab opened by an ordinary agent chat belongs to its current project by default, including when a different window has focus. Explicit placement takes precedence. Display placement preserves the chat’s execution and access scope.
-- Each desktop window stores its sidebar pin state with its session. On iPhone and iPad, selecting a workspace opens its Projects page. Selecting a project restores its previous tab when available.
+- Each desktop window stores its sidebar pin state with its session. On iPhone and iPad, choosing a workspace name in the sidebar opens Projects. Choosing a project restores its previous tab when available. Returning to an open workspace tab on iPad should restore its last valid project and tab or its explicitly selected workspace page, as on desktop. [Planned iPad correction](2026-11-30-release-plan.md#n30-17--restore-the-last-project-and-tab-when-returning-to-an-ipad-workspace-tab)
 - Project creation, renaming and moves into a workspace compare names after trimming, Unicode NFC normalization and case-insensitive comparison. An existing project keeps its ID and content when another project receives a naming error.
 
 - A resource type (scratch, reminder, browser, document, terminal) is independent of placement.
@@ -27,6 +31,7 @@ instead of copying a feature-specific variation. Platform differences must prese
 
 - Ordinary creation appends to the end of the initiating container's strip. Explicit Add left/right,
   drag reorder and owner-supplied link placement are intentional exceptions, not new defaults.
+- The planned **Lookup → Search Google** action uses adjacent placement. Open the result immediately to the right of the view that supplied the text, in its window and strip. System features open the result on the top application strip. [Nov 30 Lookup plan](2026-11-30-release-plan.md#n30-28--look-up-words-anywhere-in-proteus)
 - Choosing a type on New Tab replaces that placeholder in its existing slot. Selecting an existing
   tab never reorders it. Keep fixed overview tabs first. Restore saved owner order without a second
   feature-local ordering cache. Desktop views of a paired computer keep their window's saved
@@ -48,6 +53,7 @@ instead of copying a feature-specific variation. Platform differences must prese
   supplied favicon and ordinary fallback. Both hit regions fill the existing tab content height.
   Adding hover colors must not change strip
   dimensions or separator geometry; verify root as well as nested strips with pixel measurements.
+- The Nov 30 plan extends the browser toolbar’s hover color to enabled app buttons and menu triggers, including Overview and Add tab on the main and nested strips. [Planned button hover behavior](2026-11-30-release-plan.md#n30-23--highlight-clickable-app-buttons-on-hover)
 - Strips are flush with their parent navigation/content edges. Put margins inside page contents.
   Retain the global header/sidebar control, and restore each project's last selected view.
 - Desktop workspace/project and feature strips use the shared metrics in

@@ -258,17 +258,34 @@ struct ContextFavoriteButton: View {
     }
 }
 struct ContextSelection: View {
+    private struct Source: Identifiable {
+        let entry: JSON
+        var id: String { entry["id"].string }
+        init(_ entry: JSON) { self.entry = entry }
+    }
+
     @Environment(RemoteStore.self) var store
     @Binding var selected: Set<String>
     @Binding var agent: String
     @Binding var includeDefaults: Bool
     var workspaceID = ""
     var workspace: JSON = .null
+    var refreshedCatalog: JSON = .null
+    var sourceIssues: [JSON] = []
+    var refreshing = false
+    var refreshAction: (() -> Void)?
     @State private var search = ""
     @State private var scopedCatalog: JSON = .null
     @State private var preview: JSON = .null
     @State private var previewError = ""
-    private var catalog: JSON { scopedCatalog == .null ? store.stateValue("context") : scopedCatalog }
+    private var catalog: JSON {
+        if refreshedCatalog != .null { return refreshedCatalog }
+        if scopedCatalog != .null, scopedCatalog["workspaceId"].string == resolvedExplicitWorkspaceID { return scopedCatalog }
+        return store.stateValue("context")
+    }
+    private var resolvedExplicitWorkspaceID: String {
+        workspaceID.isEmpty ? workspace["id"].string : workspaceID
+    }
     static func selectionWorkspaceID(_ explicitID: String, profile: JSON) -> String {
         explicitID.isEmpty ? profile["id"].string : explicitID
     }
@@ -287,12 +304,25 @@ struct ContextSelection: View {
     private var previewKey: String { "\(includeDefaults):\(selected.sorted()):\(agent):\(profile.pretty):\(catalog["refreshedAt"].string):\(catalog["revision"].string)" }
     private func automatic(_ entry: JSON) -> Bool { includeDefaults && (entry["mode"].string == "universal" || (entry["mode"].string == "workspace" && entry["roots"].array.contains { roots.contains($0.string) })) }
     private func usable(_ entry: JSON) -> Bool { entry["mode"].string != "disabled" && entry["unsupportedAgentFields"].array.isEmpty && !entry["missing"].bool }
+    private var unavailable: [String] {
+        var ids = selected
+        if !agent.isEmpty { ids.insert(agent) }
+        return ids.sorted().filter { id in
+            guard let entry = catalog["entries"].array.first(where: { $0["id"].string == id }), usable(entry) else { return true }
+            return id == agent && (entry["kind"].string != "agent" || entry["userInvocable"] == .bool(false))
+        }
+    }
+    private func unavailableName(_ id: String) -> String {
+        let known = catalog["entries"].array.first { $0["id"].string == id }?["name"].string
+        return known ?? sourceIssues.first { $0["sourceId"].string == id }?["sourceName"].string ?? id
+    }
     var body: some View {
         Section("Instructions, skills, agents & MCPs") {
             Picker("Source loading", selection: $includeDefaults) { Text("Include workspace & every-chat defaults").tag(true); Text("Only selected sources").tag(false) }.pickerStyle(.menu).accessibilityIdentifier("source-loading")
             Text("Folder access stays the same. Favorites do not load automatically. Only selected sources excludes legacy MCP and skill-directory settings too.").font(.caption).foregroundStyle(.secondary)
             Picker("Main agent", selection: $agent) {
                 Text("Default assistant").tag("")
+                if refreshAction != nil && unavailable.contains(agent) { Text(unavailableName(agent) + " (unavailable)").tag(agent) }
                 ForEach([true, false], id: \.self) { favorite in
                     Section(favorite ? "Favorites" : "Other agents") { ForEach(entries.filter { $0["kind"].string == "agent" && usable($0) && $0["userInvocable"] != .bool(false) && favorites.contains($0["id"].string) == favorite }, id: \.self) { Text($0["name"].string).tag($0["id"].string) } }
                 }
@@ -301,27 +331,51 @@ struct ContextSelection: View {
                 let counts = preview["counts"]
                 Text("Will load: \(counts["instruction"].int) instructions · \(counts["skill"].int) skills · \(counts["agent"].int) agents · \(counts["mcp"].int) MCPs").font(.caption)
                 Text("Instruction/skill bodies: ~\(preview["estimatedTextTokens"].int) tokens (characters ÷ 4). Excludes agent definitions, tool schemas, provider prompts, and conversation history.").font(.caption).foregroundStyle(.secondary)
-                DisclosureGroup("Sources and why they load") { ForEach(preview["entries"].array, id: \.self) { entry in VStack(alignment: .leading) { Text("\(entry["name"].string) · \(entry["loadReason"].string)"); Text(entry["path"].string).font(.caption.monospaced()).foregroundStyle(.secondary) } } }
+                DisclosureGroup("Sources and why they load") { ForEach(preview["entries"].array.map(Source.init)) { row in
+                    VStack(alignment: .leading) {
+                        Text("\(row.entry["name"].string) · \(row.entry["loadReason"].string)")
+                        Text(row.entry["path"].string).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                } }
             }
             if !previewError.isEmpty { Text(previewError).font(.caption).foregroundStyle(.orange) }
-            Button("Refresh sources") { Task { do { _ = try await store.request("context.refresh", [:]); await store.refresh() } catch { store.error = error.localizedDescription } } }.disabled(!store.connected)
+            if let refreshAction {
+                Button(refreshing ? "Refreshing context…" : "Refresh sources", systemImage: "arrow.clockwise", action: refreshAction).disabled(refreshing)
+                    .accessibilityIdentifier("new-chat-refresh-sources")
+            } else {
+                Button("Refresh sources") { Task { do { _ = try await store.request("context.refresh", [:]); await store.refresh() } catch { store.error = error.localizedDescription } } }.disabled(!store.connected)
+            }
         }.task(id: workspaceID + ":" + store.stateValue("context")["revision"].string) {
             let id = workspaceID.isEmpty ? profile["id"].string : workspaceID
-            if !id.isEmpty, let result = try? await store.request("context.get", ["workspaceId": .string(id)]) { scopedCatalog = result }
+            if !id.isEmpty, let result = try? await store.request("context.get", ["workspaceId": .string(id)]), !Task.isCancelled { scopedCatalog = result }
         }.task(id: previewKey) {
             do { try await Task.sleep(for: .milliseconds(180)); var ids = selected; if !agent.isEmpty { ids.insert(agent) }
                 let result = try await store.request("context.preview", ["workspaceId": profile["id"], "workspace": profile, "selectedIds": .array(ids.sorted().map(JSON.string)), "agentId": .string(agent), "includeDefaults": .bool(includeDefaults)])
                 if !Task.isCancelled { preview = result; previewError = "" }
             } catch { if !Task.isCancelled { previewError = "Preview unavailable: " + error.localizedDescription } }
         }
+        if refreshAction != nil && !unavailable.isEmpty {
+            Section("Unavailable selections") {
+                ForEach(unavailable, id: \.self) { id in
+                    HStack {
+                        Text(unavailableName(id))
+                        Spacer()
+                        Button("Remove", systemImage: "xmark.circle") {
+                            selected.remove(id)
+                            if agent == id { agent = "" }
+                        }.labelStyle(.iconOnly).accessibilityLabel("Remove " + unavailableName(id))
+                    }
+                }
+            }
+        }
         Section("Favorites") {
             Button("Check all favorites") { for entry in entries where favorites.contains(entry["id"].string) && usable(entry) { selected.insert(entry["id"].string) } }
             if !entries.contains(where: { favorites.contains($0["id"].string) }) { Text("Use the star beside a source to keep it here.").font(.caption).foregroundStyle(.secondary) }
-            ForEach(entries.filter { favorites.contains($0["id"].string) }, id: \.self) { sourceRow($0) }
+            ForEach(entries.filter { favorites.contains($0["id"].string) }.map(Source.init)) { sourceRow($0.entry) }
         }
         Section("Other sources") {
             TextField("Filter sources", text: $search)
-            ForEach(entries.filter { !favorites.contains($0["id"].string) && (search.isEmpty || ($0["name"].string + " " + $0["kind"].string + " " + $0["path"].string).localizedCaseInsensitiveContains(search)) }, id: \.self) { sourceRow($0) }
+            ForEach(entries.filter { !favorites.contains($0["id"].string) && (search.isEmpty || ($0["name"].string + " " + $0["kind"].string + " " + $0["path"].string).localizedCaseInsensitiveContains(search)) }.map(Source.init)) { sourceRow($0.entry) }
         }
     }
     private func sourceRow(_ entry: JSON) -> some View {

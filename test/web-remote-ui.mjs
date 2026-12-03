@@ -5,6 +5,7 @@ import {LiveBrowser} from '../src/services/browser/live-browser.js';
 // Full Laravel login + browser WebCrypto + two disposable desktop hosts. No production data.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import net from 'node:net';import {randomBytes} from 'node:crypto';import {spawn,execFileSync} from 'node:child_process';import {chromium} from 'playwright';import assert from 'node:assert/strict';
 import {exerciseChatIndex} from './web-chat-index-ui.mjs';
+import {syntheticAgent,verifyAgentReader} from './subagent-reader-workload.mjs';
 import {exerciseConnections} from './web-connections-ui.mjs';
 import {exerciseWebCorrections} from './web-corrections-ui.mjs';
 import {installMessageActionFakes,exerciseMessageActions} from './web-message-actions.mjs';
@@ -15,6 +16,15 @@ const port=await new Promise(resolve=>{const server=net.createServer();server.li
 const origin=`http://127.0.0.1:${port}`,relayToken=secret(),relay=await startRelay({port:0,token:relayToken,allowedClientOrigins:[origin]}),relayURL=`ws://127.0.0.1:${relay.port}`;
 const db=path.join(home,'test.sqlite');fs.writeFileSync(db,'',{mode:0o600});const env={...process.env,APP_ENV:'testing',APP_DEBUG:'false',APP_URL:origin,APP_KEY:'base64:'+randomBytes(32).toString('base64'),DB_CONNECTION:'sqlite',DB_DATABASE:db,DB_URL:'',LARAVEL_STORAGE_PATH:storage,CACHE_STORE:'array',SESSION_DRIVER:'file',QUEUE_CONNECTION:'sync',MAIL_MAILER:'array',PROTEUS_BROWSER_RELAY_URL:relayURL};
 let php,browser,page,phpOutput='';const apps=[],errors=[],httpBodies=[],frames=[];
+async function setDefaultFixtureOwner(page,host){
+ await page.evaluate(async hostId => {
+  const result = await fetch('/app-api/preferences',{method:'PUT',headers:{
+   'Content-Type':'application/json','Accept':'application/json','X-CSRF-TOKEN':document.querySelector('meta[name=csrf-token]').content,
+   'X-Proteus-Account':document.body.dataset.browserAccount
+  },body:JSON.stringify({defaultMacId:hostId})});
+  if (!result.ok) throw Error('Could not select the default fixture computer.');
+ },host);
+}
 async function exerciseOwnerBrowserHistory(page, owner, origin) {
  const historyPage = await page.context().newPage();
  try {
@@ -24,13 +34,7 @@ async function exerciseOwnerBrowserHistory(page, owner, origin) {
    eventId:'web-recent-'+i, url:'https://example.test/recent-'+i, title:'Recent '+i,
    sourceHostId:host, visitedAt:new Date(now - (24-i)*1000).toISOString()
   }))});
-  await page.evaluate(async hostId => {
-   const result = await fetch('/app-api/preferences',{method:'PUT',headers:{
-    'Content-Type':'application/json','Accept':'application/json','X-CSRF-TOKEN':document.querySelector('meta[name=csrf-token]').content,
-    'X-Proteus-Account':document.body.dataset.browserAccount
-   },body:JSON.stringify({defaultMacId:hostId})});
-   if (!result.ok) throw Error('Could not select the fixture history owner.');
-  },host);
+  await setDefaultFixtureOwner(page,host);
   await historyPage.goto(origin+'/browser-home');
   const latest = historyPage.locator('#browser-history a[href="https://example.test/recent-23"]');
   await latest.waitFor();
@@ -83,6 +87,125 @@ async function run(){try{
  const expiredInvite=await apps[0].remote.pairing(),expiredCapsule=JSON.parse(Buffer.from(new URL(expiredInvite.code).searchParams.get('data'),'base64url'));expiredCapsule.expiresAt='2000-01-01T00:00:00Z';const expiredCode='proteus://pair?data='+Buffer.from(JSON.stringify(expiredCapsule)).toString('base64url');await page.locator('#remote-pair-panel').evaluate(node=>node.open=true);await page.locator('#remote-pair-code').fill(expiredCode);await page.locator('#remote-pair-form button').click();await page.getByText('Pairing expired or is invalid. Generate a fresh code on the computer.',{exact:true}).waitFor();assert.equal(await page.locator('#remote-pair-code').inputValue(),expiredCode);
  apps[0].liveBrowser=new LiveBrowser({list:()=>[{id:'synthetic-tab',title:'Synthetic live page',agentControlling:true}],current:()=>true,capture:async()=>({revision:1,width:800,height:600,image:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='})});
  await pair(0,'Studio Desktop',true);apps[0].remote.setBrowserAccess(apps[0].remote.config.devices[0].id,true);
+ if(process.env.PROTEUS_TEST_NEW_CHAT_CONTEXT_ONLY==='1'){
+  const owner=apps[0], host=owner.remote.config.hostId, instruction=fs.realpathSync(path.join(home,'Personal','workspace','AGENTS.md'));
+  const source=owner.context.get().entries.find(entry=>entry.path===instruction);
+  assert.ok(source, 'Fixture instruction must be in the cached source inventory');
+  owner.context.mutate(config=>{config.modes[source.id]='universal';},owner.context.get().revision);
+  owner.remote.changed();
+  const starts=[],refreshes=[];
+  const command=owner.remote.command.bind(owner.remote);
+  let finishScan, dropSend=false;
+  owner.remote.command=async (peer, request)=>{
+   if(request.method==='chat.start')starts.push(request);
+   if(request.method==='chat.context.refresh'){
+    refreshes.push(request);
+    await new Promise(resolve=>{finishScan=resolve;});
+   }
+   const result=await command(peer,request);
+   if(request.method==='chat.start' && dropSend){dropSend=false;throw Error('Synthetic Send acknowledgement lost');}
+   return result;
+  };
+  await setDefaultFixtureOwner(page,host);
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(origin+'/remote?view=chats&new=1');
+  const form=page.locator('#remote-composer'), prompt=form.locator('[name=prompt]'), submit=form.locator('button[type=submit]');
+  await prompt.fill('Web context fixture\nOriginal unsent text');
+  await form.locator('[name=name]').fill('Web context refresh test');
+  await form.locator('[name=includeDefaults]').selectOption('false');
+  const picker=form.locator('[data-new-context-picker]');
+  await picker.locator(':scope > summary').click();
+  const filter=picker.getByLabel('Filter sources');
+  await filter.fill('Personal synthetic context');
+  const sourceChoice=picker.getByRole('checkbox',{name:/Personal synthetic context/});
+  await sourceChoice.check();
+  fs.writeFileSync(instruction,'# Edited web instructions\n');
+  await submit.click();
+  const refresh=form.getByRole('button',{name:'Refresh context',exact:true});
+  await refresh.waitFor();
+  assert.match(await form.locator('[data-new-context-message]').innerText(),/changed on disk/);
+  assert.equal(owner.engine.listRuns().length,0);
+  await refresh.focus();await page.keyboard.press('Enter');
+  await until(()=>refreshes.length===1 && finishScan);
+  await prompt.fill('Web context fixture\nEdited while scanning');
+  await prompt.evaluate(el=>el.setSelectionRange(6,14));
+  await form.locator('[data-new-context-action]').evaluate(button=>button.click());
+  finishScan();
+  await form.getByText('Context refreshed',{exact:true}).waitFor();
+  assert.equal(refreshes.length,1);
+  assert.equal(refreshes[0].args.workspaceId,starts[0].args.workspaceId);
+  assert.deepEqual(refreshes[0].args.selectedIds,[source.id]);
+  assert.equal(refreshes[0].args.includeDefaults,false);
+  assert.equal(await filter.inputValue(),'Personal synthetic context');
+  await filter.fill('Edited web instructions');
+  assert.equal(await picker.getByRole('checkbox',{name:/Edited web instructions/}).isChecked(),true);
+  assert.equal(await prompt.inputValue(),'Web context fixture\nEdited while scanning');
+  assert.deepEqual(await prompt.evaluate(el=>[el.selectionStart,el.selectionEnd]),[6,14]);
+  assert.equal(await form.locator('[name=name]').inputValue(),'Web context refresh test');
+  assert.equal(owner.engine.listRuns().length,0);
+  await submit.click();
+  await until(()=>owner.engine.listRuns().length===1);
+  assert.notEqual(starts[0].id,starts[1].id);
+  assert.equal(owner.engine.listRuns()[0].schedule.prompt,'Web context fixture\nEdited while scanning');
+  assert.ok(owner.engine.listRuns()[0].schedule.context.entries.some(entry=>entry.path===instruction&&entry.content.includes('Edited web instructions')));
+
+  await page.goto(origin+'/remote?view=chats&new=1');
+  await prompt.fill('Web context fixture with lost acknowledgement');
+  dropSend=true;
+  await submit.click();
+  await form.getByText('Synthetic Send acknowledgement lost',{exact:true}).waitFor();
+  await form.getByRole('button',{name:'Check send status',exact:true}).click();
+  await form.getByText('The previous Send started a chat.',{exact:true}).waitFor();
+  assert.equal(starts.length,3);
+  assert.equal(refreshes.length,1);
+  assert.equal(owner.engine.listRuns().length,2);
+  await form.getByRole('button',{name:'Open started chat',exact:true}).click();
+  await page.locator('.remote-chat-view').waitFor();
+  assert.equal(owner.engine.listRuns().length,2);
+  assert.deepEqual(errors,[]);
+  console.log('PASS web New Chat refresh preserves edits and caret, coalesces actions, and resolves a lost Send acknowledgement without replay.');
+  return;
+ }
+ if(process.env.PROTEUS_TEST_PROVIDER_PICKER_ONLY==='1'){
+  const owner=apps[0];
+  const initial=owner.settings.get();owner.settings.save({...initial,provider:'copilot',model:'synthetic'},initial.revision);
+  const fixtureClaude={available:true,models:[{id:'synthetic-claude',name:'Synthetic Claude'}]};
+  owner.catalogs.claude={value:fixtureClaude,get:async()=>fixtureClaude};
+  const savePicker=(app,providerPicker)=>{const current=app.settings.get();app.settings.save({...current,preferences:{...current.preferences,providerPicker}},current.revision);app.remote.changed();};
+  savePicker(owner,{order:['rehearsal','claude'],hidden:[owner.settings.get().provider]});
+  await setDefaultFixtureOwner(page,owner.remote.config.hostId);
+  await page.goto(origin+'/remote?view=chats&new=1');
+  const form=page.locator('#remote-composer'),picker=form.locator('[data-provider-route]');
+  await picker.waitFor();assert.equal(await picker.inputValue(),'');
+  assert.equal(await form.locator('button[type=submit]').isDisabled(),true);
+  const offered=await picker.locator('option').evaluateAll(options=>options.map(item=>item.value));
+  assert.deepEqual(offered.slice(0,3),['','rehearsal','claude']);assert.ok(!offered.includes(owner.settings.get().provider));
+  await picker.selectOption('rehearsal');await form.locator('[name=prompt]').fill('Keep this provider in a saved web draft.');
+  savePicker(owner,{hidden:[owner.settings.get().provider,'rehearsal'],order:['claude']});
+  await page.waitForFunction(()=>document.querySelector('#remote-composer [data-provider-route] option')?.value==='claude');
+  assert.equal(await picker.inputValue(),'rehearsal');assert.equal(await form.locator('[name=prompt]').inputValue(),'Keep this provider in a saved web draft.');
+  assert.deepEqual(errors,[]);console.log('PASS web provider picker respects owner order and visibility, and preserves a provider selected by the draft');return;
+ }
+ if(process.env.PROTEUS_TEST_SUBAGENT_ONLY==='1'){
+  const owner=apps[0];
+  const schedule=await owner.buildChatSchedule({name:'Synthetic agent reader',prompt:'Inspect synthetic progress',provider:'copilot',model:'synthetic'});
+  const run=owner.engine.createRun(schedule,'chat',null,{deferStart:true});
+  run.status='completed';delete run.deferredStart;delete run.nextPrompt;
+  run.subagents=[syntheticAgent()];
+  owner.engine.event(run,'assistant','Parent conversation.');
+  await page.goto(origin+'/remote?view=chats');
+  await page.locator(`[data-run="${run.id}"]`).first().click();
+  await verifyAgentReader(page,async sequence=>{
+   run.subagents[0].events.push({role:'assistant',sequence,text:'**Newest progress**'});
+   run.subagents[0].eventCount++;
+   if(sequence===92)run.subagents[0].status='completed';
+   owner.engine.persist(run);
+  });
+  await page.locator('#remote-composer').waitFor();
+  assert.deepEqual(errors,[]);
+  console.log('PASS authenticated agent history, live reading position, expanded tools, Markdown, Latest and parent return');
+  return;
+ }
  if(process.env.PROTEUS_TEST_BROWSER_HISTORY_ONLY==='1'){
   await exerciseOwnerBrowserHistory(page,apps[0],origin);
   assert.deepEqual(errors,[]);

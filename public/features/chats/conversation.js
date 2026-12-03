@@ -105,7 +105,7 @@ function rememberDisclosures(body,states){
   for(const details of body.querySelectorAll('[data-disclosure-key]')){if(details.open)states.add(details.dataset.disclosureKey);else states.delete(details.dataset.disclosureKey);}
 }
 export function conversation(target, run, options) {
-  mountSubagentViewer(target,run,options);
+  if(mountSubagentViewer(target,run,options,()=>conversation(target,run,options)))return;
   let view = views.get(run.id);
   const created=!view;
   if(view){views.delete(run.id);views.set(run.id,view);}

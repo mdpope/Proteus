@@ -7,6 +7,7 @@ export function publicAssets(directory){
   if(!/^[A-Za-z0-9_.-]+$/.test(entry.name)||entry.isSymbolicLink())continue;
   const relative=prefix+entry.name;
   if(entry.isDirectory())walk(path.join(folder,entry.name),relative+'/');
+  else if(entry.isFile()&&relative==='lookup.html')assets['/lookup.html']=[relative,'text/html'];
   else if(entry.isFile()&&/\.(js|css)$/.test(entry.name))assets['/'+relative]=[relative,entry.name.endsWith('.css')?'text/css':'text/javascript'];
  }};walk(directory);return assets;
 }

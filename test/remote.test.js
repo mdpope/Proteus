@@ -430,6 +430,88 @@ test('remote starting-folder selection tolerates missing siblings without author
  await assert.rejects(start(file),/existing starting folder/);
 });
 
+test('local and paired New Chat refresh use the registered source library and retain settled Send receipts', async t => {
+  const { app, home, connect } = await fixture(t);
+  const folder = path.join(home, 'registered'), unrelated = path.join(home, 'unrelated');
+  fs.mkdirSync(folder); fs.mkdirSync(unrelated);
+  const source = path.join(folder, 'AGENTS.md'), unrelatedSource = path.join(unrelated, 'AGENTS.md');
+  fs.writeFileSync(source, '# Registered instruction\nOriginal');
+  fs.writeFileSync(unrelatedSource, '# Unrelated instruction\nOriginal');
+  for (const root of [folder, unrelated]) {
+    await app.workspaceProjects.sources({ action: 'add', path: root, expectedRevision: app.workspaceProjects.read().revision }, app.engine);
+  }
+  const entry = app.context.get().entries.find(item => item.path === source);
+  const oldUnrelated = app.context.get().entries.find(item => item.path === unrelatedSource);
+  const scope = { workspaceId: app.context.config().defaultWorkspaceId, selectedIds: [entry.id], includeDefaults: false };
+  const send = { ...scope, provider: 'rehearsal', prompt: 'Keep this complete synthetic message.' };
+  const client = await connect(), otherClient = await connect(), requestId = randomUUID();
+  assert.ok((await client.request('sync')).state.capabilities.includes('chat.context.refresh.v1'));
+  fs.writeFileSync(source, '# Registered instruction\nFirst edit');
+  fs.writeFileSync(unrelatedSource, '# Unrelated instruction\nUnselected edit');
+  const local = (route, value) => fetch(app.origin + route, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${app.token}` }, body: JSON.stringify(value) });
+  const localError = await (await local('/api/chat', send)).json();
+  assert.equal(localError.code, 'CHAT_CONTEXT_STALE');
+  assert.deepEqual(localError.details, { sourceId: entry.id, sourceName: entry.name });
+  const localRefresh = await (await local('/api/chat/context/refresh', scope)).json();
+  assert.equal(localRefresh.refreshed, true, JSON.stringify(localRefresh.issues));
+  assert.equal(localRefresh.catalog.entries.find(item => item.id === oldUnrelated.id).hash, oldUnrelated.hash);
+  assert.equal(app.engine.listRuns().length, 0);
+
+  fs.writeFileSync(source, '# Registered instruction\nSecond edit');
+  await assert.rejects(client.request('chat.start', send, requestId), /Registered instruction/);
+  const receipt = { status: 'context-stale', sourceId: entry.id, sourceName: entry.name };
+  assert.deepEqual(await client.request('chat.start.status', { requestId }), receipt);
+  assert.deepEqual(await otherClient.request('chat.start.status', { requestId }), { status: 'unknown' });
+  const pairedRefresh = await client.request('chat.context.refresh', { ...scope, previousStartId: requestId });
+  assert.equal(pairedRefresh.refreshed, true, JSON.stringify(pairedRefresh.issues));
+  assert.deepEqual(pairedRefresh.previousStart, receipt);
+  assert.equal(app.engine.listRuns().length, 0);
+  await assert.rejects(client.request('chat.start', send, requestId), /Registered instruction/);
+  const nextRequestId = randomUUID();
+  const sendPacket = app.remote.send.bind(app.remote);
+  let dropped;
+  app.remote.send = (peer, packet, ...options) => {
+    if (!dropped && packet.type === 'result' && packet.id === nextRequestId) { dropped = packet; return; }
+    return sendPacket(peer, packet, ...options);
+  };
+  void client.request('chat.start', send, nextRequestId);
+  await until(() => dropped);
+  app.remote.send = sendPacket;
+  client.close();
+  const reconnected = await connect(client.capsule, client.device);
+  const started = dropped.result;
+  assert.ok(started?.runId);
+  assert.deepEqual(await reconnected.request('chat.start.status', { requestId: nextRequestId }), { status: 'created', runId: started.runId });
+  assert.deepEqual(await reconnected.request('chat.start', send, nextRequestId), started);
+  assert.equal(app.engine.listRuns().length, 1);
+  assert.equal(app.engine.getRun(started.runId).schedule.context.entries[0].content, '# Registered instruction\nSecond edit');
+  assert.equal(app.engine.getRun(started.runId).schedule.prompt, send.prompt);
+
+  const invalidRequestId = randomUUID();
+  await assert.rejects(reconnected.request('chat.start', { ...send, commandFolder: unrelated }, invalidRequestId), /configured starting folder/);
+  assert.deepEqual(await reconnected.request('chat.start.status', { requestId: invalidRequestId }), { status: 'rejected', message: 'Choose a configured starting folder on this computer.' });
+  await assert.rejects(reconnected.request('chat.context.refresh', { ...scope, commandFolder: unrelated }), /configured starting folder/);
+  assert.equal(app.engine.listRuns().length, 1);
+});
+
+test('chat-start status uses scoped method-tagged legacy receipts and leaves pending effects uncertain', async t => {
+  const { app, connect } = await fixture(t), client = await connect();
+  const claim = async method => {
+    const requestId = randomUUID(), key = `${client.device.id}:${requestId}`, digest = 'synthetic-' + requestId;
+    await app.remote.commandJournal.claim(key, digest, new Date().toISOString(), method);
+    return { requestId, key, digest };
+  };
+  const legacy = await claim('chat.start'), pending = await claim('chat.start'), differentMethod = await claim('schedule.save'), afterCreate = await claim('chat.start');
+  const error = 'Instructions changed. Refresh context before starting: Legacy instruction';
+  for (const item of [legacy, differentMethod]) await app.remote.commandJournal.complete(item.key, item.digest, { error });
+  await app.remote.commandJournal.complete(afterCreate.key, afterCreate.digest, { error, errorCode: null });
+  const status = item => client.request('chat.start.status', { requestId: item.requestId });
+  assert.deepEqual(await status(legacy), { status: 'context-stale', sourceName: 'Legacy instruction' });
+  for (const item of [pending, differentMethod, afterCreate]) assert.deepEqual(await status(item), { status: 'unknown' });
+  assert.deepEqual(await status({ requestId: randomUUID() }), { status: 'unknown' });
+  assert.equal(app.engine.listRuns().length, 0);
+});
+
 test('workspace file browsing needs its own exact grant and rechecks revocation before returning bytes',async t=>{
  const {app,connect,workspace}=await fixture(t),client=await connect(),workspaceId=app.context.get().defaultWorkspaceId;
  fs.writeFileSync(path.join(workspace,'file-preview.md'),'# Synthetic file');

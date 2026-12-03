@@ -1,0 +1,29 @@
+/* Hover affects the control's own hit area and leaves its layout and selection markers intact. */
+@media (any-hover: hover) {
+  body :where(button, a.button[href], [role="button"], details > summary:first-of-type):not(:where(:disabled, [aria-disabled="true"], [inert], [inert] *, .primary, .send-action, [aria-pressed="true"])):hover {
+    background-color: var(--proteus-control-hover);
+  }
+  body[data-browser-account] :where(button, a.button[href]):not(:where(:disabled, [aria-disabled="true"], [inert], [inert] *, .primary, .send-action, [aria-pressed="true"])):hover {
+    color: var(--proteus-ink);
+    text-decoration: none;
+  }
+  body :where(.primary, .send-action, [aria-pressed="true"]):not(:where(:disabled, [aria-disabled="true"], [inert], [inert] *)):hover {
+    filter: brightness(1.1);
+  }
+
+  body :is(#tabs, #chat-subtabs, #team-subtabs, .browserbar, .feature-tab-bar, .shell-tabbar, .remote-inner-tabs, .team-tabs)
+    :is(button, summary, a[href]):not(:disabled, [aria-disabled="true"], [inert], [inert] *, .browser-agent-toggle[aria-pressed="true"]):hover {
+    background-color: var(--proteus-control-hover);
+  }
+  body :is(#tabs, #chat-subtabs, #team-subtabs, .browserbar, .feature-tab-bar, .shell-tabbar, .remote-inner-tabs, .team-tabs)
+    :is(button, summary, a[href]):not(:disabled, [aria-disabled="true"], [inert], [inert] *, [aria-pressed="true"]):hover {
+    color: var(--proteus-ink);
+    text-decoration: none;
+  }
+}
+
+body :is(#tabs, #chat-subtabs, #team-subtabs, .browserbar, .feature-tab-bar, .shell-tabbar, .remote-inner-tabs, .team-tabs)
+  :is(button, summary, a[href]):focus-visible {
+  outline: 2px solid var(--proteus-focus, var(--proteus-accent));
+  outline-offset: -3px;
+}

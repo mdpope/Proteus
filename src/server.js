@@ -20,6 +20,8 @@ import { MainThreadProfiler } from './services/telemetry/main-thread-profiler.js
 import { permissionDisplaySchedule } from './services/state/state-projection.js';
 import {subagentPage} from './services/chats/subagents.js';
 import {publicAssets} from './shared/public-assets.js';
+import {navigationPreferences} from './services/settings/navigation.js';
+import {providerPickerPreferences} from './services/settings/provider-picker.js';
 import {MtplxProvider} from './providers/mtplx.js';
 import {LlamaCppProvider} from './providers/llama-cpp.js';
 import {SharedLlmProvider} from './providers/shared-llm.js';
@@ -51,6 +53,8 @@ import fs from 'node:fs';
 import { configureHumanTimeZone } from './shared/human-time.js';
 import {AttentionStore} from './services/chats/attention-store.js';
 import {needsAttention} from '../public/features/chats/attention-state.js';
+import {affectedChatIds} from './services/chats/delegation.js';
+import {activityAttentionItem} from '../public/features/chats/notification-delivery.js';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
@@ -75,12 +79,13 @@ import {mayContainBases} from './services/workspaces/obsidian-base-preview.js';
 import { WorkspaceFiles } from './services/workspaces/workspace-files.js';
 import { SettingsStore } from './services/settings/settings.js';
 import { ContextStore } from './services/workspaces/context.js';
+import { chatContextOptions, chatStartError, pairedStartingWorkspace, refreshChatDraftContext, withChatStartBoundary } from './services/chats/new-chat-context.js';
 import { StandupStore } from './services/tools/standup.js';
 import { storagePaths, exportTranscript } from './services/tools/transcripts.js';
 import { atomicJSON, defaultHome, readJSON, isWithin } from './shared/files.js';
 import { nextRuns, revision, validateSchedule } from './services/scheduling/schedules.js';
 import { readChatImage, readImage } from './services/chats/chat-images.js';
-import { chatDelta } from './services/chats/chat-deltas.js';
+import { chatDelta, withoutDeepSeekHistory } from './services/chats/chat-deltas.js';
 import { RemoteHost, remoteRun, runSummary, chatActivityAt } from './services/remote/remote.js';
 import { ContentTabs } from './services/workspaces/content-tabs.js';
 import {ComputerAccess} from './services/remote/computer-access.js';
@@ -90,6 +95,7 @@ import { ChatAttachmentStore, chatAttachmentLimits } from './services/chats/chat
 import { ProviderAuthManager } from './providers/provider-auth.js';
 import { ClaudeSetupToken } from './providers/claude-setup-token.js';
 import { OpenRouterCredentials, OpenRouterProvider } from './providers/openrouter.js';
+import { DeepSeekCredentials, DeepSeekProvider } from './providers/deepseek.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const assets=publicAssets(path.join(root,'public'));
@@ -138,6 +144,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   const unlock = lock(home);
   if (withSeed && !desktopPreview) seed(home);
   const settings = new SettingsStore(home, root);
+  if (browser) browser.navigationPreferences = args => navigationPreferences(settings, args);
   // Owner-written messages show times in the user's configured time zone (read when formatting).
   configureHumanTimeZone(() => { try { return settings.get().timezone; } catch { return undefined; } });
   const context = new ContextStore(home, settings, {skipRefresh:true});
@@ -166,7 +173,10 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   const llamaCpp=new SessionProvider(()=>new LlamaCppProvider({}, {context,browser}));
   const openRouterCredentials=new OpenRouterCredentials(home,lifeOptions.managedSafeStorage??lifeOptions.safeStorage);
   const openrouter=new SessionProvider(()=>new OpenRouterProvider({credentials:openRouterCredentials,catalog:()=>catalogs.openrouter.get()},{context,browser}));
-  const adapters = { ...(providers || (desktopPreview ? { codex, mtplx, openrouter } : { copilot, codex, claude, openrouter, 'llama-cpp':llamaCpp, 'shared-llm':sharedModels, ...(process.platform==='darwin'?{mtplx}:{}) })), ...(!desktopPreview ? {'local-process': omi.provider()} : {}) };
+  const deepSeekCredentials=new DeepSeekCredentials(home,lifeOptions.managedSafeStorage??lifeOptions.safeStorage);
+  const deepseek=new SessionProvider(()=>new DeepSeekProvider({credentials:deepSeekCredentials,catalog:()=>catalogs.deepseek.get()},{context,browser}));
+  let deepSeekConnectionChanging=false;
+  const adapters = { ...(providers || (desktopPreview ? { codex, mtplx, openrouter, deepseek } : { copilot, codex, claude, openrouter, deepseek, 'llama-cpp':llamaCpp, 'shared-llm':sharedModels, ...(process.platform==='darwin'?{mtplx}:{}) })), ...(!desktopPreview ? {'local-process': omi.provider()} : {}) };
   const engine = new Engine(home, adapters, undefined, {permissionControls:true,recoveryBarrier:updateRecovery});
   engine.attachmentPreview=attachmentPreview;
   const designReminders=desktopPreview&&process.env.PROTEUS_DESIGN_DEMO==='1'?demoReminders(path.join(home,'demo-reminders.json')):null;
@@ -207,8 +217,8 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   const integrations=new IntegrationHealth(home,{engine,context,onChange:()=>{notify();remote?.changed();}});
   for(const adapter of Object.values(adapters)){adapter.integrations=integrations;adapter.onIdle=()=>queueMicrotask(()=>engine.drain());}
   engine.on('change',(run,change)=>{if(change?.stream&&!change.activity)return;try{integrations.capture(run);}catch(error){activity.log('warning','integrations.storage','Connection health could not be saved.',{error});}});
-  const providerAuth = new ProviderAuthManager({adapters,settings,activeTurn:providerId=>[...engine.running.values(),...engine.backgroundRuns.values()].filter(Boolean).some(slot=>engine.getRun(slot.id).schedule.provider===providerId),onTerminal:()=>queueMicrotask(()=>engine.drain())});
-  engine.providerAuthHold=providerId=>providerAuth.isActive(providerId)||(!adapters[providerId]?.sessions&&integrations.pending.has(providerId));
+  const providerAuth = new ProviderAuthManager({adapters,settings,openExternal,activeTurn:providerId=>providerId==='claude'&&!!claude.metadata.quotaPending||[...engine.running.values(),...engine.backgroundRuns.values()].filter(Boolean).some(slot=>engine.getRun(slot.id).schedule.provider===providerId),onTerminal:()=>queueMicrotask(()=>engine.drain())});
+  engine.providerAuthHold=providerId=>providerAuth.isActive(providerId)||(providerId==='deepseek'&&deepSeekConnectionChanging)||(!adapters[providerId]?.sessions&&integrations.pending.has(providerId));
   const usage = new ProviderUsageCache(Object.fromEntries(Object.entries(adapters).filter(([id]) => ['copilot', 'codex', 'claude'].includes(id))));
   usage.setActive(false);
   const allowanceRunStatus=new Map();
@@ -257,9 +267,15 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
     const resolved=resolveScheduleContext(schedule,context,engine.permissions),snapshot=resolved.context;
     return { ...schedule, context: snapshot, workspace: snapshot.workspace,...(resolved.executionPermissions?{executionPermissions:resolved.executionPermissions}:{}) };
   };
-  const catalogs = Object.fromEntries(Object.entries(adapters).filter(([id, adapter]) => id !== 'local-process' && adapter.status).map(([id, adapter]) => [id, new ModelCatalog(() => adapter.status(), {reportConnection:id==='openrouter'})]));
+  const catalogs = Object.fromEntries(Object.entries(adapters).filter(([id, adapter]) => id !== 'local-process' && adapter.status).map(([id, adapter]) => [id, new ModelCatalog(() => adapter.status(), {reportConnection:id==='openrouter'||id==='deepseek'})]));
   const catalog = (desktopPreview ? catalogs.codex : catalogs.copilot) || new ModelCatalog(() => desktopPreview ? codex.status() : copilot.status());
   const providerStatuses = () => providerCatalogSummaries(catalogs);
+  const manageProviderPicker = args => {
+    const result = providerPickerPreferences(settings, args, Object.keys(catalogs));
+    if(args.action==='set'){notify();remote.changed();}
+    return result;
+  };
+  if(browser)browser.providerPickerPreferences=manageProviderPicker;
   const permissionPreviews = new Map();
   function permissionSchedule(schedule, catalog) {
     // A saved run's permissions belong to its captured context, even when its
@@ -300,6 +316,18 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
     engine.resume(run.id, failure.retryPrompt || 'Retry the previous request.');
     return { ok: true, runId: run.id };
   }
+  async function refreshNewChatContext(value, { paired = false } = {}) {
+    const result = await refreshChatDraftContext(context, () => {
+      const useProject = value.projectId || value.workspaceId || (!paired && desktopPreview);
+      const project = useProject ? preview.projectFor(value) : null;
+      const workspaceId = project?.workspaceId || value.workspaceId;
+      const workspace = paired ? value.commandFolder && pairedStartingWorkspace(context, workspaceId, value.commandFolder) : value.workspace;
+      return { ...chatContextOptions({ ...value, workspaceId, workspace }, context, settings.get().workspace), projectId: project?.id };
+    });
+    notify();
+    remote.changed();
+    return { ...result, catalog: integrations.decorateCatalog(result.catalog) };
+  }
   async function buildChatSchedule(value,{attachmentOnly=false}={}){
     let requestedMcpServers=value.mcpServers;
     const defaults=settings.get();
@@ -328,7 +356,12 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       validateModelOptions(configured,model);
       value={chatType:'internet',provider,...configured,workspaceId:value.workspaceId||context.get().defaultWorkspaceId,prompt:value.prompt,includeDefaults:true,selectedIds:[],skillDirectories:[],mcpServers:{}};
     }
-    const snapshot=context.capture({workspaceId:value.workspaceId,workspace:value.workspace||(!value.workspaceId?defaults.workspace:undefined),selectedIds:value.selectedIds,agentId:value.agentId,includeDefaults:value.includeDefaults});
+    if(value.provider==='deepseek'&&!value.model&&defaults.provider!=='deepseek'){
+      const deepSeekCatalog=await catalogs.deepseek?.get();
+      if(!deepSeekCatalog?.available||!deepSeekCatalog.defaultModel)throw Error('Connect DeepSeek and refresh its models on the executing computer.');
+      value={...value,model:deepSeekCatalog.defaultModel};
+    }
+    const snapshot=context.capture(chatContextOptions(value,context,defaults.workspace));
     if(updateCoordinator)Object.assign(snapshot,{workspaceId:null,workspaceName:null,workspace:structuredClone(defaults.workspace),baseWorkspace:structuredClone(defaults.workspace),includeDefaults:false,selectedIds:[],agentId:null,entries:[]});
     const managedConnections=validateManagedRequirements(value.managedConnections);
     if(value.managedConnectionWorkspaceId!==undefined&&!managedConnections.length)throw Error('Select named connections together with their workspace binding.');
@@ -356,7 +389,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   // showing one of those chats can skip its full state refresh.
   let notifyTimer=null,notifyRuns=new Set(),notifyStream=true,lastFullNotifyAt=0;
   const flushNotify=()=>{notifyTimer=null;const data=JSON.stringify({runs:[...notifyRuns].slice(0,50),stream:notifyStream});notifyRuns=new Set();if(!notifyStream){stateCache.clear();lastFullNotifyAt=Date.now();}notifyStream=true;for(const client of eventClients)client.write('event: change\ndata: '+data+'\n\n');};
-  const notify=(run,change)=>{if(!change?.stream)stateGeneration++;if(run?.id)notifyRuns.add(run.id);notifyStream&&=change?.stream===true;if(!notifyTimer)notifyTimer=setTimeout(flushNotify,change?.stream?120:Math.max(40,1000-(Date.now()-lastFullNotifyAt)));};
+  const notify=(run,change)=>{if(!change?.stream)stateGeneration++;for(const id of affectedChatIds(run))notifyRuns.add(id);notifyStream&&=change?.stream===true;if(!notifyTimer)notifyTimer=setTimeout(flushNotify,change?.stream?120:Math.max(40,1000-(Date.now()-lastFullNotifyAt)));};
   // Each non-stream notice makes every window rebuild owner state (~70 ms on the Electron
   // main thread, which also routes page input). Agent tool activity can produce several
   // per second; batch them so full refreshes run at most about once per second.
@@ -368,12 +401,12 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
     // the state projection. Before, a large projection overlapping them failed with STATE_CHANGED
     // (503) and clients such as the iPhone retried full state loads.
     if(req.method!=='GET'&&req.method!=='HEAD'&&!stateNeutralPosts.has(String(req.url||'').split('?')[0])){stateGeneration++;res.once('finish',()=>{stateGeneration++;stateCache.clear();});}
-    const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(performanceDiagnostics.measureSync('http.serialize', () => JSON.stringify(value))); };
+    const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(performanceDiagnostics.measureSync('http.serialize', () => JSON.stringify(withoutDeepSeekHistory(value)))); };
     try {
       if (req.headers.host !== new URL(origin).host) return json(403, { error: 'Invalid host.' });
       res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'nonce-"+styleNonce+"'; img-src 'self' data: blob: https: http:; connect-src 'self'; frame-src 'self' data: blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
+      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'nonce-"+styleNonce+"'; img-src 'self' data: blob: https: http:; connect-src 'self' https://api.dictionaryapi.dev; frame-src 'self' data: blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
       const url = new URL(req.url, origin);
       if (url.pathname === '/' && url.searchParams.get('token') === token) {
         res.setHeader('Set-Cookie', `proteus=${token}; HttpOnly; SameSite=Strict; Path=/`);
@@ -514,7 +547,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
         workspaceProjects,
         ...(desktopPreview?{desktopPreview:{...workspaceProjects,designDemo:!!designReminders}}:{}),
         attention:service.desktopAttention(),updates:service.updates?.status()||null,
-        schedules, runs: runs.map(run => url.searchParams.has('summaries') ? {...runSummary(run),...workspaceProjects.memberships[run.id],trigger:run.trigger,usage:run.usage,schedule:{id:run.schedule.id,name:run.schedule.name,provider:run.schedule.provider,model:run.schedule.model,workspace:run.schedule.workspace}} : ({ ...run, ...workspaceProjects.memberships[run.id], storage: storagePaths(home, run) })), providerSteeringMediaTypes:Object.fromEntries(Object.entries(engine.providers).map(([id,provider])=>[id,provider.acceptedSteeringMediaTypes||[]])),providerSteering:Object.fromEntries(Object.entries(engine.providers).map(([id,provider])=>[id,typeof provider.steer==='function'])),providerStatus: catalog.value, providerStatuses: providerStatuses(),questionAttachmentMediaTypes:Object.fromEntries(Object.keys(adapters).map(id=>[id,questionAttachmentMediaTypes.filter(type=>adapters[id]?.acceptedMediaTypes?.includes(type))])),attachmentMediaTypes:Object.fromEntries(Object.keys(adapters).map(id=>[id,adapters[id]?.acceptedMediaTypes||[]])),mcpStatusProviders:Object.keys(adapters).filter(id=>typeof adapters[id]?.mcpStatus==='function'),mcpLoginProviders:['copilot','codex','claude'].filter(id=>typeof adapters[id]?.mcpLogin==='function'),
+        schedules, runs: runs.map(run => url.searchParams.has('summaries') ? {...runSummary(run),...workspaceProjects.memberships[run.id],trigger:run.trigger,usage:run.usage,schedule:{id:run.schedule.id,name:run.schedule.name,provider:run.schedule.provider,model:run.schedule.model,workspace:run.schedule.workspace}} : ({ ...withoutDeepSeekHistory(run), ...workspaceProjects.memberships[run.id], storage: storagePaths(home, run) })), providerSteeringMediaTypes:Object.fromEntries(Object.entries(engine.providers).map(([id,provider])=>[id,provider.acceptedSteeringMediaTypes||[]])),providerSteering:Object.fromEntries(Object.entries(engine.providers).map(([id,provider])=>[id,typeof provider.steer==='function'])),providerStatus: catalog.value, providerStatuses: providerStatuses(),questionAttachmentMediaTypes:Object.fromEntries(Object.keys(adapters).map(id=>[id,questionAttachmentMediaTypes.filter(type=>adapters[id]?.acceptedMediaTypes?.includes(type))])),attachmentMediaTypes:Object.fromEntries(Object.keys(adapters).map(id=>[id,adapters[id]?.acceptedMediaTypes||[]])),mcpStatusProviders:Object.keys(adapters).filter(id=>typeof adapters[id]?.mcpStatus==='function'),mcpLoginProviders:['copilot','codex','claude'].filter(id=>typeof adapters[id]?.mcpLogin==='function'),
         permissions: engine.permissions.get(),
         home, life: designReminders?{enabled:true,configured:true,ready:true,identity:designReminders.identity,capabilities:[],synthetic:true}:life.get(), settings: settings.get(), context: contextCatalog, standup: standup.get(), browserAvailable: !!browser, schedulerErrors, recoveryErrors: engine.recoveryErrors || [], ...hostPlatformMetadata(), version: packageVersion,
         scheduler: { running: true, background, message: background ? 'The desktop host keeps running when its window is closed. Quit Proteus stops execution. The computer must be awake.' : 'Schedules run while this host process is running.' }
@@ -606,6 +639,12 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       if (url.pathname === '/api/workspace-files/folder' && req.method === 'POST') return json(200, workspaceFiles.createFolder(await body(req)));
       if (url.pathname === '/api/workspace-files/read' && req.method === 'POST') return json(200, workspaceFiles.read(await body(req)));
       if (url.pathname === '/api/workspace-files/create' && req.method === 'POST') return json(200, workspaceFiles.createMarkdown(await body(req)));
+      if (url.pathname === '/api/navigation-preferences' && req.method === 'POST') {
+        return json(200, navigationPreferences(settings, await body(req,4096)));
+      }
+      if (url.pathname === '/api/provider-picker' && req.method === 'POST') {
+        return json(200, manageProviderPicker(await body(req,16384)));
+      }
       if (url.pathname === '/api/settings' && req.method === 'POST') {
         const value = await body(req); const old = settings.get();
         if(value.settings?.updateCoordinator&&JSON.stringify(value.settings.updateCoordinator)!==JSON.stringify(old.updateCoordinator))await (await import('./services/updates/update-coordinator.js')).updateCoordinatorConfiguration(value.settings,catalogs);
@@ -617,6 +656,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
         }
         const saved = settings.save(value.settings, value.expectedRevision);
         if(JSON.stringify(old.preferences?.computerOrder)!==JSON.stringify(saved.preferences?.computerOrder)){notify();remote.changed();}
+        if(JSON.stringify(old.preferences?.providerPicker)!==JSON.stringify(saved.preferences?.providerPicker)){notify();remote.changed();}
         engine.historyCache.configure(saved.resources);
         if (JSON.stringify(old.workspace) !== JSON.stringify(saved.workspace)) {
           const config = context.config();
@@ -627,6 +667,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       if (url.pathname === '/api/context' && req.method === 'GET') return json(200, integrations.decorateCatalog(context.get(url.searchParams.get('workspaceId') || undefined)));
       if (url.pathname === '/api/context/preview' && req.method === 'POST') { const value = await body(req); return json(200, contextPlan(context.get(value.workspaceId), value)); }
       if (url.pathname === '/api/context/refresh' && req.method === 'POST') { const value = await body(req); const result = await context.refreshAsync({workspaceId:value.workspaceId,root:value.root}); notify(); return json(200,result); }
+      if (url.pathname === '/api/chat/context/refresh' && req.method === 'POST') return json(200,await refreshNewChatContext(await body(req)));
       if (url.pathname === '/api/context' && req.method === 'POST') {
         const value = await body(req);
         if(value.action==='reorder-workspaces'){const result=context.reorderWorkspaces(value.ids,value.expectedRevision);notify();remote.changed();return json(200,result);}
@@ -838,19 +879,20 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       }
       if (url.pathname === '/api/chat' && req.method === 'POST') {
         let value = await body(req);value={...value,inputOrigin:localInputOrigin(value.inputOrigin,service)};
-        const run = await service.startSharedSetup(value, async () => {
+        const run = await withChatStartBoundary(beginCreate => service.startSharedSetup(value, async () => {
         const project=value.purpose==='update'?null:preview?.projectFor(value);if(project&&(desktopPreview||value.projectId||value.workspaceId))value={...value,workspaceId:project.workspaceId};
         if(value.fileReferences&&value.purpose)throw Error('Start an ordinary user chat to share workspace references.');
         const fileReferences=prepareFileReferences(workspaceExplorer,value.fileReferences);
         if(fileReferences.length&&!value.prompt?.trim())value={...value,prompt:'Review the attached workspace references.'};
         const files=Array.isArray(value.attachments)?value.attachments:[],schedule=await buildChatSchedule(value,{attachmentOnly:files.length>0});
-        if(!files.length){const run=engine.createRun(schedule,'chat',null,{inputOrigin:value.inputOrigin,setupId:value.setupId,fileReferences});if(project)preview.associate(run,project,engine);return run;}
+        if(!files.length){beginCreate();const run=engine.createRun(schedule,'chat',null,{inputOrigin:value.inputOrigin,setupId:value.setupId,fileReferences});if(project)preview.associate(run,project,engine);return run;}
         if(files.length>chatAttachmentLimits.maxBatchFiles||!value.consentId||!value.draftId||!value.messageId||value.providerId!==schedule.provider)throw new Error('Review the exact files and named provider before sending.');
         await remote.attachmentConsents.verify({consentId:value.consentId,draftId:value.draftId,messageId:value.messageId,providerId:schedule.provider,deviceId:'local-desktop',attachmentIds:files});
+        beginCreate();
         const run=engine.createRun(schedule,'chat',null,{deferStart:true,attachmentOnly:!schedule.prompt.trim(),inputOrigin:value.inputOrigin,setupId:value.setupId,fileReferences});if(project)preview.associate(run,project,engine);let prepared;
         try{prepared=await remote.attachmentConsents.prepareSend({consentId:value.consentId,draftId:value.draftId,chatId:run.id,messageId:value.messageId,providerId:schedule.provider,deviceId:'local-desktop',attachmentIds:files});engine.startDeferredRun(run.id,{proofId:prepared.proofId,attachmentIds:files,messageId:value.messageId});return run;}
         catch(error){if(prepared)await remote.attachmentConsents.releaseProof(prepared.proofId).catch(()=>{});engine.discardDeferredRun(run.id);throw error;}
-        });return json(200,run);
+        }));return json(200,run);
       }
       const match = url.pathname.match(/^\/api\/runs\/([a-f0-9-]+)\/(clear-question|answer-question|reply|resume|cancel|send|edit-queued|remove-queued|steer-queued|recover|file-reference)$/);
       if (match && req.method === 'POST') {
@@ -973,6 +1015,22 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
         const result=await catalogs.openrouter.get(true);
         notify();remote.changed();return json(200,result);
       }
+      if (url.pathname === '/api/deepseek/connection' && req.method === 'POST') {
+        if (adapters.deepseek!==deepseek) return json(404,{error:'DeepSeek is unavailable on this owner.'});
+        const value=await body(req,4096);
+        if (deepSeekConnectionChanging) throw Error('DeepSeek connection setup is already in progress.');
+        if (deepseek.sessions.size) throw Error('Wait for DeepSeek work to finish before changing its connection.');
+        deepSeekConnectionChanging=true;
+        try {
+          await deepSeekCredentials.configure(value);
+          await catalogs.deepseek.pending;
+          const result=await catalogs.deepseek.get(true);
+          notify();remote.changed();return json(200,result);
+        } finally {
+          deepSeekConnectionChanging=false;
+          queueMicrotask(()=>engine.drain());
+        }
+      }
       if (url.pathname === '/api/provider-auth' && req.method === 'POST') {
         const value=await body(req);
         if(value.providerId==='claude'&&value.action==='setup-status')return json(200,claudeSetupToken.status());
@@ -991,9 +1049,10 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
           checkIdle();
           const saved=claudeSetupToken.select(value.mode);
           const status=await catalogs.claude.get(true);notify();
-          return json(200,{...saved,connection:{providerId:'claude',state:status.available&&!status.error?'connected':'failed'},error:status.error||null});
+          return json(200,{...saved,connection:{providerId:'claude',state:status.available&&!status.error?'connected':status.authenticationRequired?'idle':'failed'},error:status.authenticationRequired?null:status.error||null});
         }
-        if(value.providerId==='claude'&&value.action==='start'&&claudeSetupToken.status().mode==='setup-token')throw Error('Replace the separate Claude setup token in Keychain or switch to Claude Code sign-in.');
+        if(value.providerId==='claude'&&value.action==='status')return json(200,providerAuth.status('claude',catalogs.claude?.value));
+        if(value.providerId==='claude'&&['start','install-runtime'].includes(value.action)&&claudeSetupToken.status().mode==='setup-token')throw Error('Replace the separate Claude setup token in Keychain or switch to Claude Code sign-in.');
         return json(200,await providerAuth.handle(value));
       }
       if (url.pathname === '/api/chat-image' && req.method === 'POST') {
@@ -1023,7 +1082,8 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       const navigationCode=req.url?.split('?')[0]==='/api/content-tabs'&&['NAVIGATION_CONFLICT','NAVIGATION_OPERATION_CONFLICT','NAVIGATION_TAB_CLOSED','HISTORY_PAGE_REQUIRED'].includes(error.code)?error.code:undefined;
       const lifeSaveRejected=req.url?.split('?')[0]==='/api/life/action'&&[404,409,422].includes(error.status);
       const scratchRejected=req.url?.split('?')[0]==='/api/scratchpad'&&error.code==='SCRATCH_REJECTED';
-      json(400,{error:error.message,...(navigationCode?{code:navigationCode}:lifeSaveRejected?{code:'LIFE_SAVE_REJECTED'}:scratchRejected?{code:'SCRATCH_REJECTED'}:{})});
+      const startError=req.url?.split('?')[0]==='/api/chat'?chatStartError(error):{};
+      json(400,{error:error.message,...(navigationCode?{code:navigationCode}:lifeSaveRejected?{code:'LIFE_SAVE_REJECTED'}:scratchRejected?{code:'SCRATCH_REJECTED'}:startError)});
     }
   });
   try { await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); }); }
@@ -1031,7 +1091,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   origin = `http://127.0.0.1:${server.address().port}`;
   atomicJSON(path.join(home, 'connection.json'), { origin, token, pid: process.pid });
   const timer = timers ? setInterval(() => { void performanceDiagnostics.measure('scheduler.tick', () => engine.tick()).catch(error => engine.emit('scheduler-error', { error: error.message, at: new Date().toISOString() })); }, 1000) : null;
-  const service = { readChatAttachment, mnemosyne:new MnemosyneOperations({omi,engine}), desktopControl,workspaceProjects:preview, designDemo:!!designReminders, desktopPreview:desktopPreview?preview:null, performanceDiagnostics, notify, desktopAttention:()=>[...(service.browserAttention?.()||[]),...remote.documents.list().filter(item=>!item.approvedAt).map(item=>({id:'document:'+item.requestId,kind:'document',title:item.deviceName+' requests '+item.title,requestId:item.requestId,path:item.path,at:new Date(Date.parse(item.expiresAt)-600000).toISOString()})),...service.attention()], attention:()=>[...integrations.consumers().filter(item=>['needs-auth','failed'].includes(item.connection)).map(item=>({id:'integration:'+item.id,kind:'connection',title:(item.profile.label||item.server)+' needs attention',section:'integrations',at:item.checkedAt})),...activity.notifications().items.filter(item=>!item.readAt).map(item=>({id:'notification:'+item.id,notificationId:item.id,kind:'notification',notificationType:item.type,title:item.title,body:item.body,chatId:item.chatId,destination:item.destination,requestId:item.requestId,requestKind:item.requestKind,silent:item.silent===true,...(item.browserIssue?{browserIssue:item.browserIssue,silent:item.silent===true}:{}),at:item.createdAt}))], browserProfiles, integrations, engine, settings, context, standup, omi, life, account, activity, workspaceFiles, workspaceExplorer, attachments, buildChatSchedule, usage, catalog, catalogs, origin, token, home, url: `${origin}/?token=${token}`, async close() {
+  const service = { readChatAttachment, mnemosyne:new MnemosyneOperations({omi,engine}), desktopControl,workspaceProjects:preview, designDemo:!!designReminders, desktopPreview:desktopPreview?preview:null, performanceDiagnostics, notify, desktopAttention:()=>[...(service.browserAttention?.()||[]),...remote.documents.list().filter(item=>!item.approvedAt).map(item=>({expiresAt:item.expiresAt,id:'document:'+item.requestId,kind:'document',title:item.deviceName+' requests '+item.title,requestId:item.requestId,path:item.path,at:new Date(Date.parse(item.expiresAt)-600000).toISOString()})),...service.attention()], attention:()=>[...integrations.consumers().filter(item=>['needs-auth','failed'].includes(item.connection)).map(item=>({id:'integration:'+item.id,kind:'connection',title:(item.profile.label||item.server)+' needs attention',section:'integrations',at:item.checkedAt})),...activity.notifications().items.filter(item=>!item.readAt&&!item.resolvedAt).map(activityAttentionItem)], browserProfiles, integrations, engine, settings, context, standup, omi, life, account, activity, workspaceFiles, workspaceExplorer, attachments, buildChatSchedule, usage, catalog, catalogs, origin, token, home, url: `${origin}/?token=${token}`, async close() {
     await service.lifeAskHost?.close();
     clearInterval(managedTimer);lifeOptions.powerMonitor?.removeListener?.('resume',managedWake);await service.managedConnections?.close();
     await stateProjection.close();await service.updates?.close();await service.scheduleControl?.close();await service.chatControl?.close();await desktopControl?.close();
@@ -1056,6 +1116,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   service.browserHistory=new BrowserHistory(home,{hostId:()=>service.remote?.identity().hostId});
   service.contentTabs=new ContentTabs(home,{history:service.browserHistory,profiles:()=>browserProfiles.list().items,onChange:result=>{const metadata={scope:result.scope,id:result.id,revision:result.revision};for(const client of eventClients)client.write('event: content-tabs\ndata: '+JSON.stringify(metadata)+'\n\n');notify();remote?.broadcast('tabs',metadata,result.scope==='chat'?result.id:undefined);}});
   service.startSharedSetup=sharedSetupStarts(service);
+  service.refreshNewChatContext=refreshNewChatContext;
   service.sharedDrafts=new SharedDrafts(home,{validate:value=>{
     if(value.kind==='reply'){engine.getRun(value.id);return;}
     if(!['workspace','project'].includes(value.scope)||!service.contentTabs.get(value.scope,value.scopeId).tabs.some(tab=>tab.id===value.id&&tab.setup))throw Error('This setup tab is no longer open in its project.');

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import {notificationDeadline,notificationTiming} from '../../../public/features/chats/notification-delivery.js';
 import {lifeAskFirstTurn} from '../life/life-ask-policy.js';
 import {websiteNotification,portableWebsiteNotification} from './website-notification.js';
 import { EventEmitter } from 'node:events';
@@ -46,8 +47,8 @@ function pendingPreview(pending) {
 }
 function reviewRequests(run){
  const requests=new Map(),pending=run.status==='awaiting_input'?run.pending:null;
- if(pending?.id&&['question','permission'].includes(pending.type))requests.set(pending.id,{id:pending.id,kind:pending.type,preview:pendingPreview(pending)});
- for(const question of run.userQuestions||[])if(question.status==='pending'&&question.id&&!requests.has(question.id))requests.set(question.id,{id:question.id,kind:'question',preview:'Question: '+(question.question||question.text||question.header||'')});
+ if(pending?.id&&['question','permission'].includes(pending.type))requests.set(pending.id,{id:pending.id,kind:pending.type,occurredAt:pending.createdAt,preview:pendingPreview(pending)});
+ for(const question of run.userQuestions||[])if(question.status==='pending'&&question.id&&!requests.has(question.id))requests.set(question.id,{id:question.id,kind:'question',occurredAt:question.createdAt,preview:'Question: '+(question.question||question.text||question.header||'')});
  return [...requests.values()];
 }
 export class ActivityStore extends EventEmitter {
@@ -137,7 +138,7 @@ export class ActivityStore extends EventEmitter {
     if(requestKey){const previous=this.data.notifications.find(item=>item.requestKey===requestKey);if(previous)return previous;}
     const title = chatTitle ? (type === 'review.required' ? (detail.requestKind==='permission'?'Approval required · ':detail.requestKind==='question'?'Question · ':'Needs attention · ') : type === 'schedule.completed' ? 'Schedule done · ' : '') + chatTitle : generic;
     const body = type === 'device.reconnected' ? `Connected to the relay after approximately ${offlineSeconds < 60 ? offlineSeconds + ' seconds' : Math.round(offlineSeconds / 60) + ' minutes'} offline.` : preview || (chatTitle ? generic + '.' : 'Open Proteus to view the details.');
-    const item = { id: randomUUID(), type, title, body, ...(hostName ? { hostName } : {}), createdAt: this.clock().toISOString(), ...Object.fromEntries(['hostId', 'chatId', 'scheduleId', 'deviceId'].filter(key => typeof detail[key] === 'string').map(key => [key, detail[key].slice(0, 128)])), ...(type === 'device.reconnected' ? { offlineSeconds } : {}) };
+    const item = { id: randomUUID(), type, title, body, ...(hostName ? { hostName } : {}), createdAt: this.clock().toISOString(), ...notificationTiming(detail), ...Object.fromEntries(['hostId', 'chatId', 'scheduleId', 'deviceId'].filter(key => typeof detail[key] === 'string').map(key => [key, detail[key].slice(0, 128)])), ...(type === 'device.reconnected' ? { offlineSeconds } : {}) };
     if(requestKey)item.requestKey=requestKey;
     if(type==='review.required'&&detail.requestId)Object.assign(item,{requestId:detail.requestId,requestKind:detail.requestKind});
     if(completion&&this.data.preferences.quietMode!==false)item.sound=false;
@@ -196,11 +197,11 @@ export class ActivityStore extends EventEmitter {
       if(run.deleted){reconcile({...run,pending:null,userQuestions:[]});this.states.delete(run.id);this.log('info','chat.deleted',`Chat ${run.id} deleted from Proteus.`,{hostId:hostId()});return;}
       const before = this.states.get(run.id); this.states.set(run.id, snapshot(run));
       reconcile(run);
-      for(const request of reviewRequests(run))if(before?.pending!==request.id&&!before?.questions?.includes(request.id))this.add('review.required',{...describe(run),requestId:request.id,requestKind:request.kind,preview:request.preview});
+      for(const request of reviewRequests(run))if(before?.pending!==request.id&&!before?.questions?.includes(request.id))this.add('review.required',{...describe(run),requestId:request.id,requestKind:request.kind,occurredAt:request.occurredAt,preview:request.preview});
       if (run.status === 'completed' && before?.status !== 'completed') {
         const scheduled = run.trigger !== 'chat';
         const actionTurn=run.schedule?.lifeAsk?.actionRequestId&&run.events.findLast(event=>event.role==='user')?.data?.inputOrigin?.kind==='life-ask-approved-action';
-        if (!actionTurn&&!lifeAskFirstTurn(run)&&(!scheduled || run.schedule.notifications?.onCompletion === true)) this.add(scheduled ? 'schedule.completed' : 'chat.completed', { ...describe(run), turnId:run.turns?.at(-1)?.id||run.finishedAt||run.updatedAt, preview: lastReply(run), ...(scheduled ? { scheduleId: run.schedule.id } : {}) });
+        if (!actionTurn&&!lifeAskFirstTurn(run)&&(!scheduled || run.schedule.notifications?.onCompletion === true)) this.add(scheduled ? 'schedule.completed' : 'chat.completed', { ...describe(run), turnId:run.turns?.at(-1)?.id||run.finishedAt||run.updatedAt, occurredAt:run.finishedAt, preview: lastReply(run), ...(scheduled ? { scheduleId: run.schedule.id } : {}) });
       }
       if (before?.status !== run.status) this.log(['failed', 'interrupted'].includes(run.status) ? 'warning' : 'info', 'chat.' + run.status, `Chat ${run.id}: ${run.status}.`, { hostId: hostId() });
     };
@@ -221,10 +222,12 @@ export class ActivityStore extends EventEmitter {
         if(foreign&&row.item.type==='life.answer'){this.data.outbox.push(this.data.outbox.shift());deferred.add(row);this.save();continue;}
         if (foreign || (row.item.type!=='life.answer'&&this.clock().getTime() - Date.parse(row.item.createdAt) > lifetime)) { this.data.outbox.shift(); this.save(); continue; }
         const saved=(row.kind||'notifications')==='notifications'?this.data.notifications.find(item=>item.id===row.item.id):null;
-        const historical=(row.kind||'notifications')==='notifications'&&(saved?.readAt||saved?.resolvedAt||this.clock().getTime()-Date.parse(row.item.createdAt)>300000);
+        const now=this.clock().getTime();
+        const latest=saved?{...row.item,readAt:saved.readAt,resolvedAt:saved.resolvedAt}:row.item;
+        const historical=(row.kind||'notifications')==='notifications'&&notificationDeadline(latest,now)<=now;
         // Preserve history, but delayed upload must not turn an old/resolved
         // event into a fresh alert on another device.
-        const item=historical?{...row.item,...saved,silent:true}:row.item;
+        const item=historical?{...latest,silent:true}:row.item;
         try { const result=await this.publish(item, current,row.kind||'notifications');if(saved&&item.type==='life.answer'){saved.publishedAt=this.clock().toISOString();if(Number.isSafeInteger(result?.pushAcceptedAt)&&result.pushAcceptedAt>0)saved.pushAcceptedAt=result.pushAcceptedAt;} } catch (error) {
           // Older servers do not accept website events yet. Keep those bounded
           // retry receipts until the coordinated web rollout, while allowing

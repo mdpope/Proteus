@@ -1,17 +1,60 @@
 Unscheduled ideas and known gaps live in [the parking lot](parking-lot.md); they are not part of any release until moved into a plan.
 
-## Nov 28 — planning
+## Nov 30 — in development
+
+The desktop performance follow-up covers the recurring tab synchronization pause with 220 dormant project tabs. The acceptance run measures the app renderer, the embedded page and Electron’s main process separately.
+
+The Nov 30 release carries forward N28-01 through N28-08 with their original acceptance criteria. Keeping unfinished forms alive across iPad browser tab switches is the first priority. The operator authorized the combined 0.2.49 rollout to all paired desktops, both enrolled mobile devices, production web and public desktop downloads. Profile new features at rest, during use and after dismissal. [Release plan](2026-11-30-release-plan.md) · [Implementation and performance results](releases/2026-11-30/implementation.md)
+
+- **N30-01** brings desktop context selection to iPhone and iPad project chats, including New Chat and chat details.
+- **N30-02** applies the active Proteus colors to Connections, Add computer and the pairing QR scanner.
+- **N30-03** opens each photo viewer at the attachment the user tapped, including when filenames repeat.
+- **N30-04** adds full-chat photo previews to Selected files and limits removal to the attachment’s **×**.
+- **N30-05** keeps live browser pages and unfinished forms across iPad and iPhone tab switches, honoring the configured tab count and actual device capacity.
+- **N30-06** fixes the flashing message box and lost text focus in iPad project New Chat.
+- **N30-07** uses Home-style headings and sidebar buttons for iPhone feature lists. The Workspaces **+** creates a workspace.
+- **N30-08** reconciles old iPhone chat cards with the owning computer so stopped turns lose the Working badge and active timer.
+- **N30-09** moves the Agents control into the chat header immediately before the run status.
+- **N30-10** investigates the basic google.com layout on iOS and checks the usual home and results pages against Safari on the same device.
+- **N30-11** matches iPad and iPhone chat controls to the theme. On iPhone, New Chat opens at Provider and advances through the applicable model options, skipping a configured Level and hiding unsupported Context and Speed details.
+- **N30-12** adds a one-button Claude Code login and fixes the collapsing optional setup-token controls in a source follow-up to the packaged build. Recurring session loss still needs a live check over the affected interval.
+- **N30-13** brings Workspace files to the same workspace, project and other resource menus on iPhone and iPad as on desktop.
+- **N30-14** verifies a physical controller-to-builder source transfer and native package return without GitHub. Build and upgrade chats reuse the owner’s private release storage and saved permission for routine file operations. [Storage instructions and acceptance](2026-11-30-release-plan.md#n30-14--complete-a-controller-to-builder-release-exchange-without-github)
+- **N30-15** covers one controller approval for a routine desktop upgrade and controller-side decisions for a hung chat, shell command or tab-history conflict.
+- **N30-16** gives authorized chat agents access to every Proteus setting, resource and action. It includes asking the sharing owner to turn individual features on or off for a named connected computer and reading back the outcome. [Coverage and acceptance](2026-11-30-release-plan.md#n30-16--give-chat-agents-access-to-every-proteus-setting-and-action)
+- **N30-17** restores the last project and selected tab when returning to an open iPad workspace tab. [Reproduction and acceptance](2026-11-30-release-plan.md#n30-17--restore-the-last-project-and-tab-when-returning-to-an-ipad-workspace-tab)
+- **N30-18** selects the workspace’s current primary folder in a new Files tab opened from that workspace or any of its projects on desktop, web, iPhone and iPad. [Opening rules and acceptance](2026-11-30-release-plan.md#n30-18--select-the-primary-workspace-folder-in-new-files-tabs)
+- **N30-19** loads reminders as the user scrolls, adds both sort directions with defaults for each field, and removes List from the All Items sort menu. [Sort defaults and acceptance](2026-11-30-release-plan.md#n30-19--load-reminders-on-scroll-and-choose-the-sort-direction)
+- **N30-20** tracks a Mac browser tab that remains as **New Tab** after its page disappears. The plan includes the reproduced Close failure and verification across windows and paired devices. [Ghost tab diagnosis](2026-11-30-release-plan.md#n30-20--close-a-desktop-browser-tab-after-its-page-disappears)
+- **N30-21** selects MeshCentral for Proteus Remote Desktop. The design covers Life invitations, attended and managed access for people and chats, viewer tabs, a configurable service address and a tray-controlled endpoint that stays reachable through app upgrades. [Release scope and acceptance](2026-11-30-release-plan.md#n30-21--integrate-meshcentral-remote-desktop-with-proteus) · [Interactive design demo](design/2026-11-30/remote-desktop.html)
+- **N30-22** tracks America First’s refusal before the User ID form in Proteus on Mac. Safari reached the form. The plan covers a verified bug restoring the default browser identity, a comparison with genuine Chrome, and opening the public sign-in from the affected tab in the system browser. [Diagnosis and acceptance](2026-11-30-release-plan.md#n30-22--restore-access-to-america-first-sign-in-on-mac)
+- **N30-23** gives enabled app buttons and menu triggers the same theme-aware hover highlight as browser toolbar buttons, including **Tab overview** and **Add tab**. [Hover behavior and acceptance](2026-11-30-release-plan.md#n30-23--highlight-clickable-app-buttons-on-hover)
+- **N30-24** implements a 100 ms pause before lifting for two-finger Back and Forward. Engine Room → Application → Navigation accepts 50–400 ms. On Windows, Linux and wheel-only remote sessions, a small continuation after the pause confirms. Enter also works. [Demo and acceptance](2026-11-30-release-plan.md#n30-24--pause-before-a-two-finger-swipe-changes-tabs-or-browser-history)
+- **N30-25** prevents startup, wake and reconnect from replaying expired notifications as banners. Older unread items remain in history. [Reproduction and acceptance](2026-11-30-release-plan.md#n30-25--keep-expired-notifications-in-history-and-stop-banner-replay)
+- **N30-26** adds one Notifications button to the app’s top navigation bar only, immediately left of the app-level Tab overview on desktop and web. Its right-side overlay offers per-item actions and clearing, and dismisses on an outside click without moving the tab. [Overlay requirements](2026-11-30-release-plan.md#n30-26--open-notifications-in-a-right-side-overlay-on-desktop-and-web)
+- **N30-27** adds Life Instant Messages with one-to-one chats, groups, threads and Message yourself. The demo formats text in the message box as you type. A **Source** icon shows the underlying Markdown. Code tools show a dark editing area immediately. The demo tray stages screenshots in the selected draft or thread. The preview includes theme overrides, author-editable inline Scratches, and read-only attachments from Scratchpad and Workspace Files. Computer files show their remaining days and expire from relay storage after 30 days. Life sign-in restores authorized history using a deployment key held outside the application servers. [Design and preview](2026-11-30-instant-messages.md)
+- **N30-28** adds **Lookup [text]** throughout Proteus. A dismissible dictionary popover offers **Search Google** for the full selection in an adjacent browser tab in the originating strip. [Lookup behavior and acceptance](2026-11-30-release-plan.md#n30-28--look-up-words-anywhere-in-proteus)
+- **N30-29** gives the sub-agent reader a single scrolling transcript, normal chat formatting, collapsed tool output and a **Latest** button. Live updates and earlier pages preserve the message being read. [Agent reader acceptance](2026-11-30-release-plan.md#n30-29--read-sub-agent-progress-without-losing-your-place)
+
+- **N30-30** adds DeepSeek authentication, model controls, peak and off-peak rates, and chat and turn costs. Each owner can also order and hide providers in the chat picker. These changes follow the frozen 0.2.49 packages. [DeepSeek provider](providers.md#deepseek)
+- **N30-31** brings the Dec 1 source refresh into this release. New Chat refreshes the instructions the owner will actually use and preserves the draft for an explicit Send. [Changed instructions in New Chat](2026-11-30-release-plan.md#n30-31--refresh-changed-instructions-from-new-chat)
+
+The plan also records an [open question about a default memory vault for ordinary chats](2026-11-30-release-plan.md#open-design-question--a-default-memory-vault-for-ordinary-chats).
+
+## Nov 28 — carried into Nov 30
 
 - **N28-01** brings the iOS tab overview transition to desktop. A pinch or a click on Tab overview shrinks the visible content into its card while the surrounding window fades to the active theme’s background, green by default. [Nov 28 release plan](2026-11-28-release-plan.md)
 - **N28-02** lets agents propose and apply user-approved workspace folder and source changes, including instructions, skills, agents and MCP servers. [Workspace configuration](2026-11-28-release-plan.md#n28-02--let-agents-manage-workspace-folders-and-sources-with-approval)
 - **N28-03** extends agent project management with inspection, rename, reorder, default selection and deletion that rehomes chats and tabs. [Project management](2026-11-28-release-plan.md#n28-03--give-agents-the-project-controls-available-in-the-app)
-- **N28-04** fixes a reproduced blank Markdown tab and its native error notice when a chat opens a project document. [Markdown viewer](2026-11-28-release-plan.md#n28-04--fix-the-blank-project-tab-when-a-chat-opens-markdown)
+- **N28-04** covers the blank Markdown viewer and `startsWith` notice, reported again when a chat reopened the Nov 30 release plan. Verify the document text on both the first open and reuse of the same tab. [Markdown viewer](2026-11-30-release-plan.md#n28-04--fix-the-blank-project-tab-when-a-chat-opens-markdown)
 - **N28-05** fixes project links that open a blank PDF and makes refresh and restore use the file’s original workspace folder. [PDF viewer](2026-11-28-release-plan.md#n28-05--open-linked-pdfs-in-their-project-viewer)
 - **N28-06** adds optional Security Camera tabs for Reolink feeds. The Life web server shares the camera list and named SD/HD grids across an account’s signed-in devices. Resize tiles or expand a feed or stitched view to its window. Hidden camera views unload and other tab types keep their usual behavior. [Security Camera tabs](2026-11-28-release-plan.md#n28-06--save-reolink-camera-grids-in-security-camera-tabs)
 - **N28-07** extends the desktop Bitwarden integration with self-hosted connection setup and user-selected collections for cameras and approved agent actions. Camera Login items take their names from the camera list. The playback device reuses the credentials in memory during the unlocked run. [Bitwarden setup and access](2026-11-28-release-plan.md#n28-07--configure-bitwarden-for-cameras-and-approved-agent-actions)
 - **N28-08** sends a selected screen area directly to the floating Screenshots tray. Press **Command+Shift+E** on Mac or **Super+Shift+E** elsewhere, drag the rectangle and release. [Screenshot shortcut](2026-11-28-release-plan.md#n28-08--capture-a-selected-screen-area-directly-into-the-screenshots-tray)
 
-## Nov 27 — 0.2.48 open
+## Nov 27 — 0.2.48 closed
+
+Nov 27 closed on Nov 29. The closeout records which builds were deployed and which composer packages were held. [Nov 27 closeout](releases/2026-11-27/closeout.md)
 
 - Build and hold the composer follow-up locally. Use the executing computer’s model choices across clients, keep the compact phone menu, and show attachments above the editor.
 
@@ -5847,6 +5890,8 @@ input-method composition, cancellation and creation errors retaining the entered
 This records the reported behavior and requested fix; no UI reproduction or implementation claimed.
 
 ### BF-2026-10-15-06 — Clear changed-source alert with a working Refresh sources action
+
+Carried into [N30-31 in the Nov 30 release plan](2026-11-30-release-plan.md#n30-31--refresh-changed-instructions-from-new-chat), which adds the **Refresh context** action to the warning and composer.
 
 Reported blocker: starting a chat shows “Instructions changed. Refresh context before starting:
 [source name]” without explaining what changed or offering the recovery action in the alert.

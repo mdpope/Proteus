@@ -4,6 +4,7 @@ import {CopilotClient} from '@github/copilot-sdk';
 import {macRuntimeRelease,installMacRuntime,probeClaudeRuntime} from './mac-runtime.js';
 import {CodexRPC} from './codex.js';
 import {claudeExecutable} from './claude.js';
+import {createClaudeLoginBrowser} from './claude-login-browser.js';
 
 const providers=new Set(['copilot','codex','claude']);
 const terminal=new Set(['connected','failed','cancelled','timed-out']);
@@ -27,15 +28,38 @@ function stopChild(child){
   const timer=setTimeout(()=>{if(child.exitCode===null&&child.signalCode===null)try{if(process.platform!=='win32')process.kill(-child.pid,'SIGKILL');else child.kill('SIGKILL');}catch{try{child.kill('SIGKILL');}catch{}}},1000);timer.unref?.();
 }
 export class ProviderAuthManager {
-  constructor({adapters,settings,activeTurn=()=>false,onTerminal=()=>{},copilotClientFactory=baseDirectory=>new CopilotClient({baseDirectory,mode:'empty',logLevel:'none'}),codexClientFactory=options=>new CodexRPC(options),spawnProcess=spawn,stopProcess=stopChild,timeoutMs=600000,pollMs=2000,now=()=>Date.now()}={}){
+  constructor({adapters,settings,activeTurn=()=>false,onTerminal=()=>{},copilotClientFactory=baseDirectory=>new CopilotClient({baseDirectory,mode:'empty',logLevel:'none'}),codexClientFactory=options=>new CodexRPC(options),spawnProcess=spawn,stopProcess=stopChild,openExternal,timeoutMs=600000,claudeBrowserWaitMs=30000,pollMs=2000,now=()=>Date.now()}={}){
     this.adapters=adapters||{};this.settings=settings;this.activeTurn=activeTurn;this.onTerminal=onTerminal;this.copilotClientFactory=copilotClientFactory;this.codexClientFactory=codexClientFactory;this.spawnProcess=spawnProcess;this.stopProcess=stopProcess;this.timeoutMs=timeoutMs;this.pollMs=pollMs;this.now=now;this.records=new Map();
+    this.openExternal=openExternal;this.claudeBrowserWaitMs=claudeBrowserWaitMs;
   }
   snapshot(record){return {providerId:record.providerId,state:record.state,message:record.message||null,
     ...(record.runtimeIssue?{runtimeIssue:record.runtimeIssue,installable:record.installable===true}:{}),
-    ...(record.state==='installing'?{received:record.received||0,size:record.size}:{}),...(record.accountLabel?{accountLabel:record.accountLabel}:{}),...(record.url?{url:record.url}:{}),startedAt:record.startedAt,expiresAt:record.expiresAt};}
-  status(providerId){if(!providers.has(providerId))throw new Error('Choose Copilot, Codex, or Claude.');const record=this.records.get(providerId);return record?this.snapshot(record):{providerId,state:'idle',message:null};}
+    ...(record.state==='installing'?{received:record.received||0,size:record.size}:{}),...(record.accountLabel?{accountLabel:record.accountLabel}:{}),...(record.url?{url:record.url}:{}),
+    ...(record.providerId==='claude'&&record.state==='waiting'&&record.claudeBrowserURL?{canOpenBrowser:true,browserOpened:record.browserOpened===true}:{}),
+    startedAt:record.startedAt,expiresAt:record.expiresAt};}
+  status(providerId,catalog){
+    if(!providers.has(providerId))throw Error('Choose Copilot, Codex, or Claude.');
+    const record=this.records.get(providerId);
+    const idle={providerId,state:'idle',message:null};
+    if(providerId==='claude'&&catalog&&!this.isActive(providerId)){
+      if(catalog.available&&!catalog.error&&(!record||record.state!=='connected'&&Date.parse(catalog.checkedAt)>Date.parse(record.startedAt)))return {...idle,state:'connected'};
+      if(record?.state==='connected'&&catalog.authenticationRequired&&Date.parse(catalog.attemptedAt)>record.verifiedAt)return idle;
+    }
+    return record?this.snapshot(record):idle;
+  }
   isActive(providerId){const record=this.records.get(providerId);return !!record&&(!terminal.has(record.state)||!record.workSettled||record.cleaning||record.cleanedRevision!==record.resourceRevision);}
-  async handle({action,providerId}={}){if(action==='install-runtime')return this.start(providerId,{install:true});if(action==='start')return this.start(providerId);if(action==='status')return this.status(providerId);if(action==='cancel')return this.cancel(providerId);throw new Error('Choose a provider sign-in action.');}
+  async handle({action,providerId}={}){
+    if(action==='install-runtime')return this.start(providerId,{install:true});
+    if(action==='start')return this.start(providerId);
+    if(action==='status')return this.status(providerId);
+    if(action==='cancel')return this.cancel(providerId);
+    if(action==='open-browser'&&providerId==='claude'){
+      const record=this.records.get(providerId);
+      if(record)await this.openClaudeBrowser(record);
+      return this.status(providerId);
+    }
+    throw Error('Choose a provider sign-in action.');
+  }
   start(providerId,{install=false}={}){
     if(!providers.has(providerId)||!this.adapters[providerId])throw new Error('Choose an available provider.');
     if(this.activeTurn(providerId)||this.adapters[providerId].active||this.adapters[providerId].sessions?.size)throw new Error('Wait for active provider work to finish before signing in.');
@@ -60,7 +84,7 @@ export class ProviderAuthManager {
       if(providerId==='copilot')await this.copilot(record);else if(providerId==='codex')await this.codex(record);else await this.claude(record);}catch(error){if(!record.stopped){
       if(providerId==='claude'&&error.code==='ENOENT')record.runtimeIssue='missing';
       if(record.runtimeIssue)record.installable=managed;
-      record.state='failed';record.message='Sign-in did not complete. Retry or use the provider CLI on this computer.';record.url=null;record.accountLabel=null;record.stopped=true;}}finally{if(record.stopped)await this.cleanup(record);record.workSettled=true;this.notifyTerminal(record);}})();
+      record.state='failed';record.message=record.claudeFailure||'Sign-in did not complete. Retry or use the provider CLI on this computer.';record.url=null;record.accountLabel=null;record.stopped=true;}}finally{if(record.stopped)await this.cleanup(record);record.workSettled=true;this.notifyTerminal(record);}})();
     return this.snapshot(record);
   }
   notifyTerminal(record){if(record.notified||this.isActive(record.providerId))return;record.notified=true;this.onTerminal(record.providerId);}
@@ -72,6 +96,7 @@ export class ProviderAuthManager {
     if(record.stopped)return;
     const status=await adapter.status();
     if(record.stopped)return;
+    record.verifiedAt=this.now();
     record.state=status?.available?'connected':'failed';record.message=status?.available?'Connected. Refreshing provider models…':'Sign-in finished, but this provider is still unavailable. Refresh the connection or retry.';record.url=null;if(!status?.available)record.accountLabel=null;record.stopped=true;
   }
   async copilot(record){
@@ -108,11 +133,95 @@ export class ProviderAuthManager {
     try{const account=await client.request('account/read',{refreshToken:false},5000);record.accountLabel=accountLabel(account?.account?.email)||null;}catch{}
     await this.verify(record);
   }
-  async claude(record){
-    const adapter=this.adapters.claude,command=adapter.options?.command||claudeExecutable(),env={...process.env,...adapter.options?.env};
-    const child=this.spawnProcess(command,['auth','login','--claudeai'],{cwd:os.tmpdir(),env,stdio:'ignore',detached:process.platform!=='win32'});record.child=child;record.resourceRevision++;if(record.stopped)return;record.state='waiting';record.message='Complete Claude sign-in in the browser opened on this computer.';
-    const code=await new Promise((resolve,reject)=>{child.once('exit',resolve);child.once('error',reject);record.stopListening=()=>resolve(null);});
-    if(record.stopped)return;if(code!==0)throw new Error('Claude sign-in failed.');await this.verify(record);
+  openClaudeBrowser(record) {
+    if (record.state !== 'waiting' || !record.claudeBrowserURL) return;
+    if (record.browserOpening) return record.browserOpening;
+    const active = () => !record.stopped && record.state === 'waiting';
+    record.browserOpening = Promise.resolve().then(async () => {
+      if (!active()) return;
+      if (!record.browserWindow?.focus?.()) {
+        record.browserWindow = await this.openExternal(record.claudeBrowserURL, {providerId: 'claude'});
+      }
+      if (active()) {
+        record.browserOpened = true;
+        record.message = 'Complete Claude sign-in in the browser.';
+      }
+    }).catch(() => {
+      if (active()) {
+        record.browserOpened = false;
+        record.message = 'Could not open the browser. Select Open sign-in page to retry.';
+      }
+    }).finally(() => { record.browserOpening = null; });
+    return record.browserOpening;
+  }
+  closeClaudeBrowser(record) {
+    record.claudeBrowserURL = null;
+    record.browserClosing ??= (async () => {
+      await record.browserOpening;
+      try { await record.browserWindow?.close?.(); } catch {}
+      record.browserWindow = null;
+    })();
+    return record.browserClosing;
+  }
+  async claude(record) {
+    const adapter = this.adapters.claude;
+    const command = adapter.options?.command || claudeExecutable();
+    const env = {...process.env, ...adapter.options?.env};
+    for (const key of ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_REFRESH_TOKEN', 'CLAUDE_CODE_OAUTH_SCOPES', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY']) delete env[key];
+    if (typeof this.openExternal !== 'function') {
+      record.claudeFailure = 'Open Proteus on this computer to start Claude browser sign-in.';
+      throw Error(record.claudeFailure);
+    }
+    // On Windows Claude Code currently uses its native browser launcher.
+    const bridge = process.platform === 'win32' ? null : await createClaudeLoginBrowser();
+    const abort = new AbortController();
+    record.stopListening = () => abort.abort();
+    try {
+      if (record.stopped) return;
+      if (bridge) env.BROWSER = bridge.command;
+      const child = this.spawnProcess(command, ['auth', 'login', '--claudeai'], {
+        cwd: os.tmpdir(), env, stdio: ['pipe', 'ignore', 'ignore'], detached: process.platform !== 'win32',
+      });
+      record.child = child;
+      record.resourceRevision++;
+      let spawnError;
+      child.stdin?.on('error', () => {});
+      const exited = new Promise(resolve => {
+        child.on('error', error => { spawnError = error; });
+        child.once('close', resolve);
+      });
+      if (bridge) {
+        const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(this.claudeBrowserWaitMs)]);
+        const browserRequest = bridge.read(signal).then(url => {
+          if (record.stopped || abort.signal.aborted) return;
+          record.claudeBrowserURL = url;
+          record.state = 'waiting';
+          record.message = 'Opening the Claude sign-in page…';
+          void this.openClaudeBrowser(record);
+        }).catch(() => {
+          if (record.stopped || abort.signal.aborted) return;
+          record.claudeFailure = 'Claude Code did not provide a usable browser sign-in page. Retry or update Claude Code.';
+          this.stopProcess(child);
+        });
+        await exited;
+        abort.abort();
+        await browserRequest;
+      } else {
+        record.state = 'waiting';
+        record.message = 'Claude Code uses the system browser for sign-in on Windows.';
+        await exited;
+      }
+      if (record.stopped) return;
+      if (spawnError) throw spawnError;
+      if (child.exitCode !== 0 || record.claudeFailure) throw Error('Claude sign-in failed.');
+      record.state = 'verifying';
+      record.message = 'Checking the Claude connection…';
+    } finally {
+      abort.abort();
+      await this.closeClaudeBrowser(record);
+      await bridge?.close();
+    }
+    await this.verify(record);
   }
   async cleanup(record){
     record.installController?.abort();
@@ -128,7 +237,7 @@ export class ProviderAuthManager {
       }else if(record.providerId==='codex'){
         if(record.loginId&&record.state!=='connected')try{await record.client?.request('account/login/cancel',{loginId:record.loginId},5000);}catch{}
         try{await record.client?.close();}catch{}
-    }else this.stopProcess(record.child);
+    }else{this.stopProcess(record.child);await this.closeClaudeBrowser(record);}
       record.cleanedRevision=revision;
     })();try{await record.cleaning;}finally{record.cleaning=null;}
     if(record.cleanedRevision!==record.resourceRevision)await this.cleanup(record);

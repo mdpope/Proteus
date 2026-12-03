@@ -1,4 +1,5 @@
 import {openRouterCostText} from './openrouter-models.js';
+import {deepSeekCostText} from './deepseek-pricing.js';
 import {renderCopilotFusion} from './copilot-fusion.js';
 import {bindActiveTimePreference} from './allowance-controls.js';
 import {activeTimeContinuationAvailable} from './chat-recovery-state.js';
@@ -32,6 +33,20 @@ export function updateRunContext(root,usage){
  meter.hidden=fill===null;
  if(fill!==null&&meter.value!==fill)meter.value=fill;
 }
+function deepSeekTurnCostRows(turns = []) {
+ return turns.map((turn,index) => turn.deepSeekCost?.requests
+  ? `<li>Turn ${index+1} · ${esc(deepSeekCostText(turn.deepSeekCost,turn.activeSince?'running':turn.status))}</li>` : '').join('');
+}
+export function updateDeepSeekCosts(root,run) {
+ const total=root?.querySelector('[data-deepseek-cost]');
+ if(!total)return;
+ const cost=deepSeekCostText(run.deepSeekCost,run.status);
+ if(total.textContent!==cost)total.textContent=cost;
+ const turns=root.querySelector('[data-deepseek-turn-costs]');
+ const rows=deepSeekTurnCostRows(run.turns);
+ if(turns.innerHTML!==rows)turns.innerHTML=rows;
+ turns.parentElement.hidden=!rows;
+}
 export function renderRunDetails(run,{remote=false,desktopPreview=false,permissionHTML,mcp=false,mcpID='mcp-connections',contextID='refresh-run-context'}={}){
  const contextDisabled=remote||['queued','running','awaiting_input'].includes(run.status)?'disabled':'';
  const usage=run.usage||{},schedule=run.schedule||{},workspace=schedule.workspace||{},context=schedule.context||run.context||{};
@@ -57,8 +72,11 @@ export function renderRunDetails(run,{remote=false,desktopPreview=false,permissi
  const {label:contextLabel,fill}=runContextStatus(run.contextUsage);
  const fusion=renderCopilotFusion(run,esc);
  const fusionUsed=schedule.model==='copilot-fusion'||run.fusionTurns?.length||run.fusion;
+ const turnCosts=schedule.provider==='deepseek'?deepSeekTurnCostRows(run.turns):'';
+ const inferenceCost=schedule.provider==='openrouter'? `<div class="runtime-stat"><span>OpenRouter cost · this run</span><strong data-openrouter-cost>${esc(openRouterCostText(run.openRouterCost,run.status))}</strong></div>` :
+  schedule.provider==='deepseek'? `<div class="runtime-stat"><span>DeepSeek cost · this run</span><strong data-deepseek-cost>${esc(deepSeekCostText(run.deepSeekCost,run.status))}</strong><details data-chat-detail="deepseek-turn-costs" ${turnCosts?'':'hidden'}><summary>Costs by turn</summary><ul data-deepseek-turn-costs>${turnCosts}</ul></details></div>` : '';
  const diagnostics=`<details data-proteus-core><summary>Proteus core guidance · Required · v${run.appCapabilities?.core?.version||proteusOrientation.version}</summary><p class="note">${run.appCapabilities?'Loaded independently of workspace instructions.':'Applies on the next model turn, independently of workspace source selections.'}</p><pre>${esc(run.appCapabilities?.core?.text||proteusOrientation.text)}</pre></details>${run.appCapabilities?`<details><summary>App tools · ${run.appCapabilities.tools.length} registered</summary><p class="note">${esc(run.appCapabilities.permissionNote)}</p><ul>${run.appCapabilities.tools.map(tool=>`<li><strong>${esc(tool.name)}</strong> · ${tool.enabledBySelection?tool.loading:'Excluded by selected agent scope'}<p class="note">${esc(tool.description)}</p></li>`).join('')}</ul><p class="note">Captured ${esc(run.appCapabilities.capturedAt)}</p></details>`:''}<details><summary>Schedule snapshot</summary><pre>${esc(JSON.stringify(schedule,null,2))}</pre></details><p class="note">A finished turn records the end of the model response. Check the workflow result for completion.</p>`;
- return `<section class="card chat-detail-summary"><h2>Run details</h2><div class="chat-detail-metrics">${schedule.provider==='openrouter'?`<div class="runtime-stat"><span>OpenRouter cost · this run</span><strong data-openrouter-cost>${esc(openRouterCostText(run.openRouterCost,run.status))}</strong></div>`:''}<div class="runtime-stat"><span>Total AI runtime</span><strong data-runtime-total>Unavailable</strong></div><div class="token-stats"><div><span>Input tokens${schedule.provider==='claude'&&usage.observed&&usage.inputComplete!==true?' (partial)':''}</span><strong data-usage-input>${count(usage.inputTokens)}</strong></div><div><span>Output tokens</span><strong data-usage-output>${count(usage.outputTokens)}</strong></div><small><span data-usage-note>${usage.observed?(schedule.provider==='claude'&&usage.inputComplete!==true?'Observed usage; historical input may exclude cached tokens.':'Observed provider usage.'):'Provider usage unavailable.'}</span>${usage.inputAccounting==='claude-total-v1'?`<details data-chat-detail="input-breakdown"><summary>Input breakdown</summary><span>Uncached: ${count(usage.uncachedInputTokens)} · Cache read: ${count(usage.cacheReadInputTokens)} · Cache creation: ${count(usage.cacheCreationInputTokens)}</span></details>`:''}</small></div></div></section><section class="card chat-detail-sections" data-chat-detail="permissions">
+ return `<section class="card chat-detail-summary"><h2>Run details</h2><div class="chat-detail-metrics">${inferenceCost}<div class="runtime-stat"><span>Total AI runtime</span><strong data-runtime-total>Unavailable</strong></div><div class="token-stats"><div><span>Input tokens${schedule.provider==='claude'&&usage.observed&&usage.inputComplete!==true?' (partial)':''}</span><strong data-usage-input>${count(usage.inputTokens)}</strong></div><div><span>Output tokens</span><strong data-usage-output>${count(usage.outputTokens)}</strong></div><small><span data-usage-note>${usage.observed?(schedule.provider==='claude'&&usage.inputComplete!==true?'Observed usage; historical input may exclude cached tokens.':'Observed provider usage.'):'Provider usage unavailable.'}</span>${usage.inputAccounting==='claude-total-v1'?`<details data-chat-detail="input-breakdown"><summary>Input breakdown</summary><span>Uncached: ${count(usage.uncachedInputTokens)} · Cache read: ${count(usage.cacheReadInputTokens)} · Cache creation: ${count(usage.cacheCreationInputTokens)}</span></details>`:''}</small></div></div></section><section class="card chat-detail-sections" data-chat-detail="permissions">
   ${permissions}</section><section class="card chat-detail-sections">
   <h2>Context &amp; tools</h2>
   <div class="chat-context-meter" data-run-context-meter ${contextLabel?'':'hidden'}><span>Context window</span><meter aria-label="Latest request as a share of the context window" min="0" max="1" value="${fill??0}" ${fill===null?'hidden':''}></meter><small data-context-tokens>${esc(contextLabel)}</small></div>

@@ -55,9 +55,13 @@ export function fileDocumentHeader(value,{onLocation,onError=()=>{}}={}) {
 // Disposal releases PDF bytes; late responses must never repopulate a hidden view.
 // Text and Markdown share one column-filling viewer: read-only until Edit is chosen,
 // so a stray key never changes a file. `state` carries scroll/caret across remounts.
-export function mountFileDocument(container,{value,request,open,onLocation,pdfURL,assetPDFURL,onError=()=>{},canWrite=false,state={},externalLink,onSaved=()=>{}}){
+export function mountFileDocument(container,{value,request,open,onLocation,pdfURL,assetPDFURL,onError=()=>{},canWrite=false,state={},externalLink,onRetry,onSaved=()=>{}}){
  let disposed=false,objectURL,alive;
  container.replaceChildren();
+ // Saved picker and chat records from earlier clients can lack the media type.
+ if(!value.mediaType && typeof value.content==='string'){
+  value.mediaType=/\.(?:md|markdown)$/i.test(value.relativePath || value.file || '')?'text/markdown':'text/plain';
+ }
  const report=error=>{if(!disposed)onError(error);};
  const followLink=async source=>{
   try{const target=await request('resolve-link',{file:value.relativePath,source});if(disposed)return;if(target.external){if(externalLink)await externalLink(target.external);else window.open(target.external,'_blank','noopener,noreferrer');return;}await open(target);}catch(error){report(error);}
@@ -149,7 +153,7 @@ export function mountFileDocument(container,{value,request,open,onLocation,pdfUR
  }
  const api={ready:null,dirty:()=>api.text?.dirty()||false,draft:()=>api.text?.draft()||null,position:()=>api.text?.position()||null,dispose(){disposed=true;api.text?.dispose();if(objectURL)URL.revokeObjectURL(objectURL);container.replaceChildren();}};
  api.ready=(async()=>{
-  if(value.mediaType.startsWith('image/')){const image=new Image();image.className='file-image-preview';image.alt=value.title||value.relativePath||'';container.append(fileDocumentHeader(value,{onLocation,onError:report}).header,imageZoomView(image));image.src=value.dataURL;}
+  if(value.mediaType?.startsWith('image/')){const image=new Image();image.className='file-image-preview';image.alt=value.title||value.relativePath||'';container.append(fileDocumentHeader(value,{onLocation,onError:report}).header,imageZoomView(image));image.src=value.dataURL;}
   else if(value.mediaType==='application/pdf'){
    let url;
    if(pdfURL)url=pdfURL();
@@ -169,7 +173,13 @@ export function mountFileDocument(container,{value,request,open,onLocation,pdfUR
   }else{
    const built=textDocument();api.text=built.instance;await built.start();
   }
- })().catch(report);
+ })().catch(error=>{
+  if(disposed)return;
+  const title=value.title || value.relativePath || value.file || 'Document';
+  container.replaceChildren(element('h2','',title),element('p','banner',error.message));
+  if(onRetry)container.append(barButton('Retry file',onRetry));
+  report(error);
+ });
  return api;
 }
 // View-owned data only. Expanded folders are fetched on demand and released on exit.

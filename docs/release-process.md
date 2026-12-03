@@ -77,6 +77,22 @@ This is the standing Proteus release process. A release has a human name, one re
 version, repository documents and a per-machine rollout ledger. The coordinating Mac owns the
 release; each destination owns its installation, data, credentials, migrations and acceptance.
 
+### Release storage for build and upgrade chats
+
+Controllers and builders already stage package bytes and transfer tickets in a private directory beside the live Proteus data home. The owner resolves `Proteus Release Transfers/<data-home key>/<transfer ID>` under the parent of its actual data home. This keeps large artifacts outside the live profile copied for update recovery. The usual parent on each desktop platform is shown below. A custom Proteus data home determines its own parent. [Data-home selection](../src/shared/files.js) · [Transfer directory](../src/services/updates/release-transfer.js)
+
+| Platform | Default parent directory |
+| --- | --- |
+| macOS | `~/Library/Application Support` |
+| Windows | `%LOCALAPPDATA%` |
+| Linux | `$XDG_DATA_HOME`, normally `~/.local/share` |
+
+**Standing instruction for every build and upgrade chat.** Include this direction in the task sent to the destination so an unassigned coordinator also receives it.
+
+> Use this computer’s Proteus-managed storage for the authorized release. The controller pushes pinned source and pulls verified packages over the pairing with **Transfer release packages** enabled. Reuse that grant across chats and supply the exact transfer ID for each artifact. Build in the worker’s job directory where available. For a source build that needs direct checkout access, reuse the designated build workspace’s saved working folder. On an upgrade, use the owner updater’s staging for the selected signed release. If a required owner operation or permission is missing, identify that step on that computer.
+
+On the builder, enable **Transfer release packages** once for the named controller in **Engine Room → Connections**. On Windows, the build worker already owns its per-job source, artifacts and private temporary files. The current pack, ticket preparation, export and non-Windows checkout activation procedures below still take explicit paths. A fresh update coordinator’s installation authorization excludes transfer commands. The Nov 30 plan covers owner operations for those file steps and reuse of release-storage permission. The OS and the Proteus owner enforce access. [Windows build setup](windows-distribution.md#windows-test-fixture-storage) · [Nov 30 acceptance](2026-11-30-release-plan.md#n30-14--complete-a-controller-to-builder-release-exchange-without-github)
+
 ### Transfer frozen source and return native artifacts
 
 Use the encrypted paired desktop connection for an enabled builder with the Nov 27 release-transfer capability. On the builder, grant **Transfer release packages** to the named controller under Engine Room → Connections. The same authenticated connection supports pushing source and pulling results. Keep the source pin, device identities and the transfer staging outside synchronized source. Use a new transfer ID for each artifact. A retry of the same bytes uses the existing pin and ID.

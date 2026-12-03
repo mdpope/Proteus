@@ -3,15 +3,17 @@ import {mountChatLinks} from "../../../public/shared/navigation/chat-links.js";
 import {mountMnemosyne} from '../../../public/features/mnemosyne/operations.js';
 import '../../../public/features/mnemosyne/operations.css';
 import {navigateQuestion} from '../../../public/features/chats/question-navigation.js';
+import {mountSubagentViewer,refreshSelectedSubagent} from '../../../public/features/chats/subagent-view.js';
 import {createVisibleChatWatch} from './chat-watch.js';
 import {updateWebState,applyLifecycleState,updateRunSummary,onlyChatIndexChanges} from './remote-state.js';
 import {acceptRemoteState,coalesceRender,draftSubmission,acknowledgeDraft} from "./remote-updates.js";
+import {mountNewChatContext,newChatContextBlocked,newChatContextMarkup,newChatContextPending,newChatContextRejection,newChatSourceArguments,newChatSourceMarkup} from './new-chat-context.js';
 import {bindSharedDraftText} from '../../../public/features/chats/shared-draft-text.js';
 import {lastChatMessageAt} from '../../../public/features/chats/chat-heading.js';
 import {fileDocumentHeader} from '../../../public/features/workspaces/file-browser.js';
 const webWindowId=(()=>{try{const key='proteus.remote.window';let value=sessionStorage.getItem(key);if(!value){value=crypto.randomUUID();sessionStorage.setItem(key,value);}return value;}catch{return crypto.randomUUID();}})();
 import {enterSubmits} from '../../../public/shared/ui/enter-submit.js';
-import {inferenceProviderChoices,modelsForInferenceChoice} from '../../../public/features/chats/provider-choices.js';
+import {emptyProviderPicker,inferenceProviderChoices,modelsForInferenceChoice,visiblePickerDefaults} from '../../../public/features/chats/provider-choices.js';
 import {moveMenuMarkup,projectMoveGroups} from '../../../public/shared/navigation/move-menu.js';
 import {modelControlVisible,optionsForModelChange,providerUsesModel} from '../../../public/features/chats/model-choices.js';
 import {mountQuestionAttachments} from '../../../public/features/chats/question-attachments.js';
@@ -47,6 +49,7 @@ import { PairingStore, AccountPairingStore, BrowserDestinationStore, BrowserRemo
 import { usagePanel } from './remote-usage.js';
 import { mountMessageActions, setMessageActionsContext, stopMessageSpeech } from '../../../public/features/chats/message-actions.js';
 import { openContextMenu } from './context-menu.js';
+import {googleSearchAddress,launchLookupSearch} from './lookup-browser.js';
 const root = document.querySelector('#remote-workspace');
 const updateSubtabFade=strip=>{if(!strip)return;strip.classList.toggle('fade-left',strip.scrollLeft>2);strip.classList.toggle('fade-right',strip.scrollLeft+strip.clientWidth<strip.scrollWidth-2);};
 window.addEventListener('resize',()=>updateSubtabFade(root.querySelector('.remote-inner-scroll')));
@@ -74,17 +77,19 @@ const chatTabKey='proteus.chat-tabs.v1.'+root.dataset.account;
 const childTabKey='proteus.chat-child-tabs.v1.'+root.dataset.account;
 const chatTabTitle=value=>typeof value==='string'?value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim().slice(0,120)||'Chat':'Chat';
 let savedChildTabs={};try{savedChildTabs=JSON.parse(localStorage.getItem(childTabKey)||'{}');}catch{}
+const childPanel=tab=>tab.type==='browser'?'browser':tab.type==='search'?tab.id:tab.documentId;
+const searchChild=item=>item?.type==='search'&&/^lookup-[a-f0-9-]{36}$/i.test(item.id)&&googleSearchAddress(item.url);
 function saveChildTabs(current,chatId){
     const key=current.host.hostId+':'+chatId,tabs=current.childOrder?.get(chatId)||[];
-    savedChildTabs[key]={tabs:tabs.map(item=>item.type==='browser'?{type:'browser'}:{type:'document',documentId:item.documentId,title:String(item.title||'Document').slice(0,120),version:String(item.version||''),mediaType:item.mediaType==='text/html'?'text/html':'text/markdown',source:['local','preview'].includes(item.source)?item.source:'remote',...(item.parentDocumentId&&item.relativePath?{parentDocumentId:item.parentDocumentId,relativePath:item.relativePath}:{})}),active:current.activeChatPanel||'conversation'};
+    savedChildTabs[key]={tabs:tabs.map(item=>item.type==='browser'?{type:'browser'}:item.type==='search'?{type:'search',id:item.id,url:googleSearchAddress(item.url)}:{type:'document',documentId:item.documentId,title:String(item.title||'Document').slice(0,120),version:String(item.version||''),mediaType:item.mediaType==='text/html'?'text/html':'text/markdown',source:['local','preview'].includes(item.source)?item.source:'remote',...(item.parentDocumentId&&item.relativePath?{parentDocumentId:item.parentDocumentId,relativePath:item.relativePath}:{})}),active:current.activeChatPanel||'conversation'};
     try{localStorage.setItem(childTabKey,JSON.stringify(savedChildTabs));}catch{}
 }
 function restoreChildTabs(current,chatId){
     if(current.restoredChildChats?.has(chatId))return;current.restoredChildChats ||= new Set();current.restoredChildChats.add(chatId);
     const saved=savedChildTabs[current.host.hostId+':'+chatId],tabs=Array.isArray(saved?.tabs)?saved.tabs.slice(0,24):[];
-    current.childOrder ||= new Map();current.childOrder.set(chatId,tabs.filter(item=>item?.type==='browser'||item?.type==='document'&&/^[a-zA-Z0-9_-]{1,120}$/.test(item.documentId||'')).map(item=>item.type==='browser'?{type:'browser'}:{type:'document',documentId:item.documentId,title:String(item.title||'Document').slice(0,120),version:String(item.version||''),mediaType:item.mediaType==='text/html'?'text/html':'text/markdown',source:['local','preview'].includes(item.source)?item.source:'remote',...(/^[a-f0-9]{64}$/.test(item.parentDocumentId||'')&&typeof item.relativePath==='string'&&item.relativePath.length<=4096?{parentDocumentId:item.parentDocumentId,relativePath:item.relativePath}:{})}));
+    current.childOrder ||= new Map();current.childOrder.set(chatId,tabs.filter(item=>item?.type==='browser'||searchChild(item)||item?.type==='document'&&/^[a-zA-Z0-9_-]{1,120}$/.test(item.documentId||'')).map(item=>item.type==='browser'?{type:'browser'}:item.type==='search'?{type:'search',id:item.id,url:googleSearchAddress(item.url)}:{type:'document',documentId:item.documentId,title:String(item.title||'Document').slice(0,120),version:String(item.version||''),mediaType:item.mediaType==='text/html'?'text/html':'text/markdown',source:['local','preview'].includes(item.source)?item.source:'remote',...(/^[a-f0-9]{64}$/.test(item.parentDocumentId||'')&&typeof item.relativePath==='string'&&item.relativePath.length<=4096?{parentDocumentId:item.parentDocumentId,relativePath:item.relativePath}:{})}));
     current.documents ||= new Map();for(const item of current.childOrder.get(chatId))if(item.type==='document')current.documents.set(chatId+':'+item.documentId,{...item,chatId,content:null,readAt:null});
-    const activePanel=saved?.active;current.activeChatPanel=activePanel==='browser'&&current.childOrder.get(chatId).some(item=>item.type==='browser')||activePanel==='conversation'||current.childOrder.get(chatId).some(item=>item.type==='document'&&item.documentId===activePanel)?activePanel:'conversation';
+    const activePanel=saved?.active;current.activeChatPanel=activePanel==='conversation'||current.childOrder.get(chatId).some(item=>childPanel(item)===activePanel)?activePanel:'conversation';
 }
 const saveChatTabs=()=>{try{localStorage.setItem(chatTabKey,JSON.stringify([...chatTabs.values()].slice(-32).map(({hostId,id,title})=>({hostId,id,title:chatTabTitle(title)}))));}catch{}};
 const preferenceKey = 'proteus-remote-ui:' + root.dataset.account;
@@ -186,12 +191,12 @@ async function command(method, args, commandOptions) {
     const client=current.client,result = await client.request(method, args, commandOptions);
     if (active !== target||session()!==current||current.client!==client||ended||suspended) throw new Error('The destination changed. Refresh that computer to review the result.'); return result;
 }
-async function commandForHost(current,method,args){
+async function commandForHost(current,method,args,options){
     if(!current?.client||current.client.status!=='online')throw new Error('Connect this computer first.');
     if(['chat.start','chat.send','chat.reply','chat.answer-question','chat.resume'].includes(method))args={...args,inputOrigin:args.inputOrigin||{client:'website',windowId:webWindowId}};
     const client=current.client;await verifyWebsite();
     if(ended||suspended||current.client!==client||client.status!=='online')throw new Error('The destination changed. Refresh that computer to review the result.');
-    const result=await client.request(method,args);
+    const result=await client.request(method,args,options);
     if(ended||suspended||current.client!==client)throw new Error('The destination changed. Refresh that computer to review the result.');
     return result;
 }
@@ -204,13 +209,45 @@ function preserveDrafts() {
     for (const form of root.querySelectorAll('form[data-draft]')) { const old = current.drafts.get(form.dataset.draft) || {}; Object.assign(old, { ...(form.querySelector('[data-setup-disclosure]') ? {setupOpen:form.querySelector('[data-setup-disclosure]').open} : {}), values: { ...old.values, ...Object.fromEntries(new FormData(form)) } });current.drafts.set(form.dataset.draft,old); }
 }
 function currentDraft(key, initial) { const current = session(); if (!current.drafts.has(key)) current.drafts.set(key, { values: initial, id: crypto.randomUUID(), issuedAt: new Date().toISOString() }); return current.drafts.get(key); }
-function bindDraft(formId, key, method, args, after) {
+const webDraftSubmissions = new WeakSet();
+const webContextUpdates = new WeakMap();
+function bindDraft(formId, key, method, args, after, startScope) {
     const form = $(formId); if (!form) return;
-    form.oninput = () => { const draft = session().drafts.get(key); draft.values = { ...draft.values, ...Object.fromEntries(new FormData(form)) }; delete draft.sentAt; draft.id = crypto.randomUUID(); draft.issuedAt = new Date().toISOString(); };
+    const current = session(), draft = current.drafts.get(key);
+    form.oninput = () => { draft.values = { ...draft.values, ...Object.fromEntries(new FormData(form)) }; if(!draft.submission){delete draft.sentAt; draft.id = crypto.randomUUID(); draft.issuedAt = new Date().toISOString();} };
     form.onsubmit = async event => {
-        event.preventDefault(); if(form.dataset.submitting)return;form.dataset.submitting="true"; const current = session(), draft = current.drafts.get(key); const button = form.querySelector('button[type="submit"]'); button.disabled = true; notice('');
-        try { const submission=await draftSubmission(draft,Object.fromEntries(new FormData(form)),args),prepared=submission.prepared;await saveChatDrafts(root.dataset.account,current.host,current.drafts);assertAttachmentDestinationForSubmit(current,formId);const result = await command(prepared?.method||method, prepared?.args||prepared, { id: submission.id, issuedAt: submission.issuedAt }); if(acknowledgeDraft(draft,submission)){if(formId==='remote-composer'){clearAttachmentItems(current,key);clearFileReferences(referenceDraftKey(current,key));}current.drafts.delete(key);}await saveChatDrafts(root.dataset.account,current.host,current.drafts); form.removeAttribute('data-draft'); await after?.(result); await refresh(); }
-        catch (error) { if(!error.cancelled){if(formId==='remote-schedule-form'){let alert=form.querySelector('[data-schedule-save-error]');if(!alert){alert=document.createElement('p');alert.dataset.scheduleSaveError='';alert.className='remote-schedule-error';alert.setAttribute('role','alert');form.append(alert);}alert.textContent='Schedule save failed: '+error.message;}else notice(error.message);} } finally { delete form.dataset.submitting;if (button.isConnected) button.disabled = false; }
+        event.preventDefault();
+        if (webDraftSubmissions.has(draft) || (startScope && (newChatContextPending(draft) || newChatContextBlocked(draft)))) return;
+        webDraftSubmissions.add(draft);
+        if (startScope) webContextUpdates.get(draft)?.();
+        const button = form.querySelector('button[type="submit"]'); button.disabled = true; notice('');
+        try {
+            const submission=await draftSubmission(draft,Object.fromEntries(new FormData(form)),args),prepared=submission.prepared;
+            await persistHostDrafts(current);
+            assertAttachmentDestinationForSubmit(current,formId);
+            const result = await commandForHost(current, prepared?.method||method, prepared?.args||prepared, { id: submission.id, issuedAt: submission.issuedAt });
+            delete draft.contextRecovery;
+            if(acknowledgeDraft(draft,submission)){if(formId==='remote-composer'){clearAttachmentItems(current,key);clearFileReferences(referenceDraftKey(current,key));}current.drafts.delete(key);}
+            await persistHostDrafts(current);
+            form.removeAttribute('data-draft');
+            if (session() === current && (!startScope || visibleNewChatDraft(current,key))) {
+                await after?.(result);
+                await refresh();
+            }
+        } catch (error) {
+            if (!error.cancelled) {
+                if (startScope && draft.submission) {
+                    if (!newChatContextRejection(error,draft.submission,draft)) draft.contextRecovery = {phase:'uncertain',message:error.message};
+                    await persistHostDrafts(current);
+                } else if(formId==='remote-schedule-form'){
+                    let alert=form.querySelector('[data-schedule-save-error]');if(!alert){alert=document.createElement('p');alert.dataset.scheduleSaveError='';alert.className='remote-schedule-error';alert.setAttribute('role','alert');form.append(alert);}alert.textContent='Schedule save failed: '+error.message;
+                } else if (session() === current) notice(error.message);
+            }
+        } finally {
+            webDraftSubmissions.delete(draft);
+            if(startScope) webContextUpdates.get(draft)?.();
+            else if(button.isConnected) button.disabled=false;
+        }
     };
 }
 function assertAttachmentDestinationForSubmit(current,formId){if(formId==='remote-composer'&&session()!==current)throw new Error('The destination changed. Review the message and files before sending.');}
@@ -304,16 +341,18 @@ async function refreshUsage(force = false) {
     } catch { if (active === target) current.usageError = 'Usage is unavailable. Check or update Proteus on this computer.'; }
     finally { current.usageLoading = false; if (active === target) renderUsage(); }
 }
-function modelFieldParts(values, prefix = '', includeProvider = true, capturedModel) {
+function modelFieldParts(values, prefix = '', includeProvider = true, capturedModel, preferences) {
     const current = session(); const statuses = current.state?.providerStatuses || {};
     const openrouter = values.provider === 'openrouter';
     const allModels = (openrouter ? current.openRouterCatalog?.models : statuses[values.provider]?.models) || (values.provider && current.state?.providerStatus?.provider === values.provider ? current.state.providerStatus?.models || [] : []);
-    const providerChoices = inferenceProviderChoices(statuses, {ownerLabel: current.host.label, ownerId: current.host.hostId, selected: values.providerRoute || values.provider});
+    const providerChoices = inferenceProviderChoices(statuses, {ownerLabel: current.host.label, ownerId: current.host.hostId, selected: values.providerRoute || values.provider, preferences});
     const source = allModels.find(model => model.id === values.model)?.sharedSource;
     const providerChoice = providerChoices.find(choice => choice.id === values.providerRoute && choice.provider === values.provider) || providerChoices.find(choice => choice.provider === values.provider && (!source || choice.sourceHost === source.hostId && choice.sourceProvider === source.providerId));
     const models = includeProvider ? modelsForInferenceChoice(allModels, providerChoice) : allModels;
     const quickModels = openrouter ? openRouterQuickModels(models, values.model) : models;
     const selected = models.find(model => model.id === values.model);
+    const price = values.provider === 'deepseek' && selected
+        ? `<p class="model-price" data-deepseek-pricing="${escape(JSON.stringify(selected.pricing || null))}" aria-live="polite">${escape(deepSeekPricingText(selected.pricing))}</p>` : '';
     const controls = selected?.controls || (capturedModel?.id === values.model ? capturedModel?.controls : null) || {};
     const select = (name, label, choices, value = '') => {
         const items = choices.map(item => typeof item === 'string' ? {id:item, name:item} : item);
@@ -323,15 +362,26 @@ function modelFieldParts(values, prefix = '', includeProvider = true, capturedMo
         if (!items.some(item => item.id === selectedValue)) items.push({id:selectedValue, name:selectedValue+' · unavailable (saved)'});
         return `<label ${modelControlVisible(controls,name,selectedValue)?'':'hidden'}>${label}<select name="${prefix}${name}">${options(items, selectedValue)}</select></label>`;
     };
-    const providerField=includeProvider?`<input type="hidden" name="${prefix}provider" value="${escape(values.provider||'')}"><label>Provider<select data-provider-route>${options(providerChoices.map(choice => ({id:choice.id,name:choice.label+(choice.available?'':' · unavailable')})), providerChoice?.id || values.provider)}</select></label>`:'';
+    const providerOptions=providerChoices.length?'<option value="">Select provider first</option>':`<option value="">${escape(emptyProviderPicker)}</option>`;
+    const providerField=includeProvider?`<input type="hidden" name="${prefix}provider" value="${escape(values.provider||'')}"><label>Provider<select data-provider-route>${providerChoice?'':providerOptions}${options(providerChoices.map(choice => ({id:choice.id,name:choice.label+(choice.available?'':' · unavailable')})), providerChoice?.id || values.provider)}</select></label>`:'';
     if (!providerUsesModel(values.provider)) return {provider:providerField, model:'', advanced:''};
-    return {provider:providerField,model:`<label>Model<select name="${prefix}model" ${openrouter?'data-openrouter-model':''}><option value="">Provider default</option>${options(quickModels, values.model)}${values.model && !quickModels.some(m => m.id === values.model) ? `<option selected value="${escape(values.model)}">${escape(values.model)} (refresh catalog)</option>` : ''}</select></label>`,advanced:`${select('reasoningEffort', controls.reasoningEffortTitle || 'Reasoning', (controls.reasoningEfforts || []).map(id => ({ id, name: controls.reasoningEffortLabels?.[id] || id })), values.reasoningEffort)}${select('contextTier', 'Context', controls.contextTiers || [], values.contextTier)}${select('serviceTier', 'Speed', controls.serviceTiers || [], values.serviceTier)}`};
+    return {provider:providerField,model:`<label>Model<select name="${prefix}model" ${openrouter?'data-openrouter-model':''}><option value="">Provider default</option>${options(quickModels, values.model)}${values.model && !quickModels.some(m => m.id === values.model) ? `<option selected value="${escape(values.model)}">${escape(values.model)} (refresh catalog)</option>` : ''}</select></label>${price}`,advanced:`${select('reasoningEffort', controls.reasoningEffortTitle || 'Reasoning', (controls.reasoningEfforts || []).map(id => ({ id, name: controls.reasoningEffortLabels?.[id] || id })), values.reasoningEffort)}${select('contextTier', 'Context', controls.contextTiers || [], values.contextTier)}${select('serviceTier', 'Speed', controls.serviceTiers || [], values.serviceTier)}`};
 }
 function modelFields(values,prefix='',includeProvider=true){const parts=modelFieldParts(values,prefix,includeProvider);return parts.provider+parts.model+parts.advanced;}
 function contextFields(values) {
     const context = session().state.context || {}; const workspaces = context.workspaces || [];
-    return `<label>Workspace<select name="workspaceId">${options(workspaces, values.workspaceId || context.defaultWorkspaceId, w => w.name || w.label || w.path || w.id)}</select></label><label>Agent<select name="agentId"><option value="">Default agent</option>${options((context.entries || []).filter(e => e.kind === 'agent' && e.userInvocable !== false && e.mode !== 'disabled'), values.agentId)}</select></label><label>Default context<select name="includeDefaults"><option value="true" ${values.includeDefaults !== 'false' ? 'selected' : ''}>Include workspace defaults</option><option value="false" ${values.includeDefaults === 'false' ? 'selected' : ''}>Only selected sources</option></select></label>`;
+    return `<label>Workspace<select name="workspaceId">${options(workspaces, values.workspaceId || context.defaultWorkspaceId, w => w.name || w.label || w.path || w.id)}</select></label>${sourceOptions(values)}`;
 }
+function sourceOptions(values) {
+    const entries = session().state.context?.entries || [];
+    const agents = entries.filter(entry => entry.kind === 'agent' && entry.userInvocable !== false && entry.mode !== 'disabled' && !entry.missing && !entry.unsupportedAgentFields?.length);
+    const missing = values.agentId && !agents.some(entry => entry.id === values.agentId);
+    return `<label>Agent<select name="agentId"><option value="">Default agent</option>${options(agents, values.agentId)}${missing ? `<option selected value="${escape(values.agentId)}">${escape(entries.find(entry=>entry.id===values.agentId)?.name||values.agentId)} (unavailable)</option>` : ''}</select></label><label>Default context<select name="includeDefaults"><option value="true" ${values.includeDefaults !== 'false' ? 'selected' : ''}>Include workspace defaults</option><option value="false" ${values.includeDefaults === 'false' ? 'selected' : ''}>Only selected sources</option></select></label>`;
+}
+function newChatDraftKey(scope=workspaces.active) {
+    return scope?.setupId ? 'shared-setup:'+scope.setupId : scope ? 'new-chat:workspace:'+scope.id+':'+(scope.projectId||'default') : 'new-chat';
+}
+function visibleNewChatDraft(current,key) { return session()===current && view==='chats' && chatMode==='new' && newChatDraftKey()===key; }
 function render() {
     syncVisibleChatWatch();
     if($('remote-default-label'))$('remote-default-label').textContent='Account Default computer: '+(hosts.get(appPreferences.defaultMacId)?.label|| (appPreferences.defaultMacId?'Unavailable paired computer':'Not selected'))+'. Connected computer: '+(session()?.client?.status==='online'?(hosts.get(active)?.label||'computer'):'None')+'.';
@@ -360,7 +410,10 @@ function render() {
     if(view==='chats'&&chatMode==='index'){renderChatIndex($('remote-content'),{rows:aggregateChats(),hosts:[...hosts.values()].map(host=>({...host,online:sessions.get(host.hostId)?.client?.status==='online'})),escape,time:value=>dateTime(value,appPreferences.timezone),timezone:appPreferences.timezone,attention:attentionOnly,sendWorkspace:row=>workspaces.sendChat(row),open:(id,hostId)=>void openChat(id,hostId,null,null).catch(error=>notice(error.message)),refresh:()=>void refreshAggregate(true).then(()=>chatIndexShowsArchived()?loadArchivedChats(true):null).then(render).catch(error=>notice(error.message)),hasMore:[...sessions.values()].some(value=>value.client?.status==='online'&&(chatIndexShowsArchived()&&value.state?.capabilities?.includes('chat.lifecycle.v1')?(value.archivedRuns?.length||0)<(value.state?.runCountIncludingArchived||0):(value.state?.runs?.length||0)<(value.state?.runCount||0))),loadMore:loadMoreChats,move:row=>moveWebsiteChat(sessions.get(row.hostId),row),archive:(row,archived)=>lifecycleChat(row,'chat.archive',{archived}),remove:row=>lifecycleChat(row,'chat.delete'),rename:row=>renameWebsiteChat(sessions.get(row.hostId),row),onShowArchived:shown=>shown?loadArchivedChats(true):render(),onError:error=>notice(error.message)});if(attentionOnly)attentionTabs($('remote-content'));if(focused?.id?.startsWith('chat-index-')){const replacement=$(focused.id);replacement?.focus({preventScroll:true});if(typeof focused.selectionStart==='number')replacement?.setSelectionRange?.(focused.selectionStart,focused.selectionEnd);}return;}
     if(view==='workspaces'&&(!workspaces.active||online)){workspaces.render($('remote-content'));return;}
     if (!current?.state || !online) {current?.previewApprovals?.clear(); const loaded=!ended&&!suspended&&view==='chats'&&current?.documents?.get(current.selected+':'+current.activeChatPanel);if(loaded?.content){$('remote-content').innerHTML=`<section class="card remote-chat-document"><h2>${escape(loaded.title||'Document')}</h2><p>Offline copy from ${escape(current.host.label)} · Last read ${escape(dateTime(loaded.readAt,appPreferences.timezone))}. Reconnect for a fresh authorized read.</p><div id="remote-offline-document"></div></section>`;mountMarkdown($('remote-offline-document'),loaded.content,{copy:value=>navigator.clipboard.writeText(value)});return;}
-        $('remote-content').innerHTML = `<section class="card"><h2>${active ? 'Connect ' + escape(hosts.get(active)?.label) : 'Choose a paired computer'}</h2><p>${active ? 'Remote content is hidden while disconnected. The selected computer reconnects automatically unless you disconnect it. Use Connect to retry now.' : 'Use a fresh pairing code from each computer. Each authorized computer keeps separate keys, drafts and event cursors.'}</p>${view==='chats'?`<h3>Last authorized chat index</h3>${aggregateChats().map(run=>`<p>${escape(run.title||'Chat')} · ${escape(run.hostLabel)} · ${run.cached?'cached '+escape(dateTime(run.lastSyncAt,appPreferences.timezone)):'online'}</p>`).join('')||'<p>No cached chat index.</p>'}`:''}</section>`; return; }
+        const recovery=view==='chats'&&chatMode==='new'&&current?.drafts.get(newChatDraftKey())?.contextRecovery;
+        $('remote-content').innerHTML = `<section class="card"><h2>${active ? 'Connect ' + escape(hosts.get(active)?.label) : 'Choose a paired computer'}</h2><p>${active ? 'Remote content is hidden while disconnected. The selected computer reconnects automatically unless you disconnect it. Use Connect to retry now.' : 'Use a fresh pairing code from each computer. Each authorized computer keeps separate keys, drafts and event cursors.'}</p>${recovery?`<p role="status">${escape(recovery.message)} Your draft is saved.</p><button type="button" data-context-reconnect>Reconnect to refresh context</button>`:''}${view==='chats'?`<h3>Last authorized chat index</h3>${aggregateChats().map(run=>`<p>${escape(run.title||'Chat')} · ${escape(run.hostLabel)} · ${run.cached?'cached '+escape(dateTime(run.lastSyncAt,appPreferences.timezone)):'online'}</p>`).join('')||'<p>No cached chat index.</p>'}`:''}</section>`;
+        root.querySelector('[data-context-reconnect]')?.addEventListener('click',()=>void connect(current.host.hostId));
+        return; }
     if (view === 'transcription') { renderMnemosyne(current); return; }
     if (view === 'chats') renderChats(current); else if (view === 'schedules') renderSchedules(current); else renderWorkspaces(current);
     if(view==='chats'){
@@ -392,6 +445,7 @@ function render() {
 function bindCatalog(formId, key) {
     const form = $(formId);
     if(!form)return;
+    form.querySelectorAll('[data-deepseek-pricing]').forEach(node => bindDeepSeekPricing(node, JSON.parse(node.dataset.deepseekPricing)));
     const owner = session(), activeChat = owner.selected, activeSchedule = owner.scheduleId;
     const browser = form.querySelector('[data-openrouter-model]');
     if (browser) bindOpenRouterModelBrowse(browser, async selected => {
@@ -425,10 +479,10 @@ function bindCatalog(formId, key) {
             if (!draft) return;
             if (select.name === 'provider' || select.hasAttribute('data-provider-route')) {
                 const choice = select.hasAttribute('data-provider-route') ?
-                    inferenceProviderChoices(owner.state.providerStatuses,{ownerLabel:owner.host.label,selected:select.value}).find(choice=>choice.id===select.value) : null;
+                    inferenceProviderChoices(owner.state.providerStatuses,{ownerLabel:owner.host.label,ownerId:owner.host.hostId,selected:select.value}).find(choice=>choice.id===select.value) : null;
                 const provider = choice?.provider || select.value;
-                if (choice) {
-                    draft.values.providerRoute = choice.id;
+                if (select.hasAttribute('data-provider-route')) {
+                    draft.values.providerRoute = choice?.id || '';
                     draft.values.provider = provider;
                     form.querySelector('[name="provider"]').value = provider;
                 }
@@ -537,7 +591,7 @@ function composerModeStatus(current){
 }
 function documentTabs(current,run){
     const selected=current.activeChatPanel||'conversation';
-    const children=(current.childOrder?.get(run.id)||[]).map(item=>item.type==='browser'?`<button type="button" data-chat-panel="browser" class="${selected==='browser'?'selected':''}">Browser <span data-close-browser role="button" tabindex="0" aria-label="Close browser tab">×</span></button>`:`<button type="button" data-chat-document="${escape(item.documentId)}" class="${selected===item.documentId?'selected':''}">${escape(item.title||'Document')} <span data-close-document="${escape(item.documentId)}" role="button" tabindex="0" aria-label="Close ${escape(item.title||'Document')}">×</span></button>`).join('');
+    const children=(current.childOrder?.get(run.id)||[]).map(item=>item.type==='browser'||item.type==='search'?`<button type="button" data-chat-panel="${childPanel(item)}" class="${selected===childPanel(item)?'selected':''}">${item.type==='search'?'Google Search':'Browser'} <span data-close-browser role="button" tabindex="0" aria-label="Close browser tab">×</span></button>`:`<button type="button" data-chat-document="${escape(item.documentId)}" class="${selected===item.documentId?'selected':''}">${escape(item.title||'Document')} <span data-close-document="${escape(item.documentId)}" role="button" tabindex="0" aria-label="Close ${escape(item.title||'Document')}">×</span></button>`).join('');
     if(workspaces.active)return workspaces.nav().replace('<div class="remote-inner-scroll">','<div class="remote-inner-scroll">'+children).replace('<button data-workspace-new="browser">Browser</button>','<button data-workspace-new="browser">Browser</button><button data-chat-create="markdown">Markdown file</button>');
     return `<nav class="remote-inner-tabs" aria-label="Chat content"><button type="button" data-chat-panel="conversation" class="${selected==='conversation'?'selected':''}"><span class="tab-create-icon chat" aria-hidden="true"></span>Chat</button><div class="remote-inner-scroll">${children}</div><details class="shell-add-menu remote-inner-add"><summary aria-label="Add chat tab">+</summary><div class="shell-add-options"><button type="button" data-chat-create="browser"><span class="tab-create-icon browser" aria-hidden="true"></span><span>Browser</span></button><button type="button" data-chat-create="markdown"><span class="tab-create-icon markdown" aria-hidden="true"></span><span>Markdown file</span></button><button type="button" disabled title="Terminals run in the computer app"><span class="tab-create-icon terminal" aria-hidden="true"></span><span>Terminal · computer app</span></button></div></details></nav>`;
 }
@@ -548,7 +602,7 @@ function moveChildTab(current,run,from,to){
 }
 function closeChildTabs(current,run,indices){
     const tabs=current.childOrder?.get(run.id)||[],removed=new Set(indices.map(index=>tabs[index]).filter(Boolean));
-    const panel=tab=>tab.type==='browser'?'browser':tab.documentId;
+    const panel=childPanel;
     const selected=tabs.find(tab=>panel(tab)===current.activeChatPanel);
     if(removed.has(selected)){
         preserveDrafts();stopDocumentPreview(current,run);
@@ -635,6 +689,8 @@ function renderChatPanel(current,run,conversation){
     if(selected==='conversation')return conversation;
     if(selected==='live')return '<section class="live-browser" id="remote-live-browser"></section>';
     if(selected==='browser')return `<section class="card remote-chat-main"><h2>Browser</h2><p>Website pages open in browser-managed tabs. Use your browser’s Back, Forward, and Reload controls there.</p><form id="remote-chat-browser"><label>URL or search<input name="query" required placeholder="Search or enter a URL"></label><button class="primary">Open browser tab ↗</button></form></section>`;
+    const search=current.childOrder?.get(run.id)?.find(item=>item.type==='search'&&item.id===selected);
+    if(search)return `<section class="card"><h2>Google Search</h2><a href="${escape(search.url)}" target="_blank" rel="noopener noreferrer">Open Google results</a></section>`;
     const item=current.documents?.get(run.id+':'+selected);if(!item)return conversation;
     const standaloneHTML=item.mediaType==='text/html'||/\.html?$/i.test(item.title||'');
     const html=standaloneHTML?item.content:item.content?.match(/^\s*```html\s*\n([\s\S]*?)\n```/im)?.[1];
@@ -643,6 +699,9 @@ function renderChatPanel(current,run,conversation){
 }
 function renderChats(current) {
     if(current.activeChatPanel==='live'&&root.querySelector('#remote-live-browser')?.dataset.chat===current.run?.id){const status=root.querySelector('[data-composer-connection]');if(status)status.textContent=connectionLabel(current.host.hostId);return;}
+    const agentParent = current.run && {...current.run,id:JSON.stringify([root.dataset.account,current.host.hostId,current.run.id])};
+    if(agentParent && (current.activeChatPanel||'conversation')==='conversation' &&
+        refreshSelectedSubagent(root.querySelector('.remote-chat-main > .remote-messages'),agentParent)) return;
     current.stopLive?.();current.stopLive=null;
     queueMicrotask(()=>bindWebRuntime(current,current.run));
     const previousPane=root.querySelector('.remote-messages'),previousScroll=previousPane?.scrollTop;
@@ -650,9 +709,14 @@ function renderChats(current) {
     const firstVisible=previousPane&&previousPane.dataset.runId===current.run?.id&&[...previousPane.querySelectorAll('[data-event-anchor]')].find(item=>item.getBoundingClientRect().bottom>previousPane.getBoundingClientRect().top);
     const anchor=firstVisible?{key:firstVisible.dataset.eventAnchor,offset:firstVisible.getBoundingClientRect().top-previousPane.getBoundingClientRect().top}:null;
     const run = current.run;
-    const key = run ? 'reply:' + run.id : workspaces.active?.setupId?'shared-setup:'+workspaces.active.setupId:workspaces.active?'new-chat:workspace:'+workspaces.active.id+':'+(workspaces.active.projectId||'default'):'new-chat';
-    const draft = currentDraft(key, run ? {prompt:'', mode:'queue'} : { ...current.state.defaults,...(workspaces.profile?.defaults||{}), name: '', prompt: '', workspaceId: workspaces.active?.id||current.state.context.defaultWorkspaceId, includeDefaults: String(workspaces.profile?.defaults?.includeDefaults!==false) });
+    const startScope = run ? null : {...workspaces.active};
+    const key = run ? 'reply:' + run.id : newChatDraftKey();
+    const sourceDefaults = workspaces.profile?.defaults || current.state.context.workspaces.find(workspace=>workspace.id===current.state.context.defaultWorkspaceId)?.defaults || {};
+    const inherited={...current.state.defaults,...(workspaces.profile?.defaults||{})};
+    const defaults=visiblePickerDefaults(inherited,current.state.providerStatuses||{},current.state.providerPicker);
+    const draft = currentDraft(key, run ? {prompt:'', mode:'queue'} : { ...defaults, name: '', prompt: '', workspaceId: workspaces.active?.id||current.state.context.defaultWorkspaceId, agentId: sourceDefaults.agentId||'', includeDefaults: String(sourceDefaults.includeDefaults!==false) });
     const values = draft.values;
+    if (!run) draft.selectedIds ??= [...(sourceDefaults.selectedIds || [])];
     if (run) {
         values.provider = run.provider || run.schedule?.provider || '';
         if (!draft.modelOptionsChanged) {
@@ -675,20 +739,20 @@ function renderChats(current) {
     const chatMetadata=run?[run.createdAt?'Created '+dateTime(run.createdAt,appPreferences.timezone):'',messageAt?'Last message '+dateTime(messageAt,appPreferences.timezone):'',providerLabel(run.provider||run.schedule?.provider||''),run.nextModelOptions?.model||run.schedule?.model||'Provider default model'].filter(Boolean).join(' · '):'';
     const chatHeader=run?`<header class="remote-chat-title"><div class="remote-chat-heading-copy"><div class="remote-chat-heading-location">${location} <span title="Chat ID">· ${escape(run.id.slice(0,8))}</span></div><div class="remote-chat-title-line"><h1>${escape(run.title||run.schedule?.name||'Chat')}</h1>${current.state.capabilities?.includes('chat.rename.v1')?'<button id="remote-chat-rename" class="remote-title-edit" type="button" aria-label="Rename chat" title="Rename chat">✎</button>':''}<div class="remote-chat-heading-actions">${lifecycleControls}<span class="remote-chat-status">${escape(run.status)}${run.archivedAt||run.archived?' · Archived':''}</span></div></div><div class="remote-chat-heading-metadata"><span title="${escape(chatMetadata)}">${escape(chatMetadata)}</span><div data-chat-draft-status></div></div></div></header>`:'';
     const history = run ? `${run.status==='queued'?`<p role="status">${escape(run.queueReason||'Preparing this chat…')}</p>`:''}<div class="remote-messages" data-run-id="${escape(run.id)}" data-window-start="${renderStart}" data-event-start="${eventStart}" data-event-count="${run.events?.length||0}">${earlier ? '<div id="remote-earlier-status" role="status">Earlier messages load as you scroll up</div>' : ''}${renderChatTimeline((run.events||[]).slice(renderStart-eventStart),run.provider||run.schedule?.provider,renderStart,run)}${Object.entries(run.liveMessages || {}).map(([id,message]) => `<article class="remote-message assistant" data-event-key="stream:${escape(id)}"><div class="eyebrow">Responding</div><pre>${escape(message)}</pre></article>`).join('')}</div>${waiting}${run.queuedMessages?.length ? `<section class="card"><h3>Queued messages</h3>${run.queuedMessages.map(message => `<p>${escape(message.prompt || message.text)} ${run.status==='running'&&run.chatControls?.steering&&!message.hasAttachments?`<button data-steer-queued="${escape(message.id)}" type="button">Steer now</button>`:''}${current.state.capabilities?.includes('chat.queue-edit.v1')?`<button data-edit-queued="${escape(message.id)}" type="button">Edit</button>`:''}<button data-unqueue="${escape(message.id)}" type="button">Remove</button></p>`).join('')}</section>` : ''}` : '';
-    const composerSetup=run?'':workspaces.active?`<p>Workspace: ${escape(workspaces.profile?.name||workspaces.active.title)} · ${escape(current.host.label)}</p><input type="hidden" name="workspaceId" value="${escape(workspaces.active.id)}">${workspaces.active.projectId?`<input type="hidden" name="projectId" value="${escape(workspaces.active.projectId)}">`:''}<input type="hidden" name="includeDefaults" value="${escape(values.includeDefaults)}"><input type="hidden" name="agentId" value="${escape(workspaces.profile?.defaults?.agentId||'')}">${newInternet?`<input type="hidden" name="provider" value="${escape(values.provider)}">`:''}`:newInternet?`<label>Workspace<select name="workspaceId">${options(current.state.context.workspaces,values.workspaceId)}</select></label><input type="hidden" name="provider" value="${escape(values.provider)}">`:`<details class="remote-composer-setup" data-setup-disclosure ${draft.setupOpen!==false?'open':''}><summary>Chat setup · ${escape(current.host.label)}</summary><div class="remote-fields"><label>Run on<select id="remote-new-destination">${[...hosts.values()].map(host=>`<option value="${escape(host.hostId)}" ${host.hostId===active?'selected' : ''}>${escape(host.label)}</option>`).join('')}</select></label>${contextFields(values)}</div></details>`;
+    const composerSetup=run?'':workspaces.active?`<p>Workspace: ${escape(workspaces.profile?.name||workspaces.active.title)} · ${escape(current.host.label)}</p><input type="hidden" name="workspaceId" value="${escape(workspaces.active.id)}">${workspaces.active.projectId?`<input type="hidden" name="projectId" value="${escape(workspaces.active.projectId)}">`:''}${newInternet?`<input type="hidden" name="provider" value="${escape(values.provider)}">`:`<details class="remote-composer-setup" data-setup-disclosure ${draft.setupOpen?'open':''}><summary>Chat setup</summary><div class="remote-fields">${sourceOptions(values)}</div>${newChatSourceMarkup}</details>`}`:newInternet?`<label>Workspace<select name="workspaceId">${options(current.state.context.workspaces,values.workspaceId)}</select></label><input type="hidden" name="provider" value="${escape(values.provider)}">`:`<details class="remote-composer-setup" data-setup-disclosure ${draft.setupOpen!==false?'open':''}><summary>Chat setup · ${escape(current.host.label)}</summary><div class="remote-fields"><label>Run on<select id="remote-new-destination">${[...hosts.values()].map(host=>`<option value="${escape(host.hostId)}" ${host.hostId===active?'selected' : ''}>${escape(host.label)}</option>`).join('')}</select></label>${contextFields(values)}</div>${newChatSourceMarkup}</details>`;
     const modeControl=run?`<input type="hidden" name="mode" value="queue">`:'';
     const attachmentsAvailable=current.state.capabilities?.includes('chat.attachments.v1');
     const referencesAvailable=current.state.capabilities?.includes('chat.file-references.v1');
     const attachmentStrip=attachmentsAvailable||referencesAvailable?`<div id="remote-attachment-strip" class="remote-attachment-strip">${renderAttachmentStrip(current,key,run?.schedule?.provider||values.provider)}</div>${attachmentsAvailable?'<input id="remote-attachment-picker" type="file" multiple hidden>':''}`:'';
     const attachmentButton=attachmentsAvailable?'<button id="remote-attach" type="button" class="remote-attach-button" aria-label="Add attachment" title="Add attachment">＋</button>':'';
     const nameField=run||newInternet?'':`<label class="remote-chat-name">Chat name (optional)<input name="name" type="text" maxlength="200" value="${escape(values.name||'')}" placeholder="Name this chat or leave blank for an automatic name"></label>`;
-    const composerModels=!run&&newInternet?{model:'',provider:'',advanced:''}:modelFieldParts(values,'',!run,run?.modelCapabilities);
-    const submitControls=!run&&newInternet?internetProviders(current.state).map(id=>`<button type="submit" class="primary" data-search-provider="${escape(id)}">Search with ${escape(providerLabel(id))}</button>`).join(''):`<button type="submit" class="primary" data-submit-mode="queue">${run?(['running','awaiting_input','queued'].includes(run.status)?'Queue':'Send ↑'):'Start chat'}</button>`;
+    const composerModels=!run&&newInternet?{model:'',provider:'',advanced:''}:modelFieldParts(values,'',!run,run?.modelCapabilities,current.state.providerPicker);
+    const submitControls=!run&&newInternet?internetProviders(current.state).map(id=>`<button type="submit" class="primary" data-search-provider="${escape(id)}">Search with ${escape(providerLabel(id))}</button>`).join(''):`<button type="submit" class="primary" data-submit-mode="queue" ${!run&&!values.provider?'disabled':''}>${run?(['running','awaiting_input','queued'].includes(run.status)?'Queue':'Send ↑'):'Start chat'}</button>`;
     const chatMode=current.activeChatPanel==='live'?'live':'conversation';
     const composerPrompt=run?`<div class="chat-prompt-label">${composerModeStatus(current)}<textarea name="prompt" aria-label="Follow-up message">${escape(values.prompt||'')}</textarea></div>`:field('prompt','Message',values.prompt,'textarea');
     const chatContent=history;
     const conversationCard=`<section class="card remote-chat-main ${run?'':'remote-new-chat'}">${run?'':`<h2>${newInternet?'Start an Internet Search':'Start a new chat'}</h2>`}${chatContent}<form id="remote-composer" data-draft="${escape(key)}">${composerSetup}${nameField}${!run&&!newInternet?'<section class="composer new-chat-composer">':''}${attachmentStrip}${composerPrompt}<div class="remote-composer-bottom"><div class="remote-composer-primary">${attachmentButton}${composerModels.provider}${composerModels.model}${composerModels.advanced}${modeControl}<div class="remote-composer-actions">${run?.status==='running'&&run.chatControls?.steering?'<button type="button" id="remote-steer">Steer</button>':''}${submitControls}${run&&['running','awaiting_input'].includes(run.status)?'<button id="remote-cancel" class="danger" type="button" title="Stop the active turn">Stop</button>':''}</div></div></div>${!run&&!newInternet?'</section>':''}</form></section>`;
-    const conversation=run?`<div class="remote-chat-view">${chatHeader}<div class="remote-chat-body">${conversationCard}${renderChatDetails(run)}</div></div>`:conversationCard;
+    const conversation=run?`<div class="remote-chat-view">${chatHeader}<div class="remote-chat-body">${conversationCard}${renderChatDetails(run)}</div></div>`:conversationCard.replace('<div class="remote-composer-bottom">','<div class="remote-composer-bottom">'+newChatContextMarkup);
     replaceChatMarkup($('remote-content'),`<div class="remote-chat-layout">${run?documentTabs(current,run):workspaces.active?workspaces.nav():''}${run?renderChatPanel(current,run,conversation):conversation}</div>`,JSON.stringify([root.dataset.account,current.host.hostId,key,current.activeChatPanel||'conversation']));
     const formBindings=$('remote-composer');if(formBindings){formBindings.renderBindings?.abort();formBindings.renderBindings=new AbortController();}
     if(workspaces.active)workspaces.bindNav($('remote-content'));
@@ -697,6 +761,13 @@ function renderChats(current) {
     const setup=$('remote-composer')?.querySelector('[data-setup-disclosure]');
     if(setup)setup.addEventListener('toggle',()=>{if(setup.isConnected&&session()===current){draft.setupOpen=setup.open;void persistCurrentDrafts();}},{signal:formBindings.renderBindings.signal});
     $('remote-chat-promote')?.addEventListener('click',async()=>{try{await command('chat.promote',{id:run.id,expectedUpdatedAt:run.updatedAt});await openChat(run.id);}catch(error){notice(error.message);}});
+    const agentHost = run && root.querySelector('.remote-chat-main > .remote-messages');
+    if (agentHost) mountSubagentViewer(agentHost,agentParent,{
+        agentPage:(agentId,beforeEvent)=>commandForHost(current,'chat.get',{id:run.id,agentId,beforeEvent,watch:'none'}),
+        renderMarkdown:mountMarkdown,time:activityTime,allowExternalImages:false,
+        copy:text=>navigator.clipboard.writeText(text),
+        link:url=>{if(/^https?:\/\//i.test(url))window.open(url,'_blank','noopener,noreferrer');else void openChatDocument(current,run,url).catch(error=>notice(error.message));}
+    },render);
     $('remote-chat-move')?.addEventListener('click',()=>void moveWebsiteChat(current,run).catch(error=>notice(error.message)));
     $('remote-chat-archive')?.addEventListener('click',()=>{void lifecycleChat({hostId:current.host.hostId,id:run.id,status:run.status,queuedMessageCount:run.queuedMessages?.length||0,updatedAt:run.updatedAt,archivedAt:run.archivedAt,title:run.title},'chat.archive',{archived:!(run.archivedAt||run.archived)}).catch(error=>notice(error.message));});
     $('remote-chat-delete')?.addEventListener('click',()=>{if(!confirm(`Delete “${run.title||'Chat'}” from ${current.host.label}? This permanently removes the Proteus chat record on that computer. Generated files and provider originals are not deleted. This cannot be undone.`))return;void lifecycleChat({hostId:current.host.hostId,id:run.id,status:run.status,queuedMessageCount:run.queuedMessages?.length||0,updatedAt:run.updatedAt,archivedAt:run.archivedAt,title:run.title},'chat.delete').catch(error=>notice(error.message));});
@@ -716,7 +787,50 @@ function renderChats(current) {
         documentView.querySelector('[data-document-heading]').replaceWith(header);
     }
     root.querySelectorAll('[data-search-provider]').forEach(button=>button.onclick=event=>{const id=button.dataset.searchProvider;if(!current.state.defaults.internetSearches?.[id]?.model){event.preventDefault();notice('Configure '+providerLabel(id)+' Internet Search defaults in Engine Room on '+current.host.label+' first.');return;}$('remote-composer').elements.namedItem('provider').value=id;draft.values.provider=id;});
-    bindDraft('remote-composer', key, run ? 'chat.send' : 'chat.start', async (input, retained) => { const refsKey=referenceDraftKey(current,key);if(!input.prompt?.trim()&&!attachmentItems(current,key).length&&!draftFileReferences(refsKey).length)throw new Error('Enter a message.');if(input.mode==='steer'&&draftFileReferences(refsKey).length)throw Error('Queue this message to share workspace references.');const references=await confirmFileReferenceSend(refsKey,current.host.hostId,(run?.title||'The new chat')+' · '+current.host.label); const base=run?{ id: run.id, prompt: input.prompt, mode: input.mode, messageId: retained.id,...(retained.modelOptionsChanged&&input.mode!=='steer'?{modelOptions:{model:input.model||'',reasoningEffort:input.reasoningEffort||'',contextTier:input.contextTier||'',serviceTier:input.serviceTier||''}}:{}) }:newInternet?{chatType:'internet',provider:input.provider,workspaceId:input.workspaceId,projectId:input.projectId,prompt:input.prompt}:{ ...input, selectedIds: retained.selectedIds || workspaces.profile?.defaults?.selectedIds || [], includeDefaults: input.includeDefaults !== 'false' };if(!run&&workspaces.active?.setupId)Object.assign(base,{setupId:workspaces.active.setupId,setupScope:workspaces.active.projectId?'project':'workspace',setupScopeId:workspaces.active.projectId||workspaces.active.id});return prepareAttachmentSend(current,run,key,retained,input,{...base,...references}); }, async result => { if (result.runId) await openChat(result.runId); });
+    const internetAtMount = newInternet;
+    bindDraft('remote-composer', key, run ? 'chat.send' : 'chat.start', async (input, retained) => {
+        if (!run && !input.provider) throw Error('Choose a provider on this computer.');
+        const refsKey = referenceDraftKey(current,key);
+        if (!input.prompt?.trim() && !attachmentItems(current,key).length && !draftFileReferences(refsKey).length) throw Error('Enter a message.');
+        if (input.mode==='steer' && draftFileReferences(refsKey).length) throw Error('Queue this message to share workspace references.');
+        const sourceArgs = run ? {} : newChatSourceArguments(input,retained,startScope,internetAtMount);
+        const references = await confirmFileReferenceSend(refsKey,current.host.hostId,(run?.title||'The new chat')+' · '+current.host.label);
+        const base = run ? {id:run.id,prompt:input.prompt,mode:input.mode,messageId:retained.id,...(retained.modelOptionsChanged&&input.mode!=='steer'?{modelOptions:{model:input.model||'',reasoningEffort:input.reasoningEffort||'',contextTier:input.contextTier||'',serviceTier:input.serviceTier||''}}:{})}
+            : internetAtMount ? {provider:input.provider,prompt:input.prompt,...sourceArgs} : {...input,...sourceArgs};
+        if (startScope?.setupId) Object.assign(base,{setupId:startScope.setupId,setupScope:startScope.projectId?'project':'workspace',setupScopeId:startScope.projectId||startScope.id});
+        return prepareAttachmentSend(current,run,key,retained,input,{...base,...references,inputOrigin:{client:'website',windowId:webWindowId}});
+    }, async result => { if (result.runId) await openChat(result.runId,current.host.hostId); }, startScope);
+    if (startScope && formBindings) {
+        const refreshArgs = () => newChatSourceArguments(
+            formBindings.isConnected ? {...draft.values,...Object.fromEntries(new FormData(formBindings))} : draft.values,
+            draft,startScope,internetAtMount);
+        current.chatContextCatalogs ||= new Map();
+        const update = mountNewChatContext(formBindings,{
+            draft,
+            catalog:current.chatContextCatalogs.get(refreshArgs().workspaceId)||current.state.context,
+            request:(method,args)=>commandForHost(current,method,args),
+            supported:current.state.capabilities?.includes('chat.context.refresh.v1'),
+            persist:()=>persistHostDrafts(current),
+            sourceArguments:refreshArgs,
+            rememberCatalog:(catalog,workspaceId)=>current.chatContextCatalogs.set(workspaceId,catalog),
+            onCreated:async runId=>{
+                if (!visibleNewChatDraft(current,key)) return;
+                if (draft.submission && acknowledgeDraft(draft,draft.submission)) {
+                    clearAttachmentItems(current,key);clearFileReferences(referenceDraftKey(current,key));current.drafts.delete(key);
+                }
+                delete draft.contextRecovery;
+                await persistHostDrafts(current);
+                if (visibleNewChatDraft(current,key)) {
+                    formBindings.removeAttribute('data-draft');
+                    await openChat(runId,current.host.hostId);
+                }
+            },
+            canSubmit:()=>!webDraftSubmissions.has(draft)&&(internetAtMount||!!formBindings.elements.namedItem('provider')?.value),
+            submitting:()=>webDraftSubmissions.has(draft),
+            signal:formBindings.renderBindings.signal
+        });
+        webContextUpdates.set(draft,update);
+    }
     $('remote-steer')?.addEventListener('click',()=>{const form=$('remote-composer'),mode=form.elements.namedItem('mode');mode.value='steer';form.requestSubmit();mode.value='queue';},{signal:formBindings.renderBindings.signal});
     root.querySelectorAll("[data-chat-prompt]").forEach(node=>mountChatLinks(node,node.textContent));
     bindRemotePaths(root.querySelector('.remote-chat-details')||root,{notify:notice});
@@ -740,16 +854,16 @@ function renderChats(current) {
     if(current.state.capabilities?.includes('draft.text.v1')&&(run||workspaces.active?.setupId)){const scope=workspaces.active,identity=run?{kind:'reply',id:run.id,hostKey:current.host.hostId}:{kind:'setup',id:scope.setupId,scope:scope.projectId?'project':'workspace',scopeId:scope.projectId||scope.id,hostKey:current.host.hostId};bindSharedDraftText({input:$('remote-composer')?.querySelector('[name=prompt]'),identity,request:(action,args)=>commandForHost(current,'draft.text.'+action,args),changed:prompt=>{draft.values.prompt=prompt;void saveChatDrafts(root.dataset.account,current.host,current.drafts);}});}
 
     const chatComposer=$('remote-composer'),modelFooter=chatComposer?.querySelector('.remote-composer-primary');
-    if(modelFooter){const models=modelFooter.querySelector('.composer-models')||document.createElement('div');models.className='composer-models';const controls=[...modelFooter.children].filter(node=>node.matches('label'));if(controls.length){controls[0].before(models);for(const node of controls)models.append(node);}mountChatComposer(chatComposer.querySelector('.new-chat-composer')||chatComposer,{pane:root.querySelector('.remote-new-chat')||undefined,textarea:chatComposer.querySelector('[name=prompt]'),models:models.isConnected?models:null,actions:chatComposer.querySelector('.remote-composer-actions'),active:!!run&&['running','awaiting_input','queued'].includes(run.status)});}
+    if(modelFooter){const models=modelFooter.querySelector('.composer-models')||document.createElement('div');models.className='composer-models';const controls=[...modelFooter.children].filter(node=>node.matches('label'));if(controls.length){controls[0].before(models);for(const node of controls)models.append(node);}mountChatComposer(chatComposer.querySelector('.new-chat-composer')||chatComposer,{pane:root.querySelector('.remote-new-chat')||undefined,textarea:chatComposer.querySelector('[name=prompt]'),models:models.isConnected?models:null,actions:modelFooter.querySelector(':scope > .remote-composer-actions'),active:!!run&&['running','awaiting_input','queued'].includes(run.status)});}
     if(run){$('remote-composer')?.addEventListener('change',event=>{if(['model','reasoningEffort','contextTier','serviceTier'].includes(event.target.name))draft.modelOptionsChanged=true;},{signal:formBindings.renderBindings.signal});bindCatalog('remote-composer',key);}
     else if(!newInternet){bindCatalog('remote-composer', key);const destination=$('remote-new-destination');if(destination)destination.onchange=async event=>{await connect(event.target.value);if(session()){session().run=null;session().selected=null;}render();};}
     if(run){const pane=root.querySelector('.remote-messages');if(pane){pane.scrollTop=current.scroll?.get(run.id)??previousScroll??pane.scrollHeight;const sameAnchor=anchor&&[...pane.querySelectorAll('[data-event-anchor]')].find(item=>item.dataset.eventAnchor===anchor.key);if(sameAnchor&&!followingLatest)pane.scrollTop+=sameAnchor.getBoundingClientRect().top-pane.getBoundingClientRect().top-anchor.offset;else if(followingLatest)pane.scrollTop=pane.scrollHeight;const reading=event=>{if(event.type==='wheel'&&event.deltaY>=0)return;if(event.type==='keydown'&&!['ArrowUp','PageUp','Home'].includes(event.key))return;const now=Date.now();if(now-(current.lastHistoryGesture||0)>100){current.historyGestureAvailable=true;current.lastHistoryGesture=now;}if(current.historyGestureAvailable&&earlier&&!current.earlierError&&pane.scrollTop<Math.max(240,pane.clientHeight*.65)){current.historyGestureAvailable=false;void loadEarlier();}};pane.addEventListener('wheel',reading,{passive:true});pane.addEventListener('touchstart',reading,{passive:true});pane.addEventListener('keydown',reading);pane.addEventListener('scroll',()=>{current.scroll ||= new Map();current.scroll.set(run.id,pane.scrollTop);if(pane.scrollTop<Math.max(240,pane.clientHeight*.65)&&earlier&&!current.earlierError&&current.historyGestureAvailable){current.historyGestureAvailable=false;void loadEarlier();}},{passive:true});}}
     const liveRoot=$('remote-live-browser');
-    if(liveRoot){liveRoot.dataset.chat=run.id;const liveDraft=currentDraft('live:'+run.id,{text:''});current.stopLive=mountLiveBrowser(liveRoot,{chatId:run.id,pending:()=>current.run?.pending,draft:liveDraft.values,saveDraft:()=>void persistCurrentDrafts(),request:(method,args)=>{if(session()!==current||current.run?.id!==run.id)throw new Error('The selected chat changed.');return command(method,args);}});}
+    if(liveRoot){liveRoot.dataset.chat=run.id;const liveDraft=currentDraft('live:'+run.id,{text:''});current.stopLive=mountLiveBrowser(liveRoot,{contextMenu:openContextMenu,chatId:run.id,pending:()=>current.run?.pending,draft:liveDraft.values,saveDraft:()=>void persistCurrentDrafts(),request:(method,args)=>{if(session()!==current||current.run?.id!==run.id)throw new Error('The selected chat changed.');return command(method,args);}});}
     if(liveRoot){const form=liveRoot.querySelector('form');form.id='remote-live-composer';const status=document.createElement('div');status.innerHTML=composerModeStatus(current);form.prepend(status.firstElementChild);}
-    root.querySelectorAll('[data-chat-panel]').forEach(button=>button.onclick=event=>{if(event.target.closest('[data-close-browser]')){const tabs=current.childOrder?.get(run.id)||[];closeChildTabs(current,run,[tabs.findIndex(tab=>tab.type==='browser')]);return;}preserveDrafts();stopDocumentPreview(current,run);current.activeChatPanel=button.dataset.chatPanel;saveChildTabs(current,run.id);render();});
+    root.querySelectorAll('[data-chat-panel]').forEach(button=>button.onclick=event=>{if(event.target.closest('[data-close-browser]')){const tabs=current.childOrder?.get(run.id)||[];closeChildTabs(current,run,[tabs.findIndex(tab=>childPanel(tab)===button.dataset.chatPanel)]);return;}preserveDrafts();stopDocumentPreview(current,run);current.activeChatPanel=button.dataset.chatPanel;saveChildTabs(current,run.id);render();});
     root.querySelectorAll('[data-chat-document]').forEach(button=>button.onclick=event=>{if(event.target.closest('[data-close-document]')){const tabs=current.childOrder?.get(run.id)||[];closeChildTabs(current,run,[tabs.findIndex(tab=>tab.documentId===button.dataset.chatDocument)]);return;}preserveDrafts();stopDocumentPreview(current,run);current.activeChatPanel=button.dataset.chatDocument;saveChildTabs(current,run.id);render();});
-    const childStrip=root.querySelector('.remote-inner-scroll');if(childStrip){let dragging=null;const children=()=>[...childStrip.querySelectorAll(':scope>button[data-chat-document],:scope>button[data-chat-panel=browser]')];children().forEach((button,index)=>{button.draggable=true;button.dataset.childIndex=index;});childStrip.addEventListener('scroll',()=>updateSubtabFade(childStrip),{passive:true});requestAnimationFrame(()=>updateSubtabFade(childStrip));childStrip.addEventListener('dragstart',event=>{const button=event.target.closest('[data-child-index]');if(!button)return;dragging=Number(button.dataset.childIndex);event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain','proteus-child-tab');button.classList.add('dragging');});childStrip.addEventListener('dragover',event=>{const button=event.target.closest('[data-child-index]');if(dragging===null||!button)return;event.preventDefault();button.classList.add('drop-target');if(event.clientX<childStrip.getBoundingClientRect().left+24)childStrip.scrollLeft-=18;else if(event.clientX>childStrip.getBoundingClientRect().right-24)childStrip.scrollLeft+=18;});childStrip.addEventListener('dragleave',event=>event.target.closest('[data-child-index]')?.classList.remove('drop-target'));childStrip.addEventListener('drop',event=>{const button=event.target.closest('[data-child-index]');event.preventDefault();if(button&&dragging!==null)moveChildTab(current,run,dragging,Number(button.dataset.childIndex));dragging=null;});childStrip.addEventListener('dragend',()=>{dragging=null;childStrip.querySelectorAll('.dragging,.drop-target').forEach(item=>item.classList.remove('dragging','drop-target'));});childStrip.addEventListener('keydown',event=>{const button=event.target.closest('[data-child-index]');if(!button||!event.ctrlKey||!event.shiftKey||!['ArrowLeft','ArrowRight'].includes(event.key))return;event.preventDefault();moveChildTab(current,run,Number(button.dataset.childIndex),Number(button.dataset.childIndex)+(event.key==='ArrowLeft'?-1:1));});}
+    const childStrip=root.querySelector('.remote-inner-scroll');if(childStrip){let dragging=null;const children=()=>[...childStrip.querySelectorAll(':scope>button[data-chat-document],:scope>button[data-chat-panel]')];children().forEach((button,index)=>{button.draggable=true;button.dataset.childIndex=index;});childStrip.addEventListener('scroll',()=>updateSubtabFade(childStrip),{passive:true});requestAnimationFrame(()=>updateSubtabFade(childStrip));childStrip.addEventListener('dragstart',event=>{const button=event.target.closest('[data-child-index]');if(!button)return;dragging=Number(button.dataset.childIndex);event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain','proteus-child-tab');button.classList.add('dragging');});childStrip.addEventListener('dragover',event=>{const button=event.target.closest('[data-child-index]');if(dragging===null||!button)return;event.preventDefault();button.classList.add('drop-target');if(event.clientX<childStrip.getBoundingClientRect().left+24)childStrip.scrollLeft-=18;else if(event.clientX>childStrip.getBoundingClientRect().right-24)childStrip.scrollLeft+=18;});childStrip.addEventListener('dragleave',event=>event.target.closest('[data-child-index]')?.classList.remove('drop-target'));childStrip.addEventListener('drop',event=>{const button=event.target.closest('[data-child-index]');event.preventDefault();if(button&&dragging!==null)moveChildTab(current,run,dragging,Number(button.dataset.childIndex));dragging=null;});childStrip.addEventListener('dragend',()=>{dragging=null;childStrip.querySelectorAll('.dragging,.drop-target').forEach(item=>item.classList.remove('dragging','drop-target'));});childStrip.addEventListener('keydown',event=>{const button=event.target.closest('[data-child-index]');if(!button||!event.ctrlKey||!event.shiftKey||!['ArrowLeft','ArrowRight'].includes(event.key))return;event.preventDefault();moveChildTab(current,run,Number(button.dataset.childIndex),Number(button.dataset.childIndex)+(event.key==='ArrowLeft'?-1:1));});}
     root.querySelectorAll('[data-close-document],[data-close-browser]').forEach(button=>button.onkeydown=event=>{if(['Enter',' '].includes(event.key)){event.preventDefault();button.click();}});
     root.querySelector('.remote-inner-add')?.addEventListener('click',event=>{const action=event.target.closest('[data-chat-create]')?.dataset.chatCreate;if(!action)return;event.currentTarget.open=false;if(action==='browser'){preserveDrafts();stopDocumentPreview(current,run);current.childOrder ||= new Map();const tabs=current.childOrder.get(run.id)||[];if(!tabs.some(item=>item.type==='browser'))tabs.push({type:'browser'});current.childOrder.set(run.id,tabs);current.activeChatPanel='browser';saveChildTabs(current,run.id);render();}if(action==='markdown')document.dispatchEvent(new CustomEvent('proteus:choose-file'));});
     $('remote-chat-browser')?.addEventListener('submit',event=>{event.preventDefault();const query=new FormData(event.target).get('query').trim();let url;try{url=new URL(/^https?:\/\//i.test(query)?query:/^[\w.-]+\.[a-z]{2,}(?:[/:]|$)/i.test(query)?'https://'+query:'https://www.google.com/search?q='+encodeURIComponent(query));}catch{notice('Enter a valid URL or search.');return;}if(!['http:','https:'].includes(url.protocol)){notice('Only http and https addresses are supported.');return;}window.open(url.href,'_blank','noopener,noreferrer');void recordBrowserVisit(url.href,url.hostname,current.host.hostId).catch(error=>notice(error.message));});
@@ -816,7 +930,7 @@ function renderChats(current) {
         }catch(error){current.earlierError=true;if(status){status.innerHTML='<button id="remote-earlier-retry" type="button">Retry loading earlier messages</button>';$('remote-earlier-retry').onclick=()=>void loadEarlier();}notice(error.message);}finally{current.loadingEarlier=false;}})();current.historyLoadTask=task;return task;
     }
     current.questionHistory={runId:run?.id,start:renderStart,loadEarlier};
-    requestAnimationFrame(()=>{const pane=root.querySelector('.remote-messages');if(pane&&run&&current.run?.id===run.id&&!current.earlierError&&pane.scrollHeight<=pane.clientHeight+80)void loadEarlier();});
+    requestAnimationFrame(()=>{const pane=root.querySelector('.remote-messages');if(pane?.clientHeight>0&&run&&current.run?.id===run.id&&!current.earlierError&&pane.scrollHeight<=pane.clientHeight+80)void loadEarlier();});
     if(run&&historyPane){
         // File consent can remain open while navigation changes. Every stage belongs
         // to this captured owner/chat, including the final answer and its receipt.
@@ -979,6 +1093,7 @@ function renderRecentChats(){
  const inputs=[view,chatMode,active,attentionOnly,attentionPanel,transcriptionOnly,selectedChatType(),workspaces.active,...[...sessions.values()].flatMap(current=>[current.state?.runs?.length,...(current.state?.runs||[]),current.state?.runningChatCount,current.cachedRuns,current.archivedRuns,current.state?.attention,current.state?.schedules,current.state?.context,current.state?.workspaceProjects,current.client?.status,current.selected,current.run,current.host.label])];
  if(recentRenderInputs&&inputs.length===recentRenderInputs.length&&inputs.every((value,index)=>value===recentRenderInputs[index]))return;
  recentRenderInputs=inputs;
+ if(document.querySelector('#app-notifications[aria-expanded=true]'))document.dispatchEvent(new Event('proteus:notification-owner-update'));
  for(const [id,current] of sessions)observeRunningChats(id,'remote',current.state,current.client?.status==='online');
  const feature=workspaces.active?'workspaces':attentionOnly&&view==='chats'?'attention':transcriptionOnly&&view==='schedules'?'transcription':view==='chats'&&selectedChatType()==='internet'?'internet':view==='connections'?'engine-room':view;document.body.dataset.activeFeature=feature;
  document.querySelectorAll('[data-shell-nav]').forEach(link=>{const selected=link.dataset.shellNav===feature;link.classList.toggle('active',selected);if(selected)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
@@ -1027,9 +1142,31 @@ async function refreshAggregate(force=false){
 }
 
 let draftSave=Promise.resolve();
-function persistCurrentDrafts(){preserveDrafts();const current=session();if(!current?.host?.key)return Promise.resolve();const snapshot=new Map(structuredClone([...current.drafts]));draftSave=draftSave.catch(()=>{}).then(()=>saveChatDrafts(root.dataset.account,current.host,snapshot));return draftSave;}
+function persistHostDrafts(current){if(!current?.host?.key)return Promise.resolve();const host=current.host,snapshot=new Map(structuredClone([...current.drafts]));draftSave=draftSave.catch(()=>{}).then(()=>saveChatDrafts(root.dataset.account,host,snapshot));return draftSave;}
+function persistCurrentDrafts(){preserveDrafts();return persistHostDrafts(session());}
 root.addEventListener('input',event=>{if(event.target.closest('form[data-draft]'))void persistCurrentDrafts().catch(error=>notice(error.message));});
 document.addEventListener('proteus:chat-rename',event=>{const request=event.detail;if(!request?.hostId||!request.id)return;request.handled=true;void openChat(request.id,request.hostId).then(()=>renameWebsiteChat(session(),session().run)).catch(error=>notice(error.message));});
+document.addEventListener('proteus:capture-lookup-origin',event=>{
+    const target=event.detail.target;
+    if(event.detail.origin||!root.contains(target))return;
+    if(view==='workspaces'||target.closest('.workspace-child')){
+        event.detail.origin=workspaces.lookupOrigin(target);return;
+    }
+    const current=session(),run=current?.run;
+    if(view!=='chats'||!run)return;
+    const child=target.closest('[data-chat-panel],[data-chat-document]');
+    const source=child?.dataset.chatPanel||child?.dataset.chatDocument||current.activeChatPanel||'conversation';
+    const valid=()=>session()===current&&current.run?.id===run.id&&view==='chats'&&
+        (source==='conversation'||source==='live'||(current.childOrder?.get(run.id)||[]).some(item=>childPanel(item)===source));
+    event.detail.origin={valid,search:url=>{
+        preserveDrafts();stopDocumentPreview(current,run);
+        current.childOrder ||= new Map();const tabs=current.childOrder.get(run.id)||[];
+        const id='lookup-'+crypto.randomUUID();
+        tabs.splice(tabs.findIndex(item=>childPanel(item)===source)+1,0,{id,type:'search',url});
+        current.childOrder.set(run.id,tabs);current.activeChatPanel=id;saveChildTabs(current,run.id);
+        launchLookupSearch(url);render();
+    }};
+});
 root.addEventListener('contextmenu',event=>{
     if(event.target.isContentEditable||event.target.closest('input,textarea,select,[contenteditable],a,img,#chat-index-rows'))return;
     const current=session(),run=current?.run,selected=window.getSelection()?.toString()||'';
@@ -1094,6 +1231,7 @@ function mountEventMarkdown(scope,current,run){
 }
 function bindWebRuntime(current,run){
  if(!run)return;const receipt=Date.now(),observed=Date.parse(run.observedAt),now=()=>Number.isFinite(observed)?observed+Date.now()-receipt:Date.now(),verified=()=>current.client?.status==='online';const label=value=>formatDuration(value)+(verified()?'':' · offline, unverified');
+ updateDeepSeekCosts(root,run);
  bindRuntimeTimer(root.querySelector('[data-runtime-total]'),()=>label(runtimeTotal(run.turns,now(),verified()))+((run.timingPartial||run.turns?.some(t=>t.incomplete))?' · partial':''),!!run.turns?.some(t=>t.activeSince));
  const seen=new Set(),turns=new Map((run.turns||[]).map(turn=>[turn.id,turn]));root.querySelectorAll('[data-runtime-turn]').forEach(node=>{const id=node.dataset.runtimeTurn;if(id&&seen.has(id)){node.hidden=true;return;}node.hidden=false;seen.add(id);const turn=turns.get(id);bindRuntimeTimer(node,()=>label(turnDuration(turn,now(),verified())),!!turn?.activeSince);});
  root.querySelectorAll('[data-runtime-tool]').forEach(node=>{const tool=JSON.parse(node.dataset.runtimeTool);bindRuntimeTimer(node,()=>label(toolDuration(tool,now(),verified(),run.turns)),tool.status==='running'&&!tool.finishedAt&&!Number.isFinite(tool.durationMs));});
@@ -1103,6 +1241,8 @@ function bindWebRuntime(current,run){
 root.addEventListener('keydown',event=>{if(!enterSubmits(event,{allowCommand:true})||event.repeat||event.target.name!=='prompt'||event.target.form?.id!=='remote-composer')return;event.preventDefault();const form=event.target.form,button=form.querySelector('button[type=submit]');if(button&&!button.disabled)button.click();});
 
 function attentionRows(){return [...sessions.values()].flatMap(current=>(current.state?.attention||[]).map(item=>({...item,hostId:current.host.hostId,hostLabel:current.host.label}))).sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')));}
+document.addEventListener('proteus:notification-owner-snapshot',event=>{event.detail.items=attentionRows();});
+document.addEventListener('proteus:notification-chat',event=>{const detail=event.detail;detail.promise=openChat(detail.id,detail.hostId);});
 const attentionNotificationFilters=notificationFilters();
 function attentionTabs(target,items=attentionRows()){
  mountAttentionTabs(target,{selected:attentionPanel,count:items.length,change:panel=>{attentionPanel=panel;render();}});
@@ -1135,7 +1275,8 @@ import {mountAttentionNotifications,mountAttentionTabs,notificationFilters} from
 import {replaceChatMarkup} from '../../../public/features/chats/chat-dom.js';
 import {mountChatComposer} from '../../../public/features/chats/chat-composer.js';
 import {bindOpenRouterModelBrowse,openRouterQuickModels,showOpenRouterModels} from '../../../public/features/chats/openrouter-models.js';
-import {renderRunDetails,approvalDetails,bindRemotePaths,bindRemoteDetails} from '../../../public/features/chats/chat-details.js';
+import {bindDeepSeekPricing,deepSeekPricingText} from '../../../public/features/chats/deepseek-pricing.js';
+import {renderRunDetails,updateDeepSeekCosts,approvalDetails,bindRemotePaths,bindRemoteDetails} from '../../../public/features/chats/chat-details.js';
 
 let previewsBusy=false;
 setInterval(async()=>{

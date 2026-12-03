@@ -24,11 +24,26 @@ export class LiveBrowser {
     this.pending.set(key, task);
     try { return await task; } finally { this.pending.delete(key); }
   }
-  reference(chatId, frameId, point) {
+  verifiedFrame(chatId, frameId, point) {
     const frame = this.frames.get(frameId);
     if (!frame || frame.chatId !== chatId || this.now() - frame.at > 30_000 || !this.list(chatId).some(tab => tab.id === frame.tabId) || !this.browser.current(frame.tabId, frame.revision)) throw new Error('The referenced browser frame is stale. Refresh and review the page before sending.');
     if (point && (!Number.isFinite(point.x) || !Number.isFinite(point.y) || point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1)) throw new Error('Choose a point inside the browser image.');
+    return frame;
+  }
+  reference(chatId, frameId, point) {
+    const frame = this.verifiedFrame(chatId,frameId,point);
     return `\n\nBrowser reference (user-observed page; recheck before acting): tab ${frame.tabId}, captured ${frame.capturedAt}, viewport ${frame.width}×${frame.height}${point ? `, marked point ${Math.round(point.x * frame.width)},${Math.round(point.y * frame.height)}` : ''}.`;
+  }
+  async lookup(chatId, frameId, point) {
+    const frame=this.verifiedFrame(chatId,frameId,point);
+    if (!point || !this.browser.lookup) throw Error('Text lookup is unavailable for this browser view.');
+    const hit=await this.browser.lookup(frame.tabId,point.x*frame.width,point.y*frame.height);
+    this.verifiedFrame(chatId,frameId,point);
+    return hit;
+  }
+  search(chatId, frameId, text) {
+    const frame=this.verifiedFrame(chatId,frameId);
+    return this.browser.search(chatId,frame.tabId,text);
   }
   clear() { this.generation++; this.frames.clear(); }
 }

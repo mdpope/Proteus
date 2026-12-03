@@ -1,3 +1,9 @@
+## Refreshing a new chat
+
+If an instruction changes after you open New Chat, the draft shows **Refresh context** beside Send. The **Refresh sources** control in the source picker runs the same check on the computer selected for that chat. It includes the main agent, your selected sources, workspace defaults you chose to include and sources configured for every chat. A source can come from another workspace on the same computer.
+
+After **Context refreshed**, review the draft and press Send when ready. If a selected source has disappeared, use **Review sources** to find it. The message, attachments and source choices stay in the draft while you resolve the issue. A paired client can check the original Send with its owner if the reply was lost. An older owner may need an update to support the check. [November 30 release plan](2026-11-30-release-plan.md#n30-31--refresh-changed-instructions-from-new-chat)
+
 ## October 23 — required guidance and folder authority
 
 Required Proteus core guidance remains loaded independently of selected optional agents and

@@ -25,3 +25,16 @@ test('revocation invalidates an in-flight capture instead of repopulating the fr
  const f=fixture();f.hold();const a=f.live.frame('chat-a','tab'),b=f.live.frame('chat-a','tab');assert.equal(f.captures(),1);
  f.live.clear();f.release();await assert.rejects(a,/permission changed/);await assert.rejects(b,/permission changed/);assert.equal(f.live.frames.size,0);assert.equal(f.live.pending.size,0);
 });
+test('live Lookup resolves coordinates on the owner and rejects a changed view before search',async()=>{
+ let revision=1;const searched=[];
+ const live=new LiveBrowser({list:()=>[{id:'browser'}],current:(_id,value)=>value===revision,
+  capture:async()=>({revision,width:1000,height:800}),lookup:async(id,x,y)=>({id,x,y,text:'Café & crème'}),
+  search:(...args)=>searched.push(args)});
+ const {id}=await live.frame('chat','browser');
+ assert.deepEqual(await live.lookup('chat',id,{x:.25,y:.5}),{id:'browser',x:250,y:400,text:'Café & crème'});
+ assert.equal(searched.length,0);
+ live.search('chat',id,'Café & crème');
+ assert.deepEqual(searched,[['chat','browser','Café & crème']]);
+ revision++;
+ assert.throws(()=>live.search('chat',id,'Café & crème'),/stale/);
+});

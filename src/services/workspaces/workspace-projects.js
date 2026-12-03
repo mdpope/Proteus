@@ -38,7 +38,26 @@ export class WorkspaceProjects {
       const libraryErrors=(this.library.catalog.errors||[]).filter(error=>sourceLibraryRoots.some(root=>error.path===root||error.path.startsWith(root+path.sep)));
       return {...catalog,sourceLibraryRoots,rootStatus:{...catalog.rootStatus,...Object.fromEntries(Object.entries(this.library.catalog.rootStatus||{}).filter(([root])=>sourceLibraryRoots.includes(root)))},errors:[...(catalog.errors||[]),...libraryErrors],entries:[...catalog.entries,...external]};
     };
-    context.refreshAsync=async options=>{const libraryRoot=options?.root&&this.read().sourceLibrary.some(source=>!source.removedAt&&source.path===options.root);if(!libraryRoot)await refresh(options);await this.refreshSources(libraryRoot?{root:options.root}:{});return context.get(options?.workspaceId);};
+    context.refreshAsync = async (options, behavior) => {
+      const registered = new Set(this.read().sourceLibrary.filter(source => !source.removedAt).map(source => source.path));
+      if (behavior?.draft) {
+        // Discover the draft's configured folders and the registered origins of
+        // effective selections. An unrelated library folder cannot block it.
+        const roots = options.relatedRoots.filter(root => registered.has(root));
+        const results = await Promise.allSettled([
+          refresh(options, behavior),
+          ...(roots.length ? [this.refreshSources({ roots, coalesce: true })] : []),
+        ]);
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+      } else {
+        const root = options?.root;
+        const libraryRoot = root && registered.has(root);
+        if (!libraryRoot) await refresh(options, behavior);
+        await this.refreshSources(libraryRoot ? { root } : {});
+      }
+      return context.get(options?.workspaceId);
+    };
     context.capture=options=>{
       const selected=context.scope(options?.workspaceId),ids=options?.selectedIds??selected.defaults.selectedIds??[];
       this.assertAvailable({selectedIds:ids,agentId:options?.agentId??selected.defaults.agentId,entries:Object.entries(selected.modes).filter(([,mode])=>mode==='universal').map(([id])=>({id}))});
@@ -169,18 +188,22 @@ export class WorkspaceProjects {
   async refreshSources(options={}) {
     // Serialize catalog preparation with worker scans. A later registration must
     // not change the root configuration underneath an earlier pending scan.
+    const key = options.coalesce ? revision(options.roots) : null;
+    if (key && this.sourceScanKey === key) return this.sourceScan;
     const prior=this.sourceScan||Promise.resolve();
     const pending=prior.catch(()=>{}).then(()=>this.scanSources(options));this.sourceScan=pending;
-    try{return await pending;}finally{if(this.sourceScan===pending)this.sourceScan=null;}
+    this.sourceScanKey=key;
+    try{return await pending;}finally{if(this.sourceScan===pending){this.sourceScan=null;this.sourceScanKey=null;}}
   }
-  async scanSources({root}={}) {
+  async scanSources({root,roots}={}) {
     const value=this.read(),active=value.sourceLibrary.filter(source=>!source.removedAt);
     if(root&&!active.some(source=>source.path===root))throw new Error('Choose a registered source folder.');
+    if(roots?.some(folder=>!active.some(source=>source.path===folder)))throw new Error('A selected source folder was removed. Review its registration.');
     const workspaces=(active.length?active.map(source=>({id:source.id,name:path.basename(source.path),cwd:source.path})): [{id:'empty',name:'Empty discovery catalog',cwd:this.emptyRoot}]).map(item=>({...item,...scope(),additionalDirectories:[]}));
     atomicJSON(this.library.file,{schemaVersion:1,workspaceConfigurationVersion:1,defaultWorkspaceId:workspaces[0].id,workspaces,...scope()});
-    let failure;try{await this.library.refreshAsync({...(root?{root}:{}),nestedMcp:true});}catch(error){failure=error;}
+    let failure;try{await this.library.refreshAsync({root,scanRoots:roots,nestedMcp:true});}catch(error){failure=error;}
     // Read again after the asynchronous scan so concurrent catalog edits survive.
-    const current=this.read(),scanned=new Set(active.filter(source=>!root||source.path===root).map(source=>source.id));let changed=false;
+    const current=this.read(),scanned=new Set(active.filter(source=>root?source.path===root:!roots||roots.includes(source.path)).map(source=>source.id));let changed=false;
     for(const source of current.sourceLibrary.filter(source=>!source.removedAt&&scanned.has(source.id))){
       const entries=this.sourceEntries().filter(entry=>entry.roots.includes(source.path)),status=this.library.catalog.rootStatus?.[source.path];
       const errors=failure?[{path:source.path,message:failure.message}]:(this.library.catalog.errors||[]).filter(error=>error.path===source.path||error.path.startsWith(source.path+path.sep));

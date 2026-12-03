@@ -68,6 +68,67 @@ test('real owner chat streaming omits captured metadata and history, while auxil
  controller.clear();await until(()=>peer(delta).runId===null);
 });
 
+
+test('managed child streaming changes the watched parent on both owner feeds without refreshing other chats',async t=>{
+ const {app,connect,create}=await fixture(t),parent=create(),child=create(),unrelated=create();
+ child.delegation={parentRunId:parent.id};
+ child.status='running';
+ app.engine.persist(child);
+ const parentClient=await connect(),otherClient=await connect({...parentClient.host});
+ const watch={watch:'delta',fieldDelta:'v1'};
+ const parentPage=await parentClient.request('chat.get',{id:parent.id,...watch});
+ await otherClient.request('chat.get',{id:unrelated.id,...watch});
+ assert.equal(parentPage.subagents.find(row=>row.id===child.id).eventRevision,0);
+
+ const parentUpdates=[],otherUpdates=[];
+ parentClient.addEventListener('change',event=>parentUpdates.push(event.detail));
+ otherClient.addEventListener('change',event=>otherUpdates.push(event.detail));
+ clearInterval(app.remote.scan);
+ await until(()=>!app.remote.changeTimer);
+ app.remote.publish();
+ await until(()=>[parentUpdates,otherUpdates].every(events=>events.some(event=>event.event==='run')));
+ parentUpdates.length=0;otherUpdates.length=0;
+
+ const controller=new AbortController(),localChanges=[];
+ const response=await fetch(app.origin+'/api/events',{headers:{Authorization:'Bearer '+app.token},signal:controller.signal});
+ assert.equal(response.status,200);
+ const consume=(async()=>{
+  let pending='';
+  try{
+   for await(const chunk of response.body.pipeThrough(new TextDecoderStream())){
+    pending+=chunk;
+    const frames=pending.split('\n\n');pending=frames.pop();
+    for(const frame of frames)if(frame.startsWith('event: change\ndata: '))localChanges.push(JSON.parse(frame.slice('event: change\ndata: '.length)));
+   }
+  }catch(error){if(!controller.signal.aborted)throw error;}
+ })();
+ t.after(async()=>{controller.abort();await consume;});
+
+ const reads=[],getRun=app.engine.getRun.bind(app.engine);
+ t.mock.method(app.engine,'getRun',id=>{reads.push(id);return getRun(id);});
+ const journalCursor=app.remote.sequence;
+ app.engine.stream(child,'child-answer','New child text');
+ assert.ok(app.remote.changeTimer,'a parent-only watch schedules a stream publish');
+ assert.equal(app.remote.stateDirty,false,'the child stream does not invalidate full owner state');
+ await until(()=>parentUpdates.some(event=>event.event==='run')&&localChanges.some(event=>event.stream));
+ const delta=parentUpdates.find(event=>event.event==='run');
+ assert.equal(delta.runId,parent.id);
+ assert.equal(delta.data.fieldDelta,true);
+ assert.equal(delta.data.context,undefined);
+ assert.deepEqual(delta.data.eventPatches,[]);
+ const summary=delta.data.subagents.find(row=>row.id===child.id);
+ assert.equal(summary.eventRevision,1);
+ assert.equal(summary.eventCount,child.events.length);
+ assert.equal(summary.liveMessages,undefined);
+ assert.deepEqual(reads,[parent.id]);
+ assert.deepEqual(otherUpdates,[]);
+ assert.equal(app.remote.sequence,journalCursor,'replaceable parent patch leaves the durable journal cursor unchanged');
+ assert.deepEqual(new Set(localChanges.find(event=>event.stream).runs),new Set([child.id,parent.id]));
+
+ const page=await parentClient.request('chat.get',{id:parent.id,agentId:child.id});
+ assert.equal(page.liveMessages['child-answer'],'New child text');
+});
+
 for(const supportsDelta of [false,true])test('a legacy owner without field deltas merges '+(supportsDelta?'history patches with full metadata':'whole pages'),async t=>{
  const {app,connect,create}=await fixture(t),run=create(),client=await connect(),command=app.remote.command.bind(app.remote);
  app.remote.command=(peer,message)=>command(peer,message.method==='chat.get'?{...message,args:{id:message.args.id,...(supportsDelta?{watch:message.args.watch}:{})}}:message);

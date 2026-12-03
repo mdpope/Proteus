@@ -80,3 +80,23 @@ test('browser load/unload uses current owner identity and leaves placement, visi
 });
 
 test('multiwindow runtime aliases enrich one logical tab while shell inventory retains distinct views',async t=>{const service=fixture(t),manager=new TabManagement(service);service.contentTabs.mutate({scope:'main',id:'main',expectedRevision:0,operations:[{action:'open',tab:{id:'shared',type:'browser',url:'https://example.test',title:'Shared'}}]});service.tabInventory=()=>['one','two'].map(windowId=>({id:'view:'+windowId+':native',logicalId:'shared',windowId,runtimeId:'native',scope:'shell',scopeId:'shell',type:'browser'}));const list=await manager.handle({action:'list'});assert.equal(list.tabs.length,1);assert.equal(list.tabs[0].id,'shared');assert.equal(list.tabs[0].views.length,2);assert.equal((await manager.handle({action:'list',scope:'shell'})).tabs.length,2);});
+
+test('copied browser ID resolves an older project mirror in the authorized window',async t=>{
+ const service=fixture(t),manager=new TabManagement(service);
+ const location={scope:'project',id:'general'};
+ const tab={id:'ios-blank',type:'browser',url:'',title:'New tab'};
+ for(const id of [location.id,'another-project'])service.contentTabs.mutate({scope:location.scope,id,expectedRevision:0,operations:[{action:'open',tab}]});
+ service.contentTabs.mutate({scope:'main',id:'main',expectedRevision:0,operations:[{action:'open',tab:{...tab,id:'copied'}}]});
+ const row={id:'view:second:copied',logicalId:tab.id,windowId:'second',runtimeId:'copied',scope:'shell',type:'browser',location,loaded:false};
+ const stale={id:'view:main:copied',logicalId:'copied',windowId:'main',runtimeId:'copied',scope:'shell',type:'browser',location:{scope:'main',id:'main'}};
+ service.tabInventory=()=>[stale,row];
+ service.agentTabInventory=()=>({window:{id:'second'},tabs:[row]});
+ const found=await manager.handle({action:'list',tabId:'copied'},'authorized-chat');
+ assert.equal(found.total,1);
+ assert.equal((await manager.handle({action:'list',tabId:'copied'})).total,1);
+ assert.deepEqual(found.tabs.map(({id,scopeId,windowId,loaded})=>({id,scopeId,windowId,loaded})),[{id:tab.id,scopeId:location.id,windowId:'second',loaded:false}]);
+ assert.equal((await manager.handle({action:'list',scope:'project',id:'another-project',tabId:'copied'})).total,0);
+ service.tabInventory=()=>[{...stale,loaded:true},row];
+ await assert.rejects(manager.handle({action:'list',tabId:'copied'}),/multiple live views/);
+ assert.equal((await manager.handle({action:'list',tabId:'view:second:copied'})).tabs[0].windowId,'second');
+});

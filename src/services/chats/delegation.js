@@ -2,6 +2,13 @@ import {randomUUID} from 'node:crypto';
 import {permissionRuleId} from '../settings/permissions.js';
 const active=new Set(['queued','running','awaiting_input']);
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// A managed child's stream changes its direct parent's agent summary as well.
+export function affectedChatIds(run){
+ if(!run?.id)return [];
+ const parentId=run.delegation?.parentRunId;
+ return parentId&&parentId!==run.id?[run.id,parentId]:[run.id];
+}
+
 // Every adapter uses the same durable local task boundary. Provider, model,
 // account and selected resources stay captured from the authorized parent.
 export class DelegationService {

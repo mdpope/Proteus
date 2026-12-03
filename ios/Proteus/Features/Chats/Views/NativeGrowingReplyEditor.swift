@@ -156,16 +156,18 @@ struct NativeGrowingReplyEditor: UIViewRepresentable {
         view.placeholder.text = placeholder; view.placeholder.font = view.font; view.placeholder.isHidden = !draft.isEmpty
         view.accessibilityLabel = accessibilityName ?? placeholder; view.accessibilityIdentifier = accessibilityID
         view.windowHeightChanged = windowHeightChanged
-        let shouldFocus = isEnabled && isFocused
-        guard view.isEditable != isEnabled || shouldFocus != view.isFirstResponder else { return }
+        let coordinator = context.coordinator
+        let focusChanged = coordinator.requestedFocus != isFocused
+        coordinator.requestedFocus = isFocused
+        guard view.isEditable != isEnabled || focusChanged && isEnabled && isFocused != view.isFirstResponder else { return }
         // Disabling an active UITextView asks SwiftUI for its next responder.
-        // Keep both changes outside the enclosing view graph's update.
-        DispatchQueue.main.async { [weak view, weak coordinator = context.coordinator] in
+        // A passive graph update can precede UIKit's queued focus report. Only
+        // a changed focus request should override UIKit during that interval.
+        DispatchQueue.main.async { [weak view, weak coordinator] in
             guard let view, let current = coordinator?.parent, view.window != nil else { return }
             if view.isEditable != current.isEnabled { view.isEditable = current.isEnabled }
-            let focus = current.isEnabled && current.isFocused
-            guard focus != view.isFirstResponder else { return }
-            if focus { view.becomeFirstResponder() } else { view.resignFirstResponder() }
+            guard current.isEnabled, focusChanged, current.isFocused == isFocused, isFocused != view.isFirstResponder else { return }
+            if isFocused { view.becomeFirstResponder() } else { view.resignFirstResponder() }
         }
     }
 
@@ -181,6 +183,7 @@ struct NativeGrowingReplyEditor: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: NativeGrowingReplyEditor
+        var requestedFocus: Bool?
         private var applyingDraft = false
         private var currentText: String?
         init(_ parent: NativeGrowingReplyEditor) { self.parent = parent }

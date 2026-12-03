@@ -778,7 +778,7 @@ struct NativeShell: View {
         }
     }
     private func shellTab(_ tab: NativeContentTab) -> some View {
-                                    HStack { NativeTabSelectButton(id: tab.id) { selectNamedContentTab(tab) } label: { NativeContentTabLabel(title: title(for: tab), symbol: shared.isIncognito(tab.id) ? "eye.slash" : NativeTabSymbol.name(kind: tab.kind, chatType: chatEntry(for: tab)?.run["chatType"].string ?? ""), icon: tab.kind == "browser" ? shared.browserFavicon(tab.id) : nil) }.lineLimit(1).accessibilityIdentifier("shell-tab-" + tab.id).accessibilityLabel(title(for: tab)).accessibilityValue(selectedTab == tab.id ? "Active" : "Inactive"); Button { closeContent(tab) } label: { Image(systemName: "xmark").font(.caption2) }.accessibilityLabel("Close " + title(for: tab)) }
+                                    HStack { NativeTabSelectButton(id: tab.id) { selectContent(tab) } label: { NativeContentTabLabel(title: title(for: tab), symbol: shared.isIncognito(tab.id) ? "eye.slash" : NativeTabSymbol.name(kind: tab.kind, chatType: chatEntry(for: tab)?.run["chatType"].string ?? ""), icon: tab.kind == "browser" ? shared.browserFavicon(tab.id) : nil) }.lineLimit(1).accessibilityIdentifier("shell-tab-" + tab.id).accessibilityLabel(title(for: tab)).accessibilityValue(selectedTab == tab.id ? "Active" : "Inactive"); Button { closeContent(tab) } label: { Image(systemName: "xmark").font(.caption2) }.accessibilityLabel("Close " + title(for: tab)) }
                                         .padding(12).background(selectedTab == tab.id ? NativePalette.shared.color("selectedTab") : Color.clear)
                                         .overlay(alignment: .bottom) { Rectangle().fill(selectedTab == tab.id ? tabAccent : .clear).frame(height: 2) }.id(tab.id)
                                         .draggable(tab.id).dropDestination(for: String.self) { ids, _ in guard let source = ids.first else { return false }; return moveContent(source, before: tab.id) }
@@ -1329,12 +1329,6 @@ struct NativeShell: View {
         selectedTab = tab.id
         if reveal { phoneChrome.revealTab(tab.id, in: "main") }
         if tab.kind == "browser" { shared.select(tab.id, in: "main", activateMainBrowser: false) }
-    }
-    private func selectNamedContentTab(_ tab: NativeContentTab) {
-        if tab.kind == "workspace", let host = tab.hostID, let remote = destinations.remote(for: host) {
-            NativeWorkspaceNavigation.showWorkspaceLanding(String(tab.id.dropFirst(("workspace:" + host + ":").count)), remote: remote)
-        }
-        selectContent(tab)
     }
     private func openWorkspaceLanding(_ entry: NativeWorkspaceIdentity) {
         if let remote = destinations.remote(for: entry.hostID) {

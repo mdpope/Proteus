@@ -33,9 +33,20 @@ class PushDelivery
 
     public static function obsolete(array $notification): bool
     {
-        $created = strtotime($notification['occurredAt'] ?? $notification['createdAt'] ?? '') ?: 0;
+        return ($notification['silent'] ?? false) || ($notification['read'] ?? false)
+            || ! empty($notification['readAt']) || ! empty($notification['resolvedAt'])
+            || ($notification !== [] && self::expiry($notification) <= time());
+    }
 
-        return ($notification['silent'] ?? false) || ($notification['read'] ?? false) || ! empty($notification['readAt']) || ! empty($notification['resolvedAt']) || ($notification !== [] && ($created < time() - 300 || $created > time() + 60));
+    private static function expiry(array $notification): int
+    {
+        $created = strtotime($notification['occurredAt'] ?? $notification['createdAt'] ?? '') ?: 0;
+        if ($created > time() + 60) {
+            return 0;
+        }
+        $expires = strtotime($notification['expiresAt'] ?? '') ?: PHP_INT_MAX;
+
+        return min($created + 300, $expires);
     }
 
     /** Shared by immediate Life answers and the retry worker; each recipient has one durable send intent. */
@@ -138,6 +149,7 @@ class PushDelivery
         }
         $created = strtotime($notification['occurredAt'] ?? $notification['createdAt'] ?? '') ?: 0;
         $platform = $subscription['platform'];
+        $expires = $notification === [] ? time() + 300 : self::expiry($notification);
         if (! ($this->status()[$platform] ?? false)) {
             return 'unavailable';
         }
@@ -152,7 +164,7 @@ class PushDelivery
                 $this->validateEndpoint($subscription['endpoint']);
                 $audience = 'https://'.parse_url($subscription['endpoint'], PHP_URL_HOST);
                 $token = JWT::encode(['aud' => $audience, 'exp' => time() + 3600, 'sub' => config('push.web_subject')], $key, 'ES256');
-                $response = $http->withHeaders(['Authorization' => 'vapid t='.$token.', k='.config('push.web_public_key'), 'TTL' => '300', 'Urgency' => 'normal', 'Content-Length' => '0'])->withBody('', 'application/octet-stream')->post($subscription['endpoint']);
+                $response = $http->withHeaders(['Authorization' => 'vapid t='.$token.', k='.config('push.web_public_key'), 'TTL' => (string) min(300, max(0, $expires - time())), 'Urgency' => 'normal', 'Content-Length' => '0'])->withBody('', 'application/octet-stream')->post($subscription['endpoint']);
             } else {
                 $token = JWT::encode(['iss' => config('push.apns_team_id'), 'iat' => time()], $key, 'ES256', config('push.apns_key_id'));
                 $host = $subscription['environment'] === 'sandbox' ? 'api.sandbox.push.apple.com' : 'api.push.apple.com';
@@ -183,7 +195,7 @@ class PushDelivery
                 if (is_string($eventId)) {
                     $route['notificationId'] = $eventId;
                 }
-                $headers = ['apns-topic' => config('push.apns_topic'), 'apns-push-type' => 'alert', 'apns-priority' => '10', 'apns-expiration' => (string) ($created > 0 ? $created + 300 : time() + 300)];
+                $headers = ['apns-topic' => config('push.apns_topic'), 'apns-push-type' => 'alert', 'apns-priority' => '10', 'apns-expiration' => (string) $expires];
                 if (is_string($eventId)) {
                     $headers['apns-collapse-id'] = hash('sha256', $eventId);
                     $headers['apns-id'] = $eventId;

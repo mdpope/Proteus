@@ -13,14 +13,14 @@ export function mtplxReasoning(schedule,model){
   if(schedule.reasoningEffort&&result.enable_thinking!==false)result.reasoning_effort=schedule.reasoningEffort;
   return result;
 }
-export function mtplxInput(prompt,attachments,model){
+export function mtplxInput(prompt,attachments,model,visionTypes=['image/png','image/jpeg','image/webp']){
   if(!attachments.length)return prompt;
   const content=[{type:'text',text:prompt}];
   for(const item of attachments){
     if(!Buffer.isBuffer(item.bytes)||item.bytes.length>8*1024*1024)throw Error('Attachment exceeds the supported byte limit.');
     if(item.mediaType==='text/plain')content.push({type:'text',text:attachmentText(item,'MTPLX')});
-    else if(model.supportsVision&&['image/png','image/jpeg','image/webp'].includes(item.mediaType))content.push({type:'image_url',image_url:{url:`data:${item.mediaType};base64,${item.bytes.toString('base64')}`}});
-    else throw Error('The loaded MTPLX model does not advertise support for this image type. Choose a vision model or plain text.');
+    else if(model.supportsVision&&visionTypes.includes(item.mediaType))content.push({type:'image_url',image_url:{url:`data:${item.mediaType};base64,${item.bytes.toString('base64')}`}});
+    else throw Error('The selected model does not advertise support for this image type. Choose a vision model or plain text.');
   }
   return content;
 }

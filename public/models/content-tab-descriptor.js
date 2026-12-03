@@ -24,6 +24,20 @@ export function contentTabViews(tabs,active){
  for(const tab of tabs){const id=windowContentTabId(tab);if(!views.has(id)||tab.id===active)views.set(id,tab);}
  return [...views.values()];
 }
+
+// A shared tab may have several local views. Keep their display order and resolve
+// each identity just once, including documents whose legacy ID needs a digest.
+export async function indexContentTabViews(views, identify) {
+  const ids = await Promise.all(views.map(identify));
+  const byId = new Map();
+  for (const [position, id] of ids.entries()) {
+    if (!id) continue;
+    const aliases = byId.get(id);
+    if (aliases) aliases.push(views[position]);
+    else byId.set(id, [views[position]]);
+  }
+  return {ids, byId};
+}
 export const contentTabTitle=value=>typeof value==='string'?value.replace(/[\x00-\x1f\x7f]/g,'').slice(0,200):'';
 export function safeContentTabURL(value,appOrigin){
   if(typeof value!=='string'||!value||value.length>4096)return null;

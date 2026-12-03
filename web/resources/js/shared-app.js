@@ -3,7 +3,10 @@ import {observeRunningChats as updateRunningChats} from './running-chats.js';
 import {createWorkspaceTree} from './workspace-tree.js';
 const ownerStates=new Map(),ownerLabels=new Map();let globalWorkspaceTree;
 const onlineOwnerSources=new Map();
-function observeRunningChats(hostId,source,state,online=true){updateRunningChats(hostId,source,state,online);if(state)ownerStates.set(hostId,state);const sources=onlineOwnerSources.get(hostId)||new Set();if(online)sources.add(source);else sources.delete(source);if(sources.size)onlineOwnerSources.set(hostId,sources);else onlineOwnerSources.delete(hostId);globalWorkspaceTree?.render();}
+export const ownerNotificationRows=()=>[...ownerStates].filter(([id])=>onlineOwnerSources.has(id)).flatMap(([hostId,state])=>
+    (state.attention||[]).map(item=>({...item,hostId,hostLabel:ownerLabels.get(hostId)||state.hostName})));
+
+function observeRunningChats(hostId,source,state,online=true){updateRunningChats(hostId,source,state,online);if(state)ownerStates.set(hostId,state);const sources=onlineOwnerSources.get(hostId)||new Set();if(online)sources.add(source);else sources.delete(source);if(sources.size)onlineOwnerSources.set(hostId,sources);else onlineOwnerSources.delete(hostId);globalWorkspaceTree?.render();if(document.querySelector('#app-notifications[aria-expanded=true]'))document.dispatchEvent(new Event('proteus:notification-owner-update'));}
 
 import {authenticatedComputerMetadata} from '../../../public/services/remote/computer-identity.js';
 import { BrowserDestinationStore, BrowserRemoteClient } from './remote-client.js';

@@ -7,6 +7,10 @@ Organize by feature and responsibility. Keep executable entry points stable, pla
 models away from views, and route effects through the host service that owns them. Moving a
 file must not create another runner, session, authorization boundary or source of truth.
 
+Expose each feature's settings, readable state and actions through discoverable chat tools.
+Use the same owning service and validation as the app, with permissions checked for the caller.
+Verify changes in both directions between the interface and a chat. [Product requirement](decisions.md#2026-11-29--chat-access-to-every-proteus-setting-and-action)
+
 | Area | Layout and responsibility |
 | --- | --- |
 | Node | `src/server.js`, `engine.js`, CLI and MCP launchers are stable entry points. `src/providers/` owns provider adapters; `src/models/` owns shared catalog models; `src/services/<feature>/` owns browser, chat, workspace, update, integration, scheduling and remote operations; `src/shared/` holds small shared primitives. |

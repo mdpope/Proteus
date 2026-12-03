@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Swipe navigation · Proteus gesture demo</title>
+<style>
+  :root { color-scheme:dark; font:15px/1.45 'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; color:#e9f0e9; background:#18221d; --muted:#afbeb4; --accent:#c3e7a5; --line:#435248; --surface:#233027; }
+  * { box-sizing:border-box }
+  html,body { margin:0; overscroll-behavior-x:none }
+  main { max-width:980px; margin:auto; padding:clamp(20px,4vw,48px) clamp(16px,4vw,44px) 28px }
+  header,.toolbar,.setting,.pan-controls,.result { display:flex; align-items:center; gap:14px }
+  header { justify-content:space-between; margin-bottom:20px }
+  h1 { margin:0; font-size:clamp(27px,4vw,38px); line-height:1.15; font-weight:650; letter-spacing:-.045em }
+  h2 { margin:0; font:inherit; font-weight:600 }
+  button,input { font:inherit; accent-color:var(--accent) }
+  button { border:1px solid var(--line); border-radius:7px; color:inherit; background:var(--surface); cursor:pointer; padding:6px 12px }
+  button:hover:enabled { background:#384a3c }
+  button:focus-visible,input:focus-visible,.screen:focus-visible,.switch input:focus-visible+span { outline:2px solid var(--accent); outline-offset:3px }
+  .controls { display:flex; align-items:center; justify-content:space-between; gap:20px; flex-wrap:wrap; padding:15px 0; border-block:1px solid var(--line) }
+  .switch { display:inline-flex; gap:3px; padding:3px; border:1px solid var(--line); border-radius:9px; background:#111b15 }
+  .switch label { position:relative; cursor:pointer }
+  .switch input { position:absolute; width:1px; height:1px; opacity:0 }
+  .switch span { display:block; border-radius:5px; padding:6px 12px; color:var(--muted); font-size:14px }
+  .switch input:checked+span { color:#162315; background:var(--accent); font-weight:600 }
+  .setting { gap:10px; font-size:14px }
+  .setting input { width:clamp(82px,14vw,135px) }
+  output,.counter { font-variant-numeric:tabular-nums }
+  output { min-width:52px }
+  .setting:has(:disabled) { opacity:.5 }
+  #instruction { margin:16px 0; min-height:2.9em; max-width:78ch; color:#ccd8ce }
+  .panel { overflow:hidden; border:1px solid #506055; border-radius:13px; background:#202d25 }
+  .toolbar { justify-content:space-between; padding:10px 15px; color:var(--muted); font-size:13px }
+  .history { display:flex; flex-wrap:wrap; gap:7px; align-items:center; margin:0; padding:0; list-style:none }
+  .history li { padding:3px 8px; border-radius:4px }
+  .history [aria-current] { background:#36483a; color:#def4cc; box-shadow:inset 0 -2px var(--accent) }
+  .screen { position:relative; overflow:hidden; height:clamp(185px,30vh,314px); background:#183136; color:#edf5ed; user-select:none; touch-action:pan-y pinch-zoom; overscroll-behavior:contain; cursor:grab; outline-offset:-4px!important; border-block:1px solid var(--line) }
+  .screen.dragging { cursor:grabbing }
+  .world { position:absolute; inset:0 auto 0 0; background-color:var(--map,#214044); background-image:linear-gradient(90deg,#ffffff17 1px,transparent 1px),linear-gradient(#ffffff13 1px,transparent 1px),linear-gradient(90deg,#ffffff15 1px,transparent 1px); background-size:32px 32px,32px 32px,160px 100%; border-inline:4px solid #b2cbb4 }
+  .landmark { position:absolute; top:50%; transform:translateY(-50%); display:grid; gap:5px; pointer-events:none }
+  .landmark small { color:#bfd5c9; letter-spacing:.09em; font-size:11px; text-transform:uppercase }
+  .landmark strong { font-size:clamp(26px,4vw,45px); font-weight:550; letter-spacing:-.04em; line-height:1.05 }
+  .landmark.left { left:26px } .landmark.center { left:50%; transform:translate(-50%,-50%); text-align:center }
+  .landmark.right { right:26px; text-align:right }
+  .cue { position:absolute; bottom:16px; left:14px; pointer-events:none; display:flex; align-items:center; gap:8px; padding:6px 12px 6px 6px; font-size:14px; font-weight:600; background:#122018; border:1px solid #758c74; border-radius:22px }
+  .cue.forward { left:auto; right:14px }
+  .cue.ready { border-color:var(--accent); color:var(--accent) }
+  .cue[hidden] { display:none }
+  .ring { display:grid; place-items:center; border-radius:50%; width:30px; height:30px; background:conic-gradient(var(--accent) var(--fill,0%),#44564a 0) }
+  .ring b { display:grid; place-items:center; border-radius:50%; width:24px; height:24px; background:#17271d; color:var(--accent); font-size:18px }
+  .pan-controls { padding:9px 13px; gap:9px }
+  .pan-controls button { font-size:13px; border-color:transparent; white-space:nowrap }
+  .pan-controls input { flex:1; min-width:42px }
+  .result { margin-top:16px; align-items:baseline; padding-bottom:9px; border-bottom:1px solid var(--line) }
+  .result h2 { flex:none; color:var(--muted); font-size:13px }
+  .result p { margin:0; min-height:1.5em; font-size:14px }
+  #status { min-height:1.5em; margin:9px 0 0; color:var(--accent); font-size:14px }
+  @media (max-width:600px){main{padding:18px 14px}.controls{gap:12px}.toolbar{align-items:flex-start;flex-direction:column;gap:4px}.history{gap:2px}.result{gap:9px}.setting{flex-wrap:wrap}#instruction{min-height:0}}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Swipe navigation</h1><button id="reset" type="button">Reset trial</button></header>
+  <div class="controls">
+    <div class="switch" role="radiogroup" aria-label="Gesture behavior">
+      <label><input type="radio" name="mode" value="current"><span>Current behavior</span></label>
+      <label><input type="radio" name="mode" value="pause" checked><span>Pause to confirm</span></label>
+    </div>
+    <div class="setting"><label for="delay">Pause before lift</label><input id="delay" type="range" min="50" max="400" step="1" value="100"><output for="delay" id="delay-value">100 ms</output></div>
+  </div>
+  <p id="instruction"></p>
+  <section class="panel" aria-label="Simulated remote desktop">
+    <div class="toolbar"><h2>Demo history</h2><ol class="history"><li>Office Mac</li><li aria-current="page">Studio PC</li><li>Build Mac</li></ol></div>
+    <div id="screen" class="screen" tabindex="0" role="group" aria-label="Remote screen gesture test" aria-describedby="instruction">
+      <div id="world" class="world" aria-hidden="true">
+        <div class="landmark left"><small>Remote screen</small><strong>Left edge</strong></div>
+        <div class="landmark center"><small>Remote screen</small><strong id="page-name">Studio PC</strong></div>
+        <div class="landmark right"><small>Remote screen</small><strong>Right edge</strong></div>
+      </div>
+      <div class="cue" id="cue" hidden aria-hidden="true"><span class="ring"><b id="arrow"></b></span><span id="cue-text"></span></div>
+    </div>
+    <div class="pan-controls"><button id="left" type="button">Left edge</button><input type="range" id="pan" aria-label="Remote screen pan position" min="0" max="1000" value="500"><button id="right" type="button">Right edge</button></div>
+  </section>
+  <p id="status" role="status">Ready to pan.</p>
+  <div class="result"><h2>Last attempt</h2><p id="last" aria-live="polite">No gesture yet.</p></div>
+</main>
+<script>
+'use strict';
+// Keep practice wheel events inside this frame if the demo is opened in a real Proteus tab.
+// The Mac launcher already owns an isolated window with native history gestures disabled.
+if (window === window.top && !window.macTrackpadDemo) {
+  const contents = '<!doctype html>' + document.documentElement.outerHTML;
+  const frame = document.createElement('iframe');
+  frame.title = 'Swipe navigation practice area';
+  frame.setAttribute('sandbox','allow-scripts');
+  frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;display:block';
+  frame.srcdoc = contents;
+  document.body.replaceChildren(frame);
+} else {
+const $ = id => document.getElementById(id);
+const screenArea = $('screen'), cue = $('cue'), pages = [...document.querySelectorAll('.history li')];
+const nativeInput = window.macTrackpadDemo === true;
+const threshold = 140, settle = 150, travel = 760;
+let mode = 'pause', delay = 100, page = 1, offset = travel / 2;
+let trial = null, timer = 0, frame = 0, lockedUntil = 0, contactBlocked = false;
+let pointer = null, nativeEpoch, nativeActive = false;
+const clamp = (v, max) => Math.max(0, Math.min(max, v));
+const now = () => performance.now();
+const nameOf = d => d < 0 ? 'Back' : 'Forward';
+
+function panTo(x) {
+  offset = clamp(x, travel);
+  $('world').style.width = screenArea.clientWidth + travel + 'px';
+  $('world').style.transform = 'translateX(' + -offset + 'px)';
+  $('pan').value = Math.round(offset / travel * 1000);
+}
+function showPage() {
+  pages.forEach((item,i) => { if(i === page) item.setAttribute('aria-current','page'); else item.removeAttribute('aria-current'); });
+  $('page-name').textContent = pages[page].textContent;
+  $('world').style.setProperty('--map',['#344437','#214044','#393e55'][page]);
+  panTo(travel / 2);
+}
+function describe() {
+  $('delay').disabled = mode === 'current';
+  $('delay-value').textContent = delay + ' ms';
+  if(mode === 'current') $('instruction').textContent = 'Pan to an edge, then keep swiping until the arrow fills. The current behavior navigates 150 ms after scrolling stops.';
+  else if(nativeInput) $('instruction').textContent = 'Pan to an edge with two fingers. When the arrow fills, keep your fingers still for ' + delay + ' ms, then lift. For scroll-only remote input, pause at the edge and then nudge farther in the same direction.';
+  else $('instruction').textContent = 'Drag the screen to an edge and keep dragging until the arrow fills. Pause for ' + delay + ' ms, then release. With wheel-only input, pause and then nudge farther in the same direction or press Enter.';
+}
+function discard() {
+  clearTimeout(timer); cancelAnimationFrame(frame);
+  trial = null; cue.hidden = true;
+}
+function interrupt(reason) {
+  if(trial) $('last').textContent = nameOf(trial.dir) + ' canceled · ' + reason + '.';
+  discard();
+  contactBlocked = true;
+  $('status').textContent = 'Ready to pan.';
+}
+function paint() {
+  if(!trial) return;
+  const t = trial, armed = t.amount >= threshold, quiet = now() - t.moved;
+  const ready = armed && mode === 'pause' && quiet >= delay;
+  let text = 'Pull for ' + nameOf(t.dir);
+  if(armed) text = mode === 'current' ? nameOf(t.dir) + ' armed' : !ready ? 'Pause for ' + nameOf(t.dir) : t.source === 'wheel' ? 'Nudge for ' + nameOf(t.dir) : 'Lift for ' + nameOf(t.dir);
+  cue.hidden = false; cue.classList.toggle('forward',t.dir > 0);
+  cue.classList.toggle('ready',ready);
+  $('arrow').textContent = t.dir < 0 ? '←' : '→';
+  $('cue-text').textContent = text;
+  cue.style.setProperty('--fill', clamp(t.amount / threshold,1) * 100 + '%');
+  if($('status').textContent !== text) $('status').textContent = text;
+  cancelAnimationFrame(frame);
+  if(armed && mode === 'pause' && !ready) frame = requestAnimationFrame(paint);
+}
+function finish(at, confirm) {
+  if(!trial) return;
+  const t = trial, label = nameOf(t.dir), quiet = Math.max(0,Math.round(at - t.moved));
+  const farEnough = t.amount >= threshold;
+  const okay = confirm && farEnough && (mode === 'current' || at - t.moved >= delay);
+  discard();
+  if(okay && page === t.page && pages[page+t.dir]) {
+    page += t.dir; showPage(); lockedUntil = at + 900;
+    $('last').textContent = label + ' → ' + pages[page].textContent + (mode === 'pause' ? ' · paused ' + quiet + ' ms (target ' + delay + ' ms).' : ' · current behavior.');
+  } else {
+    lockedUntil = at + 160;
+    $('last').textContent = label + ' canceled · ' + (!farEnough ? 'arrow did not fill.' : !confirm ? 'no confirmation.' : 'released after ' + quiet + ' ms (target ' + delay + ' ms).');
+  }
+  $('status').textContent = 'Ready to pan.';
+}
+function move(dx, dy, source, at, momentum = false) {
+  if(!Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return;
+  const horizontal = Math.abs(dx) >= Math.abs(dy) * 1.5;
+  if(momentum && mode === 'pause') {
+    if(trial) finish(at,false);
+    if(horizontal && at >= lockedUntil) panTo(offset + dx);
+    return;
+  }
+  if(!horizontal) {
+    if(trial && mode === 'pause' && Math.abs(dy) >= 3) interrupt('vertical scroll');
+    return;
+  }
+  if(at < lockedUntil) return;
+  if(trial && trial.source !== source) interrupt('input changed');
+  if(!trial) {
+    if((dx < 0 && offset > 0) || (dx > 0 && offset < travel)) { panTo(offset + dx); return; }
+    if(Math.abs(dx) < 3 || (source !== 'wheel' && contactBlocked)) return;
+    const dir = Math.sign(dx);
+    if(!pages[page+dir]) { $('status').textContent = 'End of demo history in this direction.'; return; }
+    trial = {dir, source, page, amount:0, moved:at, jitter:0, reversed:0};
+  }
+  const t = trial, step = dx * t.dir;
+  t.reversed = step < 0 ? t.reversed - step : 0;
+  if(mode === 'pause' && t.reversed >= 3) { interrupt('direction reversed'); panTo(offset + dx); return; }
+  const wasArmed = t.amount >= threshold;
+  if(mode === 'pause' && source === 'wheel' && wasArmed && step >= 3 && at-t.moved >= delay && at-t.moved <= delay+1400) {
+    finish(at,true); return;
+  }
+  t.amount += step;
+  t.jitter += Math.abs(dx) + Math.abs(dy);
+  if(!wasArmed || t.jitter >= 3) { t.moved = at; t.jitter = 0; }
+  clearTimeout(timer);
+  if(mode === 'current') timer = setTimeout(() => finish(now(),true),settle);
+  else if(source === 'wheel') timer = setTimeout(() => finish(now(),false), t.amount >= threshold ? delay + 1400 : settle);
+  paint();
+}
+function beginContact() {
+  if(trial) interrupt('new gesture');
+  contactBlocked = false;
+}
+function releaseContact(source, at) {
+  if(trial?.source === source && mode === 'pause') finish(at,true);
+  contactBlocked = false;
+}
+function inside(x,y) {
+  const r = screenArea.getBoundingClientRect();
+  return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
+// The Mac launcher forwards the operating system's finger-contact and inertia phases.
+window.receiveMacWheel = function(p) {
+  if(!nativeInput || pointer !== null) return;
+  if(p.modified || !p.precise || p.phase === 'cancel') {
+    if(nativeActive || trial) interrupt('gesture interrupted');
+    nativeActive = false; return;
+  }
+  nativeEpoch ??= now() - p.time;
+  const at = nativeEpoch + p.time, hit = inside(p.x,p.y);
+  if(p.phase === 'begin' && !p.momentum) { nativeActive = hit; if(hit) beginContact(); }
+  if(!hit && !nativeActive) return;
+  if(p.phase === 'end' && !p.momentum) {
+    if(nativeActive) {
+      if(p.dx || p.dy) move(p.dx,p.dy,'trackpad',at);
+      releaseContact('trackpad',at);
+    }
+    nativeActive = false; return;
+  }
+  if(!hit) { interrupt('pointer left the test screen'); nativeActive = false; return; }
+  const source = nativeActive || p.momentum ? 'trackpad' : 'wheel';
+  move(p.dx,p.dy,source,at,p.momentum);
+};
+screenArea.addEventListener('wheel', e => {
+  if(e.ctrlKey || e.shiftKey || e.metaKey || e.altKey) { if(trial) interrupt('modified scroll'); return; }
+  if(e.deltaX && Math.abs(e.deltaX) >= Math.abs(e.deltaY) * 1.5) {
+    if(e.cancelable) e.preventDefault();
+    screenArea.focus({preventScroll:true});
+  }
+  if(!nativeInput && pointer === null) {
+    const line = e.deltaMode === 1 ? parseFloat(getComputedStyle(screenArea).lineHeight) || 16 : 1;
+    move(e.deltaX * (e.deltaMode === 2 ? screenArea.clientWidth : line),
+      e.deltaY * (e.deltaMode === 2 ? screenArea.clientHeight : line),'wheel',now(),e.momentum === true);
+  }
+},{passive:false});
+screenArea.addEventListener('pointerdown', e => {
+  if(pointer !== null || e.button !== 0 || !e.isPrimary) return;
+  beginContact(); pointer = {id:e.pointerId,x:e.clientX,y:e.clientY};
+  screenArea.focus({preventScroll:true}); screenArea.setPointerCapture(e.pointerId);
+  screenArea.classList.add('dragging');
+});
+function drag(e) {
+  if(!pointer || pointer.id !== e.pointerId) return;
+  const dx = pointer.x - e.clientX, dy = pointer.y - e.clientY;
+  pointer.x = e.clientX; pointer.y = e.clientY;
+  move(dx,dy,'drag',now());
+}
+screenArea.addEventListener('pointermove',drag);
+screenArea.addEventListener('pointerup',e => {
+  if(!pointer || pointer.id !== e.pointerId) return;
+  drag(e); pointer = null; screenArea.classList.remove('dragging'); releaseContact('drag',now());
+});
+function cancelInput(reason) {
+  interrupt(reason); nativeActive = false;
+  if(pointer && screenArea.hasPointerCapture(pointer.id)) screenArea.releasePointerCapture(pointer.id);
+  pointer = null; screenArea.classList.remove('dragging');
+}
+screenArea.addEventListener('lostpointercapture',() => { if(pointer) cancelInput('pointer capture lost'); });
+screenArea.addEventListener('pointercancel',() => cancelInput('pointer canceled'));
+screenArea.addEventListener('pointerleave',() => { if(trial?.source === 'wheel') cancelInput('pointer left the test screen'); });
+window.addEventListener('blur',() => cancelInput('window lost focus'));
+document.addEventListener('visibilitychange',() => { if(document.hidden) cancelInput('window hidden'); });
+document.addEventListener('keydown',e => {
+  if(e.key === 'Escape') cancelInput('Escape');
+  if(e.key === 'Enter' && !e.repeat && trial?.source === 'wheel' && mode === 'pause' && !e.target.closest('button,input')) {
+    e.preventDefault(); finish(now(),true);
+  }
+});
+function setPosition(x) { cancelInput('position changed'); lockedUntil = 0; panTo(x); screenArea.focus({preventScroll:true}); }
+$('left').onclick = () => setPosition(0); $('right').onclick = () => setPosition(travel);
+$('pan').oninput = () => { cancelInput('position changed'); panTo(travel * Number($('pan').value) / 1000); };
+document.querySelectorAll('input[name=mode]').forEach(radio => radio.onchange = () => {
+  cancelInput('mode changed'); mode = radio.value; lockedUntil = 0; describe(); screenArea.focus({preventScroll:true});
+});
+$('delay').oninput = () => { cancelInput('pause setting changed'); delay = Number($('delay').value); describe(); };
+$('reset').onclick = () => {
+  cancelInput('reset'); lockedUntil = 0; page = 1; showPage(); $('last').textContent = 'No gesture yet.';
+  screenArea.focus({preventScroll:true});
+};
+new ResizeObserver(() => panTo(offset)).observe(screenArea);
+showPage(); describe();
+}
+</script>
+</body>
+</html>

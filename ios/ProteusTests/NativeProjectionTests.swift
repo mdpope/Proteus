@@ -5,6 +5,26 @@ import UIKit
 @testable import Proteus
 
 final class NativeProjectionTests: XCTestCase {
+    func testDeepSeekPricingExpiryAndMixedCostLabel() throws {
+        let expiry = try XCTUnwrap(ProviderAllowance.date("2026-11-30T23:30:00Z"))
+        let rates: JSON = .object(["inputHit": .number(0.01), "inputMiss": .number(0.1), "output": .number(0.25)])
+        let pricing: JSON = .object(["period": .string("off-peak"), "validUntil": .string("2026-11-30T23:30:00Z"), "peak": rates, "offPeak": rates])
+        XCTAssertTrue(NativeDeepSeekBilling.pricing(pricing, now: expiry.addingTimeInterval(-1)).hasPrefix("Off-peak ·"))
+        XCTAssertTrue(NativeDeepSeekBilling.pricing(pricing, now: expiry).hasPrefix("Pricing period unknown."))
+        let periods: JSON = .array([
+            .object(["from": .string("2026-11-30T23:25:00Z"), "until": .string("2026-11-30T23:30:00Z"), "period": .string("off-peak")]),
+            .object(["from": .string("2026-11-30T23:30:00Z"), "until": .string("2026-11-30T23:35:00Z"), "period": .string("peak")]),
+        ])
+        let projected = JSON.object(pricing.object.merging(["periods": periods]) { _, new in new })
+        let before = expiry.addingTimeInterval(-1), end = expiry.addingTimeInterval(300)
+        XCTAssertEqual(NativeDeepSeekBilling.timelineDates(projected, now: before), [before, expiry, end])
+        XCTAssertTrue(NativeDeepSeekBilling.pricing(projected, now: expiry).hasPrefix("Peak ·"))
+        XCTAssertTrue(NativeDeepSeekBilling.pricing(projected, now: end).hasPrefix("Pricing period unknown."))
+        let cost: JSON = .object(["usd": .number(0.03), "requests": .number(3), "reportedRequests": .number(1), "estimatedRequests": .number(1)])
+        XCTAssertTrue(NativeDeepSeekBilling.cost(cost, status: "completed").hasSuffix("USD · includes estimates · partial"))
+        XCTAssertEqual(NativeDeepSeekBilling.cost(.object(["requests": .number(1)]), status: "running"), "Awaiting cost data")
+    }
+
     @MainActor func testUnchangedProjectReadSkipsPublicationAndRepairsLocalProjectionChanges() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let key = RemoteCrypto.random()

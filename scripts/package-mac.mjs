@@ -6,6 +6,7 @@ import { packager } from '@electron/packager';
 import { rebuild } from '@electron/rebuild';
 import { preparePty } from './prepare-pty.mjs';
 import { prepareExtensions } from './prepare-extensions.mjs';
+import {prepareScrollContact, contactInputs} from './prepare-scroll-contact.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,7 +50,7 @@ for (const size of [16, 32, 128, 256, 512]) for (const scale of [1, 2]) {
 const icon = path.join(output.directory, 'Proteus.icns');
 execFileSync('iconutil', ['-c', 'icns', iconset, '-o', icon]);
 await import('./build-terminal.mjs');
-const buildInputPaths=['package.json','package-lock.json','scripts/package-mac.mjs','scripts/mac-distribution.mjs','scripts/apple-session.py','scripts/desktop-build.mjs','scripts/desktop-package-output.mjs','scripts/build-cache-lock.mjs','scripts/build-terminal.mjs','scripts/prepare-pty.mjs','scripts/prepare-extensions.mjs','ios/Proteus/Assets.xcassets/AppIcon.appiconset/AppIcon.png',...screenshotShareInputs];
+const buildInputPaths=['package.json','package-lock.json','scripts/package-mac.mjs','scripts/mac-distribution.mjs','scripts/apple-session.py','scripts/desktop-build.mjs','scripts/desktop-package-output.mjs','scripts/build-cache-lock.mjs','scripts/build-terminal.mjs','scripts/prepare-pty.mjs','scripts/prepare-extensions.mjs','ios/Proteus/Assets.xcassets/AppIcon.appiconset/AppIcon.png',...screenshotShareInputs,...contactInputs];
 const {runtimeFiles,buildInputs,verifySource,verifyCopied}=createDesktopSnapshot(root,buildInputPaths);
 const dirty=Boolean(execFileSync('git',['status','--porcelain','--',...Object.keys(runtimeFiles),...buildInputPaths],{cwd:root,encoding:'utf8'}).trim());
 const sourceIdentity=createProvenance({runtimeFiles,buildInputs,gitHead,dirty,appBundleId});
@@ -75,6 +76,7 @@ const bundles = await packager({ dir: root, out: output.directory, overwrite: tr
     await rebuild({buildPath, electronVersion, arch, onlyModules:['node-pty'], force:true});
     preparePty(buildPath);
     prepareExtensions(buildPath);
+    prepareScrollContact(path.resolve(buildPath,'../../Frameworks/ProteusScrollContact.node'), arch);
     if(includeScreenshotShare)screenshotShare=prepareScreenshotShare({bundle:path.resolve(buildPath,'../../..'),root,arch,identity:signingIdentity,appBundleId,version:metadata.version,directory:output.directory});
   }],
   // Keep runtime files and dependencies; never ship tests, worktrees or local configuration.

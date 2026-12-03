@@ -1,5 +1,6 @@
 require('./services/console-pipes.cjs').protectConsolePipes(process.stdout,process.stderr);
 const {editContextItems}=require('./services/edit-context-menu.cjs');
+const {captureBrowserText,captureMenuText,lookup}=require('./browser/lookup.cjs');
 const {browserUpdateActivity,browserUpdateBlockers}=require('./browser/browser-update-activity.cjs');
 const { app, BrowserWindow, ipcMain, shell, dialog, clipboard, Tray, Menu, nativeImage, screen, safeStorage, Notification, powerMonitor, powerSaveBlocker } = require('electron');
 const path = require('node:path');
@@ -7,8 +8,10 @@ const { BrowserTabs } = require('./browser/browser.cjs');
 const { launchPath, closeToTray, protocolURL } = require('./services/platform.cjs');
 const {ExternalURLs,webURL}=require('./services/external-urls.cjs');
 const {openPreferredBrowser}=require('./link-routing/preferred-browser.cjs');
+const {openPrivateSignIn}=require('./link-routing/private-sign-in.cjs');
 const { windowChromeOptions, installWindowChrome } = require('./windows/window-chrome.cjs');
 const { WorkspaceSession } = require('./windows/workspace-session.cjs');
+const {TabSwipeInput, macScrollContact} = require('./windows/tab-swipe.cjs');
 const {HistoryService}=require('./browser/history-service.cjs');
 const { createProcessSampler, trackedChildren, trackedPids, resourceTotals } = require('./services/resource-metrics.cjs');
 const { ArtifactPreview } = require('./documents/artifact-preview.cjs');
@@ -31,12 +34,12 @@ else {
   // CLI-driven updates and service stops use the same graceful shutdown as Quit.
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => app.quit());
   let lifeCallback,chatLink,authWindowId,linkRouter,externalLinksStarted=false;
-  const openWebsiteLink=(url,{auth=false}={})=>{
+  const openWebsiteLink=(url,{auth=false,providerId}={})=>{
     if(auth)authWindowId=windows?.current()?.id;
     return openPreferredBrowser(url,{
       preference:service?.settings.get().preferences?.clickedLinks,
       system:value=>shell.openExternal(value),
-      embedded:browser?async value=>{
+      embedded:providerId==='claude'?value=>openPrivateSignIn(value,windows?.current()?.window):browser?async value=>{
         const info=await browser.create(value,null,null,{explicitParent:true});
         browser.actions.send({type:'select-tab',info,created:true});
         showWindow();
@@ -92,7 +95,7 @@ else {
     }
     // The provider only receives this bounded interface, never Electron or a CDP endpoint.
     const {prepareAttachmentPreview}=require('./features/attachment-preview.cjs');
-    service = await startServer({attachmentPreview:file=>prepareAttachmentPreview(nativeImage,file),updateRecovery:!!pendingRecovery, ...(desktopPreview?{home:desktopPreview.home,port:0,desktopPreview:{codexHome:desktopPreview.codexHome},withSeed:false}:{port:Number(process.env.PORT || 4317)}), openExternal:url=>openWebsiteLink(url,{auth:true}), browser: {terminalForTurn:runId=>service?.terminalForTurn?.(runId)??(()=>{throw Error('Terminal service is not ready.');}),updates:updateBridge, projects:true,preview:!!desktopPreview,manageTabs:(args,runId)=>service.tabManagement.handle(args,runId),agent:async(value,runId)=>{if(!windows?.contexts.size)await createAppWindow();return browser.agent(value,runId);}, openDocument:async(args,runId)=>(await import('../src/services/chats/document-tools.js')).openChatDocument(service,args,runId) }, background: true, lifeOptions: { managedSafeStorage:require('./services/managed-credential-storage.cjs').managedCredentialStorage(app,safeStorage), safeStorage, Notification, powerMonitor,client:'desktop',callbackURL:'proteus-desktop://life-oauth/callback',openExternal:url=>openWebsiteLink(url,{auth:true}) } });
+    service = await startServer({attachmentPreview:file=>prepareAttachmentPreview(nativeImage,file),updateRecovery:!!pendingRecovery, ...(desktopPreview?{home:desktopPreview.home,port:0,desktopPreview:{codexHome:desktopPreview.codexHome},withSeed:false}:{port:Number(process.env.PORT || 4317)}), openExternal:(url,options)=>openWebsiteLink(url,{auth:true,...options}), browser: {terminalForTurn:runId=>service?.terminalForTurn?.(runId)??(()=>{throw Error('Terminal service is not ready.');}),updates:updateBridge, projects:true,preview:!!desktopPreview,manageTabs:(args,runId)=>service.tabManagement.handle(args,runId),agent:async(value,runId)=>{if(!windows?.contexts.size)await createAppWindow();return browser.agent(value,runId);}, openDocument:async(args,runId)=>(await import('../src/services/chats/document-tools.js')).openChatDocument(service,args,runId) }, background: true, lifeOptions: { managedSafeStorage:require('./services/managed-credential-storage.cjs').managedCredentialStorage(app,safeStorage), safeStorage, Notification, powerMonitor,client:'desktop',callbackURL:'proteus-desktop://life-oauth/callback',openExternal:url=>openWebsiteLink(url,{auth:true}) } });
     const { browserResolverOptions } = await import('../src/services/browser/browser-dns.js');
     let resolverOptions;
     try {
@@ -108,12 +111,17 @@ else {
     windows=new (require('./windows/windows.cjs').WindowRegistry)(service.home,{ipcMain,screen});
     service.contentTabs.migrateWindowTeams();
     const records=windows.records(),firstRecord=records[0];
+    const {navigationPreferences} = await import('../src/services/settings/navigation.js');
+    const swipeInput = new TabSwipeInput({pauseMs:navigationPreferences(service.settings,{action:'get'}).tabSwipePauseMs, native:macScrollContact(app)});
+    swipeInput.registerSession(require('electron').session.defaultSession);
+    service.settings.on('tab-swipe-pause',ms => swipeInput.setPause(ms));
     const makeWindow=record=>new BrowserWindow({ ...windows.bounds(record), ...windowChromeOptions(), minWidth: 850, minHeight: 650, title: desktopPreview?.name||'Proteus', icon: appIcon, backgroundColor: '#121512',
       ...(process.platform==='darwin'?{titleBarStyle:'hidden',trafficLightPosition:{x:15,y:19}}:{}),
       webPreferences: { additionalArguments:['--proteus-window-id='+record.id,'--proteus-window-preview'],preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true } });
     const firstWindow=makeWindow(firstRecord);windows.attach(firstWindow,firstRecord.id);window=windows.proxy();
     if(desktopPreview)window.on('page-title-updated',event=>{event.preventDefault();window.setTitle(desktopPreview.name);});
     const browsingHistory=new HistoryService(service.browserHistory,{onError:error=>window.webContents.send('proteus:browser-action',{type:'error',message:error.message})});
+    const {notificationDeadline,activityAttentionItem}=await import('../public/features/chats/notification-delivery.js');
     const {resolvedPalette,defaultPalette}=await import('../public/shared/ui/palette.js');
     const errorPalette=()=>resolvedPalette(service.settings.get().appearance?.palette||defaultPalette());
     const {browserDestination,browserDestinations,previewChatResourcePlacement}=await import('../src/services/browser/browser-destinations.js');
@@ -122,7 +130,7 @@ else {
     const {restoreWindowContent}=await import('./windows/restore-content.js');
     const resolvePreviewPlacement=value=>projects.remapBrowserPlacement(value);
     await service.browserProfiles.refresh().catch(()=>{});
-    browser = new BrowserTabs(firstWindow, service.origin,{errorPalette,windowRegistry:windows,newWindow:()=>createAppWindow?.(),projects:true,preview:!!desktopPreview,resolvePreviewPlacement,retainedTabs:()=>service.settings.get().browser?.loadedTabLimit??6,home:service.home,handleCallback:url=>{if(!url.startsWith('proteus-desktop://life-oauth/callback?'))return false;void service.life.callback(url).catch(error=>browser.actions.send({type:'error',message:error.message}));returnToAuthWindow();return true;},diagnostics:service.performanceDiagnostics,history:browsingHistory,agentDestination:(runId,value)=>browserDestination(service,runId,value,{preview:!!projects}),agentDestinations:runId=>browserDestinations(service,runId,{preview:!!projects}),profiles:service.browserProfiles,onSiteNotification:(item,tab)=>{service.activity.websiteNotification({windowId:tab.windowId||'main',tabId:tab.id,logicalTabId:tab.thumbnailId,profileId:item.profileId,origin:item.origin,siteNotificationId:item.id,title:item.title,body:item.body,silent:item.silent,hostId:service.remote.info().hostId,hostName:require('node:os').hostname()});service.notify();service.remote.changed();},onLoadError:({error,url,detail,tabId,windowId,retained})=>{const log=service.activity.log('warning','browser.load-failed',`${error}\n${url||''}`,{hostId:service.remote.info().hostId,tabId,error:detail,url});let site='this page';try{site=new URL(url).host;}catch{}const item=service.activity.browserIssue({kind:'load-error',windowId,tabId,logId:log.id,title:retained?site+' is unreachable':'Could not load '+site,body:retained?'Showing the last saved view. '+error:error});service.notify();return {...log,notificationId:item.id};}});
+    browser = new BrowserTabs(firstWindow, service.origin,{errorPalette,swipeInput,windowRegistry:windows,newWindow:()=>createAppWindow?.(),projects:true,preview:!!desktopPreview,resolvePreviewPlacement,retainedTabs:()=>service.settings.get().browser?.loadedTabLimit??6,home:service.home,handleCallback:url=>{if(!url.startsWith('proteus-desktop://life-oauth/callback?'))return false;void service.life.callback(url).catch(error=>browser.actions.send({type:'error',message:error.message}));returnToAuthWindow();return true;},diagnostics:service.performanceDiagnostics,history:browsingHistory,agentDestination:(runId,value)=>browserDestination(service,runId,value,{preview:!!projects}),agentDestinations:runId=>browserDestinations(service,runId,{preview:!!projects}),profiles:service.browserProfiles,onSiteNotification:(item,tab)=>{service.activity.websiteNotification({windowId:tab.windowId||'main',tabId:tab.id,logicalTabId:tab.thumbnailId,profileId:item.profileId,origin:item.origin,siteNotificationId:item.id,title:item.title,body:item.body,silent:item.silent,occurredAt:item.occurredAt||item.at,hostId:service.remote.info().hostId,hostName:require('node:os').hostname()});service.notify();service.remote.changed();},onLoadError:({error,url,detail,tabId,windowId,retained})=>{const log=service.activity.log('warning','browser.load-failed',`${error}\n${url||''}`,{hostId:service.remote.info().hostId,tabId,error:detail,url});let site='this page';try{site=new URL(url).host;}catch{}const item=service.activity.browserIssue({kind:'load-error',windowId,tabId,logId:log.id,title:retained?site+' is unreachable':'Could not load '+site,body:retained?'Showing the last saved view. '+error:error});service.notify();return {...log,notificationId:item.id};}});
     browser.options.closeLogicalTab=(await import('./browser/logical-close.js')).logicalBrowserCloser(service);
     service.previewAllowed=tab=>browser.profileAvailable({profileId:tab.profileId||'default'});
     service.browserAttention=()=>browser.permissions.list().filter(item=>item.kind!=='site-notification');
@@ -149,7 +157,55 @@ else {
     }
     const configureWindowChrome=installWindowChrome({windows,trusted,Menu,isClosing:()=>closing});
     const notices=new Map();
-    windows.handle('proteus:notice',(event,value)=>{trusted(event);if(event.senderFrame!==window.webContents.mainFrame||closing)throw new Error('Notification access unavailable.');return (()=>{const ctx=windows.current();if(!notices.has(ctx.id))notices.set(ctx.id,new (require('./features/notifications/notice-window.cjs').NoticeWindow)(ctx.window));return notices.get(ctx.id).show(value);})();});
+    const notificationPanels=new WeakMap();
+    const hasVisibleNativeContent=target=>!target.isDestroyed()&&target.contentView.children.some(view=>{
+      const contents=view.webContents;
+      return contents&&contents!==target.webContents&&!contents.isDestroyed()&&view.getVisible();
+    });
+    const closeRendererPanel=target=>{
+      const panel=notificationPanels.get(target);
+      if(panel?.surface==='renderer')panel.close();
+    };
+    const priorSurfaceChanged=browser.options.onSurfaceChanged;
+    browser.options.onSurfaceChanged=target=>{
+      priorSurfaceChanged?.(target);
+      if(notificationPanels.get(target)?.surface==='renderer'&&hasVisibleNativeContent(target))closeRendererPanel(target);
+    };
+    windows.handle('proteus:notification-panel',(event,value)=>{
+      trusted(event);
+      if(closing)throw Error('Notifications are unavailable during shutdown.');
+      const {panelId}=value||{};
+      if(typeof panelId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(panelId))throw Error('Invalid notification panel identity.');
+      const target=windows.current().window,panel=notificationPanels.get(target);
+      if(value.action==='close'){if(panel?.id===panelId)panel.close();return;}
+      if(!['open','update'].includes(value.action)||!Array.isArray(value.rows)||value.rows.length>60||value.rows.some(row=>typeof row.key!=='string'||typeof row.title!=='string'||!Array.isArray(row.actions)))throw Error('Invalid notification panel.');
+      if(value.action==='update'){if(panel?.id===panelId)panel.update?.(value);return;}
+      if(panel?.id===panelId)return panel.opening;
+      panel?.close();
+      const respond=action=>{
+        if(notificationPanels.get(target)?.id!==panelId)return;
+        if(action.action==='closed')notificationPanels.delete(target);
+        if(!target.isDestroyed())target.webContents.send('proteus:notification-panel-action',{...action,panelId});
+      };
+      if(!hasVisibleNativeContent(target)){
+        const opening={surface:'renderer'};
+        notificationPanels.set(target,{...opening,id:panelId,opening,close:()=>respond({action:'closed'})});
+        return opening;
+      }
+      const next=require('./features/notifications/panel-window.cjs').showNotificationPanel(target,{...value,top:Number.isFinite(value.top)?value.top:48},respond);
+      const opening=next.opening.then(()=>({surface:'native'}));
+      notificationPanels.set(target,{...next,id:panelId,surface:'native',opening});
+      return opening;
+    });
+    const noticeDeadline=id=>{
+      if(id.startsWith('notification:')){
+        const item=service.activity.data.notifications.find(item=>item.id===id.slice('notification:'.length));
+        const preferences=service.activity.data.preferences;
+        return preferences.inAppEnabled===false||preferences[item?.type]===false?0:notificationDeadline(item);
+      }
+      return notificationDeadline(service.browserAttention?.().find(item=>item.id===id));
+    };
+    windows.handle('proteus:notice',(event,value)=>{trusted(event);if(event.senderFrame!==window.webContents.mainFrame||closing)throw new Error('Notification access unavailable.');return (()=>{const ctx=windows.current();if(!notices.has(ctx.id))notices.set(ctx.id,new (require('./features/notifications/notice-window.cjs').NoticeWindow)(ctx.window,{noticeDeadline}));return notices.get(ctx.id).show(value);})();});
     const openBrowserNotification=(item,intent='review')=>{
       let issue=item?.browserIssue;
       if(!issue)throw Error('Browser notification not found.');
@@ -216,7 +272,7 @@ else {
       },
     });
 
-    windows.handle('proteus:artifact-preview', (event, value) => { trusted(event); if(event.senderFrame.parent!==null||event.senderFrame.routingId!==window.webContents.mainFrame.routingId||event.senderFrame.processId!==window.webContents.mainFrame.processId||closing)throw new Error('Document preview is unavailable.');if(value?.action==='hide')return preview.hide();if(value?.action==='show')return preview.show(value);if(value?.action==='follow-scroll')return preview.followScroll(value);throw new Error('Unknown document preview action.'); });
+    windows.handle('proteus:artifact-preview', (event, value) => { trusted(event); if(event.senderFrame.parent!==null||event.senderFrame.routingId!==window.webContents.mainFrame.routingId||event.senderFrame.processId!==window.webContents.mainFrame.processId||closing)throw new Error('Document preview is unavailable.');if(value?.action==='hide')return preview.hide();if(value?.action==='show'){closeRendererPanel(windows.current().window);return preview.show(value);}if(value?.action==='follow-scroll')return preview.followScroll(value);throw new Error('Unknown document preview action.'); });
     const terminalChanges=new Set();
     let terminalNotice;
     terminals.on('event', value => {
@@ -243,11 +299,21 @@ else {
     void service.browserHistory.importAccount(service.account).catch(()=>{});
     const {LiveBrowser}=await import('../src/services/browser/live-browser.js');
     service.liveBrowser=new LiveBrowser({
-      list:chatId=>browser.list().filter(info=>{const tab=browser.get(info.id);return !tab.incognito&&info.loaded&&browser.profileAvailable(tab)&&(tab.parentId===chatId||tab.owner===chatId||tab.resumeOwner===chatId||tab.automationRuns?.has(chatId));}).map(({id,title,agentControlling,agentPaused})=>{
+      list:chatId=>browser.list().filter(info=>{const tab=browser.get(info.id);return !tab.incognito&&info.loaded&&browser.profileAvailable(tab)&&(tab.parentId===chatId||tab.owner===chatId||tab.resumeOwner===chatId||tab.lookupChatId===chatId||tab.automationRuns?.has(chatId));}).map(({id,title,agentControlling,agentPaused})=>{
         const activity=agentPaused?null:browser.get(id).livePlaywrightActivity?.get(chatId);
         return {id,title,agentControlling,...(activity&&Date.now()-activity.at<20000?{playwrightActivity:activity}:{})};
       }),
       current:(id,revision)=>{const tab=browser.tabs.get(id);return !tab?.incognito&&!!tab?.view?.webContents&&browser.profileAvailable(tab)&&!tab.view.webContents.isDestroyed()&&revision===`${tab.view.webContents.id}:${tab.captureRevision||0}`;},
+      lookup:(id,x,y)=>captureBrowserText(browser.get(id).view.webContents,x,y),
+      search:async(chatId,id,text)=>{
+        const tab=browser.get(id),{googleLookupURL}=await lookup;
+        if(tab.incognito||tab.closePromise||!browser.tabs.has(id))throw Error('The originating browser tab closed.');
+        const info=await browser.withTabWindow(tab,()=>browser.createLinkedTab(tab,googleLookupURL(text),{
+          profileId:tab.profileId,group:tab.group,parentId:tab.parentId,destination:tab.destination,workspaceName:tab.workspaceName,associationChatId:tab.associationChatId
+        }));
+        browser.get(info.id).lookupChatId=chatId;
+        return {tabId:info.id};
+      },
       capture:async(chatId,id)=>{
         const tab=browser.get(id),wc=tab.view?.webContents;if(tab.incognito)throw Error('Incognito tabs cannot be shared.');if(!browser.profileAvailable(tab))throw new Error('This browser profile is unavailable.');if(!wc||wc.isDestroyed())throw new Error('Browser tab is unloaded.');
         const revision=`${wc.id}:${tab.captureRevision||0}`,size=tab.view.getBounds();
@@ -335,7 +401,7 @@ else {
         openedAt:tab.openedAt||null,lastTouchedAt:tab.lastTouchedAt||null,...(projects?{lastActivityAt:tab.lastActivityAt||null}:{}),hidden:tab.hidden===true,persist:tab.persist===true,
         ...(tab.workspaceId?{workspaceId:tab.workspaceId}:{}),...(tab.hostId?{hostId:tab.hostId}:{}),...(tab.terminal?.id?{terminalId:tab.terminal.id}:{}),...(tab.runId||tab.type==='run'?{chatId:tab.runId||tab.id}:{}),...(tab.favicon?{favicon:tab.favicon}:{})
       }));
-      for(const record of records)if(record.type==='browser'){const tab=browser.windowTabs().find(tab=>tab.id===record.runtimeId||saved.team?.tabs?.some(item=>item.id===record.runtimeId&&item.browserId===tab.id));if(tab){const info=browser.state(tab);Object.assign(record,{loaded:info.loaded,profileId:info.profileId,persist:info.persist,shared:info.shared,developerShared:info.developerShared===true,pid:info.pid||null,openedAt:info.openedAt,lastTouchedAt:info.lastTouchedAt,...(projects?{lastActivityAt:info.lastActivityAt}:{}),favicon:info.favicon});}}
+      for(const record of records)if(record.type==='browser'){const tab=browser.windowTabs().find(tab=>tab.id===record.browserId);if(tab){const info=browser.state(tab);Object.assign(record,{id:record.id===record.runtimeId?tab.thumbnailId||record.id:record.id,url:require('./browser/browser-history.cjs').safeHistoryURL(info.url,service.origin)||record.url,loaded:info.loaded,profileId:info.profileId,persist:info.persist,shared:info.shared,developerShared:info.developerShared===true,pid:info.pid||null,openedAt:info.openedAt,lastTouchedAt:info.lastTouchedAt,...(projects?{lastActivityAt:info.lastActivityAt}:{}),favicon:info.favicon});}}
       const revision=require('node:crypto').createHash('sha256').update(JSON.stringify(records)).digest('hex');return records.map(record=>({...record,revision}));
     };
     service.tabInventory=()=>[...windows.contexts.values()].flatMap(ctx=>windows.run(ctx.id,()=>windowInventory().map(row=>({...row,logicalId:row.id,id:'view:'+ctx.id+':'+row.runtimeId,windowId:ctx.id}))));
@@ -523,7 +589,27 @@ else {
         return service.resources.list();
       }
     };
-    service.activity.on('notification',item=>{const p=service.activity.data.preferences;if(item.silent||!p.systemEnabled||p[item.type]===false||!Notification.isSupported())return;const notification=new Notification({title:item.title,body:item.body,silent:item.sound===false});notification.on('click',()=>{if(item.browserIssue){try{openBrowserNotification(item);}catch{showWindow();}return;}const ctx=service.windowForChat(item.runId);if(ctx)windows.run(ctx.id,()=>{showWindow();ctx.window.webContents.send('proteus:notification-open',item);});else showWindow();});notification.show();});
+    const resetNotificationDelivery=()=>{
+      for(const notice of notices.values())notice.clearAttention();
+      windows.broadcast('proteus:notification-reset');
+    };
+    powerMonitor.on('suspend',resetNotificationDelivery);
+    powerMonitor.on('resume',resetNotificationDelivery);
+    service.activity.on('notification',item=>{
+      const now=Date.now();
+      if(notificationDeadline(item,now)<=now)return;
+      const focused=[...windows.contexts.values()].find(ctx=>!ctx.closing&&(ctx.window.isFocused()||notificationPanels.get(ctx.window)?.focused?.()));
+      if(focused)focused.window.webContents.send('proteus:notification-live',activityAttentionItem(item));
+      const preferences=service.activity.data.preferences;
+      if(!preferences.systemEnabled||preferences[item.type]===false||!Notification.isSupported())return;
+      const notification=new Notification({title:item.title,body:item.body,silent:item.sound===false});
+      notification.on('click',()=>{
+        if(item.browserIssue){try{openBrowserNotification(item);}catch{showWindow();}return;}
+        const ctx=service.windowForChat(item.runId||item.chatId)||windows.current();
+        if(ctx)windows.run(ctx.id,()=>{showWindow();ctx.window.webContents.send('proteus:notification-open',item);});else showWindow();
+      });
+      notification.show();
+    });
 
     windows.handle('proteus:workspace-session', async (event, value) => { trusted(event); if(value?.action==='reconcile-peer-projects'&&!closing){const hostId=value.hostId;if(!/^[a-f0-9-]{36}$/i.test(hostId||''))throw new Error('Choose a paired computer.');const catalog=await peers.request(hostId,'projects.get',{});const prefix='project:'+hostId+':';const current=workspaceSession.get();if(current)workspaceSession.save(remapPreviewProjectSession(current,catalog,{hostId}));browser.reparentPreviewProjects(placement=>{if(!placement.parentId?.startsWith(prefix))return placement;return remapPreviewBrowserPlacement(placement,catalog,{hostId});});return {catalog};} if(value?.action==='get'){const saved=workspaceSession.get(),recovery=windows.current().recovery;return saved?{...saved,rendererRecovery:recovery?.restoring===true,recoveryGeneration:recovery?.generation||0}:saved;}if(value?.action==='restore-status'){const stages=['state','session','inventory','child','team','unknown'],outcomes=['failed','partial','recovered'],count=item=>Number.isSafeInteger(item)&&item>=0?Math.min(item,100000):undefined;if(!outcomes.includes(value.outcome))return;service.activity.log(value.outcome==='recovered'?'info':'warning','desktop.window-restore','Window tab restoration',{windowId:windows.current().id,outcome:value.outcome,...(stages.includes(value.stage)?{stage:value.stage}:{}),attempts:count(value.attempts),failed:count(value.failed),total:count(value.total)});return;}if(value?.action==='ready'){const ctx=windows.current();const recovered=ctx.recovery?.ready(value.generation)===true;if(recovered){ctx.externalURLReady=true;void externalURLs.drain();}return recovered;} if(value?.action==='save'&&(!closing||windows.current()?.checkpointing)){const saved=service.performanceDiagnostics.measureSync('desktop.session.save',()=>workspaceSession.save(value.session));service.contentTabs.seedWorkspace(saved);return;} });
     const viewPositions=new (require('./windows/view-positions.cjs').ViewPositions)(service.home);
@@ -590,6 +676,10 @@ else {
     ipcMain.handle('proteus:standup-close', event => { trustedStandup(event); standupWindow.close(); });
     const configureWindow=ctx=>{
       const target=ctx.window,id=ctx.id;
+      swipeInput.watchWindow(target,windows.bind(id,() => {
+        const tab = browser.tabs.get(browser.active);
+        return !tab?.videoPopout && tab?.view?.getVisible() ? tab.view.webContents : null;
+      }));
       configureWindowChrome(target);
       ctx.recovery=new RendererRecovery(target,{url:service.url,closing:()=>closing||ctx.closing===true,prepare:windows.bind(id,()=>{
         ctx.externalURLReady=false;browser.invalidateRendererSelection();void ctx.preview.hide().catch(()=>{});
@@ -600,9 +690,20 @@ else {
       }});
       if(desktopPreview)target.on('page-title-updated',event=>{event.preventDefault();target.setTitle(desktopPreview.name);});
       target.webContents.setWindowOpenHandler(()=>({action:'deny'}));
-      target.webContents.on('context-menu',(event,params)=>{if(!params.isEditable)return;event.preventDefault();Menu.buildFromTemplate(editContextItems(target.webContents,params)).popup({window:target});});
+      target.webContents.on('context-menu',(event,params)=>{
+        if(!params.isEditable)return;
+        event.preventDefault();
+        const contents=target.webContents;
+        void (async()=>{
+          const items=editContextItems(contents,params);
+          const hit=params.formControlType!=='input-password'&&params.frame&&params.frame.parent===null ? await captureMenuText(contents,params.x,params.y,params.frame) : null;
+          if(target.isDestroyed()||contents.isDestroyed())return;
+          if(hit){const {lookupLabel}=await lookup;items.unshift({label:lookupLabel(hit.text).replaceAll('&','&&'),click:()=>contents.send('proteus:browser-action',{type:'lookup-renderer',text:hit.text})},{type:'separator'});}
+          Menu.buildFromTemplate(items).popup({window:target});
+        })().catch(error=>{if(!contents.isDestroyed())contents.send('proteus:browser-action',{type:'error',message:error.message});});
+      });
       target.webContents.on('will-navigate',(event,url)=>{if(new URL(url).origin!==service.origin)event.preventDefault();});
-      target.webContents.on('did-start-navigation',windows.bind(id,details=>{if(details.isMainFrame&&!details.isSameDocument){ctx.externalURLReady=false;browser.invalidateRendererSelection();}}));
+      target.webContents.on('did-start-navigation',windows.bind(id,details=>{if(details.isMainFrame&&!details.isSameDocument){closeRendererPanel(target);ctx.externalURLReady=false;browser.invalidateRendererSelection();}}));
       target.webContents.on('did-finish-load',windows.bind(id,()=>{if(chatLink){target.webContents.send('proteus:open-chat-link',chatLink);chatLink=null;}}));
       target.webContents.on('before-input-event',windows.bind(id,(event,input)=>{
         if(input.type!=='keyDown'||!(input.meta||input.control)||input.shift||input.alt)return;
