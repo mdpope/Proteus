@@ -89,7 +89,7 @@ struct NativeDraftSyncStatus: View {
     var body: some View {
         if sync.conflict != .null || !sync.copies.isEmpty || sync.notice.contains("stays here") || sync.notice.contains("kept on this device") {
             VStack(alignment: .leading, spacing: 6) {
-                Text(sync.notice).font(.caption2).foregroundStyle(.secondary)
+                Text(sync.notice).font(.caption2).foregroundStyle(NativeTheme.muted)
                 if sync.conflict != .null { HStack { Button("Use other draft") { sync.useOther() }; Button("Keep this draft") { sync.keepThis() } }.font(.caption) }
                 if !sync.copies.isEmpty { DisclosureGroup("Saved draft copies (\(sync.copies.count))") { ForEach(Array(sync.copies.enumerated()), id: \.offset) { _, copy in Text(copy["text"].string).font(.caption).textSelection(.enabled) } } }
             }.accessibilityIdentifier("shared-draft-status")
@@ -100,7 +100,7 @@ struct NativeDraftSyncStatus: View {
 struct NativeDraftSyncBadge: View {
     @ObservedObject var sync: NativeSharedDraftText
     var body: some View {
-        if sync.notice == "Saving draft…" { Text("Saving draft…").font(.caption2).foregroundStyle(.secondary) }
-        else if sync.notice == "Draft text synced" || sync.notice == "Draft text syncs across devices" { Label("Draft synced", systemImage: "icloud").font(.caption2).foregroundStyle(.secondary) }
+        if sync.notice == "Saving draft…" { Text("Saving draft…").font(.caption2).foregroundStyle(NativeTheme.muted) }
+        else if sync.notice == "Draft text synced" || sync.notice == "Draft text syncs across devices" { Label("Draft synced", systemImage: "icloud").font(.caption2).foregroundStyle(NativeTheme.muted) }
     }
 }

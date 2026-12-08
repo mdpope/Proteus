@@ -43,6 +43,8 @@ class AppApiController extends Controller
         $include = isset($options['include']) ? explode(',', $options['include']) : (isset($options['view']) ? [] : array_keys($collections));
         abort_if(array_diff($include, array_keys($collections)), 422, 'Choose supported account collections.');
         $result = ['protocol' => 1, 'accountId' => hash_hmac('sha256', 'proteus-life:'.$user->id, config('app.key')), 'workspaceId' => (string) $user->current_workspace_id, 'displayName' => $user->name, 'preferences' => $this->records->preferences($user), 'push' => $this->push->status()];
+        $result['givenName'] = $user->given_name;
+        $result['familyName'] = $user->family_name;
         foreach (array_unique($include) as $key) {
             $result[$key] = $this->records->all($user, $collections[$key]);
         }
@@ -60,6 +62,73 @@ class AppApiController extends Controller
         }
 
         return $this->response(['items' => $this->records->all($request->user(), $kind)]);
+    }
+
+    public function securityCameras(Request $request): JsonResponse
+    {
+        $this->account($request);
+
+        return $this->response($this->records->all($request->user(), 'security-camera-catalog')[0] ?? [
+            'revision' => 0, 'enabled' => false, 'cameras' => [], 'grids' => [],
+        ]);
+    }
+
+    public function saveSecurityCameras(Request $request): JsonResponse
+    {
+        $this->account($request);
+        $catalog = $request->validate([
+            'expectedRevision' => 'required|integer|min:0',
+            'enabled' => 'required|boolean',
+            'cameras' => 'present|array|list|max:64',
+            'cameras.*' => 'required|array:id,name,address,port,channel,sd,hd,vaultItemId',
+            'cameras.*.id' => 'required|uuid|distinct:ignore_case',
+            'cameras.*.name' => 'required|string|max:100',
+            'cameras.*.address' => ['required', 'string', 'max:253', function ($attribute, $value, $fail) {
+                if (! filter_var($value, FILTER_VALIDATE_IP) && ! filter_var($value, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) {
+                    $fail('Enter the recorder hostname or IP address.');
+                }
+            }],
+            'cameras.*.port' => 'required|integer|between:1,65535',
+            'cameras.*.channel' => 'required|integer|between:1,64',
+            'cameras.*.vaultItemId' => 'nullable|uuid',
+            'cameras.*.sd' => 'required|array:codec,width,height',
+            'cameras.*.hd' => 'required|array:codec,width,height',
+            'cameras.*.sd.codec' => 'required|in:h264,h265',
+            'cameras.*.hd.codec' => 'required|in:h264,h265',
+            'cameras.*.sd.width' => 'required|integer|between:1,16384',
+            'cameras.*.sd.height' => 'required|integer|between:1,16384',
+            'cameras.*.hd.width' => 'required|integer|between:1,16384',
+            'cameras.*.hd.height' => 'required|integer|between:1,16384',
+            'grids' => 'present|array|list|max:24',
+            'grids.*' => 'required|array:id,name,tiles',
+            'grids.*.id' => 'required|uuid|distinct:ignore_case',
+            'grids.*.name' => 'required|string|max:100',
+            'grids.*.tiles' => 'required|array|list|max:24',
+            'grids.*.tiles.*' => 'required|array:cameraId,quality,x,y,width,height',
+            'grids.*.tiles.*.cameraId' => 'required|uuid',
+            'grids.*.tiles.*.quality' => 'required|in:sd,hd',
+            'grids.*.tiles.*.x' => 'required|numeric|between:0,1',
+            'grids.*.tiles.*.y' => 'required|numeric|between:0,1',
+            'grids.*.tiles.*.width' => 'required|numeric|gt:0|lte:1',
+            'grids.*.tiles.*.height' => 'required|numeric|gt:0|lte:1',
+        ]);
+        $cameraIds = array_column($catalog['cameras'], 'id');
+        foreach ($catalog['grids'] as $grid) {
+            $gridIds = array_column($grid['tiles'], 'cameraId');
+            abort_if(array_diff($gridIds, $cameraIds) || count($gridIds) !== count(array_unique($gridIds)), 422, 'Each grid needs distinct cameras from this catalog.');
+            foreach ($grid['tiles'] as $tile) {
+                abort_if($tile['x'] + $tile['width'] > 1.0000001 || $tile['y'] + $tile['height'] > 1.0000001, 422, 'Keep every tile within its grid.');
+            }
+        }
+
+        return DB::transaction(function () use ($request, $catalog) {
+            $user = User::whereKey($request->user()->id)->lockForUpdate()->firstOrFail();
+            $current = $this->records->all($user, 'security-camera-catalog')[0] ?? null;
+            abort_if((int) $catalog['expectedRevision'] !== ($current['revision'] ?? 0), 409, 'Camera settings changed on another device. Reload before saving.');
+            unset($catalog['expectedRevision']);
+
+            return $this->response($this->records->save($user, 'security-camera-catalog', $catalog, $current['id'] ?? null, $current['revision'] ?? null));
+        });
     }
 
     public function preferences(Request $request): JsonResponse

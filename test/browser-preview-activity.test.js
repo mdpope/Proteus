@@ -164,6 +164,17 @@ test('explicit empty-history resolution acknowledges authority without unloading
  await b.navigate(id,'https://example.test/next');assert.equal(tab.logicalHistory.revision,7);assert.equal(tab.logicalHistory.entries.length,1);
 });
 
+test('history reconciliation retains a missing or destroyed native view as an unloaded logical tab',async()=>{
+ for(const missing of ['destroyed','contents']){
+  const {browser:b}=fixture(),{id}=await b.create('https://example.test/saved'),tab=b.get(id);
+  const before=b.state(tab,true),history=structuredClone(before.history);history.revision=(history.revision||0)+1;
+  if(missing==='destroyed')tab.view.webContents.destroyed=true;else tab.view.webContents=undefined;
+  const result=await b.command({action:'apply-history',id,url:before.url,history,expectedURL:before.url,expectedEntryId:before.history.currentEntryId});
+  assert.equal(result.loaded,false);assert.equal(result.url,before.url);assert.equal(result.history.currentEntryId,before.history.currentEntryId);
+  assert.equal(result.history.revision,history.revision);assert.equal(tab.view,null);
+ }
+});
+
 test('overlay retains latest desired selection and bounds and reconciles before resurfacing',async()=>{
  const {browser:b}=fixture(),a=await b.create('https://example.test/old'),c=await b.create('https://example.test/new');
  b.window.webContents.focus=()=>{};b.show(a.id,{x:0,y:0,width:700,height:500});b.setOverlay('synthetic-modal',true);

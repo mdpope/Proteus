@@ -29,13 +29,19 @@ test('typed URLs cannot cross accounts or interpret paths as document identifier
  assert.equal(lifeDestinationURL({kind:'reminder',accountId:'b'.repeat(64),reminderId:id},account),null);
 });
 test('browser push uses authenticated account, exact target, bounded preview and one event receipt',async()=>{
- const handlers={},seen=new Map(),shown=[],account='a'.repeat(64),id=randomUUID(),event=randomUUID(),now=new Date().toISOString();
+ const handlers={},seen=new Map(),shown=[],locks=[],account='a'.repeat(64),id=randomUUID(),event=randomUUID(),now=new Date().toISOString();
  let notifications=[{eventId:event,type:'life.reminder',createdAt:now,title:'T'.repeat(200),body:'B'.repeat(600),destination:{kind:'reminder',accountId:account,reminderId:id}}];
- const context={Request,Response,URLSearchParams,Date,fetch:async()=>({ok:true,json:async()=>({accountId:account,notifications})}),caches:{open:async()=>({match:async key=>seen.get(key.url),put:async(key,value)=>seen.set(key.url,value),keys:async()=>[],delete:async()=>{}})},self:{location:{origin:'https://example.test'},addEventListener:(name,fn)=>handlers[name]=fn,registration:{showNotification:async(...value)=>shown.push(value)}},clients:{openWindow:async url=>url}};
+ const context={Request,Response,URLSearchParams,Date,fetch:async()=>({ok:true,json:async()=>({accountId:account,notifications})}),caches:{open:async()=>({match:async key=>seen.get(key.url),put:async(key,value)=>seen.set(key.url,value),keys:async()=>[],delete:async()=>{}})},self:{location:{origin:'https://example.test'},navigator:{locks:{request:async(name,fn)=>{locks.push(name);return fn();}}},addEventListener:(name,fn)=>handlers[name]=fn,registration:{showNotification:async(...value)=>shown.push(value)}},clients:{openWindow:async url=>url}};
  vm.runInNewContext(fs.readFileSync(new URL('../web/public/proteus-push-sw.js',import.meta.url),'utf8'),context);
  const push=()=>new Promise(resolve=>handlers.push({waitUntil:promise=>promise.then(resolve)}));
  await push();await push();assert.equal(shown.length,1);assert.equal(shown[0][1].data.url,'/life/reminders?id='+id);assert.equal(shown[0][0].length,160);assert.equal(shown[0][1].body.length,500);
  notifications=[{...notifications[0],eventId:randomUUID(),hostId:randomUUID(),chatId:randomUUID(),destination:{kind:'reminder',accountId:'b'.repeat(64),reminderId:id}}];
  await push();assert.equal(shown[1][1].data.url,'/engine-room?tab=notifications');
+ const conversation=randomUUID(),message=randomUUID(),parent=randomUUID();
+ notifications=[{eventId:randomUUID(),type:'im.message',createdAt:now,title:'Instant Messages',body:'New instant message',destination:{kind:'instant-message',accountId:account,conversationId:conversation,messageId:message,parentId:parent}}];
+ await push();assert.equal(shown[2][1].data.url,'/remote?'+new URLSearchParams({view:'instant-messages',account,conversation,message,parent}));
+ assert.equal(locks[0],`proteus.im.notice:${account}:${notifications[0].eventId}`);assert.ok(seen.has(`https://example.test/__proteus-im-notice/${account}/${notifications[0].eventId}`));
+ const inviteId=randomUUID();notifications=[{eventId:inviteId,type:'im.group-invitation',createdAt:now,title:'Group invitation',body:'A private group',destination:{kind:'im-group-invitation',accountId:account,conversationId:conversation,inviteId}}];
+ await push();assert.equal(shown[3][1].data.url,'/remote?'+new URLSearchParams({view:'instant-messages',account,groupInvite:conversation,inviteId}));
  let opened;handlers.notificationclick({notification:{close(){},data:{url:'https://attacker.test/'}},waitUntil:async result=>{opened=await result;}});await new Promise(resolve=>setImmediate(resolve));assert.equal(opened,'/engine-room?tab=notifications');
 });

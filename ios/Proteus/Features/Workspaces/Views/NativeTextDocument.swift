@@ -91,13 +91,17 @@ struct NativeFileHeading<Controls: View>: View {
                         }.lineLimit(1)
                     }.scrollIndicators(.hidden)
                     Button("Copy path", systemImage: "document.on.document") { UIPasteboard.general.string = fullPath }.labelStyle(.iconOnly).buttonStyle(.plain)
-                }.font(.caption).foregroundStyle(.secondary)
+                }.font(.caption).foregroundStyle(NativeTheme.muted)
             }
             HStack(spacing: 8) {
-                Text(fileTitle).font(.title3.bold()).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Text(fileTitle).font(.title3.bold()).lineLimit(NativePhonePreview.enabled ? 2 : 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 controls()
             }
-            if !metadata.isEmpty { Text(metadata).font(.caption).foregroundStyle(.secondary).lineLimit(1).accessibilityLabel(metadata) }
+            if !metadata.isEmpty {
+                Text(metadata).font(.caption).foregroundStyle(NativeTheme.muted).lineLimit(NativePhonePreview.enabled ? 2 : 1)
+                    .accessibilityLabel(metadata)
+            }
         }.padding(.horizontal, 12).padding(.vertical, 6).background(NativeTheme.background)
     }
 }

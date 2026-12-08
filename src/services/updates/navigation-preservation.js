@@ -14,16 +14,30 @@ export function captureNavigation(service){
  const scopes=Object.entries(content.scopes).map(([id,row])=>({id,tabs:row.tabs.map(tab=>({id:tab.id,hash:hash(fields(tab,['type','chatId','terminalId','documentId','profileId','url','history','customTitle','hidden','persist']))})),closed:hash(row.closed||{})}));
  const windows=(service.navigationSessions?.()||[]).map(({id,session})=>{
   const tabs=session?.tabs||[],logical=new Map(tabs.map(tab=>[tab.id,windowContentTabId(tab)])),key=id=>logical.get(id)||id;
-  return {id,hash:hash({tabs:tabs.map(tab=>[key(tab.id),tab.parentId?key(tab.parentId):null,!!tab.hidden,!!tab.navigationClosed]),active:key(session.active),selectedChildren:Object.fromEntries(Object.entries(session.selectedChildren||{}).map(([parent,child])=>[key(parent),key(child)])),drafts:session.chatDrafts||{}})};
+  const placements=tabs.map(tab=>[key(tab.id),tab.parentId?key(tab.parentId):null,!!tab.hidden,!!tab.navigationClosed]);
+  const state={tabs:placements,active:key(session.active),selectedChildren:Object.fromEntries(Object.entries(session.selectedChildren||{}).map(([parent,child])=>[key(parent),key(child)])),drafts:session.chatDrafts||{}};
+  return {id,hash:hash(state),details:{tabs:placements.map(([tabId,...placement])=>({id:tabId,hash:hash(placement)})),active:hash(state.active),selectedChildren:hash(state.selectedChildren),drafts:hash(state.drafts)}};
  });
  return {schemaVersion:1,workspaces,projects:projectRows,projectDefaults:hash(projects.defaultProjectIds||{}),memberships:hash(projects.memberships||{}),scopes,windows};
 }
 export function navigationComparison(before,after){
  const counts=value=>({workspaces:value?.workspaces?.length||0,projects:value?.projects?.length||0,scopes:value?.scopes?.length||0,tabs:(value?.scopes||[]).reduce((n,row)=>n+row.tabs.length,0),windows:value?.windows?.length||0});
- const differences=[];let total=0;const add=(kind,id,detail)=>{total++;if(differences.length<100)differences.push({kind,id,detail});};
+ const differences=[];let total=0;const add=(kind,id,detail,windowId)=>{total++;if(differences.length<100)differences.push({kind,id,detail,...(windowId?{windowId}:{})});};
  if(!after||before.schemaVersion!==1)add('inventory','navigation','unavailable');
  else{
-  for(const key of ['workspaces','projects','windows'])for(const row of before[key]){const found=after[key].find(current=>current.id===row.id);if(!found||found.hash!==row.hash)add(key,row.id,found?'state-changed':'missing');}
+  for(const key of ['workspaces','projects','windows'])for(const row of before[key]){
+   const found=after[key].find(current=>current.id===row.id);
+   if(!found||found.hash!==row.hash){
+    add(key,row.id,found?'state-changed':'missing');
+    if(key==='windows'&&found&&row.details&&found.details){
+     for(const field of ['active','selectedChildren','drafts'])if(row.details[field]!==found.details[field])add('window-field',row.id,field+'-changed');
+     const oldTabs=row.details.tabs,newTabs=found.details.tabs;
+     for(const tab of oldTabs){const current=newTabs.find(item=>item.id===tab.id);if(!current||current.hash!==tab.hash)add('window-tab',tab.id,current?'placement-changed':'missing',row.id);}
+     for(const tab of newTabs)if(!oldTabs.some(item=>item.id===tab.id))add('window-tab',tab.id,'added',row.id);
+     if(JSON.stringify(oldTabs.map(tab=>tab.id))!==JSON.stringify(newTabs.map(tab=>tab.id)))add('window-field',row.id,'tab-order-or-membership-changed');
+    }
+   }
+  }
   for(const key of ['projectDefaults','memberships'])if(before[key]!==after[key])add(key,key,'changed');
   for(const row of before.scopes){
    const current=after.scopes.find(scope=>scope.id===row.id);if(!current){add('scope',row.id,'missing');continue;}

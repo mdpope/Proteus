@@ -87,7 +87,7 @@ struct NativeStoredAttachmentViewer: View {
             VStack(spacing: 0) {
                 HStack {
                     Text(item["name"].string).font(.headline).lineLimit(2)
-                    Text(fileDetails(item)).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                    Text(fileDetails(item)).font(.caption).foregroundStyle(NativeTheme.muted).lineLimit(3)
                     Spacer(minLength: 0)
                 }.padding(12)
                 if let image { BackdropImagePreview(image: image, imageLabel: "Attachment image preview", step: step) { dismiss() } }

@@ -244,6 +244,41 @@ test('agent schedule scopes are exact, separate from chat/filesystem grants and 
  await control.handle({action:'request-access',...scope},caller.id);assert.equal((await control.handle(request('read'),caller.id)).id,f.schedule.id);await assert.rejects(control.handle(request('disable',{settingsScope:'future-runs'}),caller.id),/not authorized/);
  const expanded={...scope,actions:['schedule-read','schedule-update']};assert.equal(app.engine.permissions.decide(caller.schedule,{...details,args:{scope:expanded}}).allowed,false);app.engine.cancel(caller.id);
 });
+test('chat creates a paused schedule with one owner approval and scoped readback after a later edit',async t=>{
+ const {app,control,hostId,schedule}=await fixture(t);
+ const caller=app.engine.createRun(await app.buildChatSchedule({provider:'copilot',model:'fixture',prompt:'hold',includeDefaults:false}),'chat');
+ await until(()=>app.engine.running.has(caller.id));
+ const request={action:'create-paused',hostId,operationId:randomUUID(),changes:{name:'New paused schedule',provider:'copilot',model:'fixture'}};
+ let approve=false,asks=0;
+ app.engine.ask=async (_run,{details})=>{
+  assert.equal(details.kind,'schedule-create');assert.equal(details.managedApprovalRequired,true);asks++;
+  return approve?'approve':'deny';
+ };
+ await assert.rejects(control.handle(request,caller.id),/denied/);
+ assert.equal(app.engine.schedules.list().length,1);
+ approve=true;
+ const [created,replay]=await Promise.all([control.handle(request,caller.id),control.handle(request,caller.id)]);
+ assert.equal(created.id,replay.id);assert.equal(created.enabled,false);assert.equal(created.executionPermissions.mode,'ask');assert.equal(asks,2);
+ assert.equal(app.engine.listRuns().length,1,'creating paused schedules does not start a run');
+ const saved=app.engine.schedules.get(created.id);
+ app.engine.schedules.save({...saved,name:'Edited in app'},revision(saved));
+ const reopened=new ScheduleControl(app);
+ assert.equal((await reopened.handle(request,caller.id)).replayed,true);
+ assert.equal((await reopened.handle({action:'read',hostId,scheduleId:created.id},caller.id)).name,'Edited in app');
+ await assert.rejects(reopened.handle({action:'read',hostId,scheduleId:schedule.id},caller.id),/not authorized/);
+ await assert.rejects(reopened.handle({action:'enable',hostId,scheduleId:created.id},caller.id),/not authorized/);
+ await assert.rejects(reopened.handle({...request,changes:{...request.changes,name:'Different'}},caller.id),/different request/);
+ assert.equal(app.engine.schedules.list().length,2);assert.equal(asks,2);
+ const interrupted={...request,operationId:randomUUID(),changes:{...request.changes,name:'Recoverable schedule'}};
+ const save=app.engine.schedules.save;
+ app.engine.schedules.save=()=>{throw Error('Interrupted before schedule write');};
+ try{await assert.rejects(reopened.handle(interrupted,caller.id),/Interrupted/);}
+ finally{app.engine.schedules.save=save;}
+ const recovered=await new ScheduleControl(app).handle(interrupted,caller.id);
+ assert.equal(recovered.replayed,true);assert.equal(recovered.name,'Recoverable schedule');assert.equal(recovered.enabled,false);
+ assert.equal(asks,3);assert.equal(app.engine.schedules.list().length,3);
+ app.engine.cancel(caller.id);
+});
 test('blank chat exclusion drops inherited MCP defaults while explicit schedule MCP selection survives',async t=>{
  const {app}=await fixture(t);const empty=await app.buildChatSchedule({provider:'copilot',model:'fixture',prompt:'Synthetic',includeDefaults:false});assert.deepEqual(empty.mcpServers,{});
  const explicit=await app.buildChatSchedule({provider:'copilot',model:'fixture',prompt:'Synthetic',includeDefaults:false,mcpServers:{scoped:{command:'synthetic-only'}}});assert.deepEqual(Object.keys(explicit.mcpServers),['scoped']);

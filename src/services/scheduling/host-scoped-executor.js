@@ -5,7 +5,7 @@ import net from 'node:net';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {privateTemporaryDirectory} from '../../shared/private-paths.cjs';
-import {scopedExecutionSandbox} from './scoped-execution.js';
+import {canonicalScopedFolders,scopedExecutionSandbox} from './scoped-execution.js';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const safePath='/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin';
 const macRuntimeRoots=['/System','/usr/bin','/usr/lib','/usr/share','/bin','/sbin','/usr/sbin','/Library/Apple','/Library/Developer/CommandLineTools','/Library/Frameworks','/usr/local/bin','/usr/local/lib','/usr/local/Cellar','/opt/homebrew/Cellar','/opt/homebrew/opt','/private/var/db/dyld'];
@@ -62,12 +62,13 @@ export async function runScopedCommand(schedule,argv,{signal,timeoutMs=60000,nod
 }
 export function macScopedProfile(schedule){
  const readRoots=[...macRuntimeRoots,...(ownerRuntimeRoot?[ownerRuntimeRoot]:[])];
+   const folders=canonicalScopedFolders(schedule.executionPermissions.folders,schedule.workspace.cwd);
    const profile=['(version 1)','(deny default)','(allow process-fork process-exec)','(allow process-info* (target self))','(allow sysctl-read (sysctl-name-regex #"^hw[.]") (sysctl-name "kern.hostname") (sysctl-name "kern.ostype") (sysctl-name "kern.osrelease") (sysctl-name "kern.osversion") (sysctl-name "kern.version") (sysctl-name "kern.argmax"))','(allow signal (target self))','(allow file-read-metadata)','(allow file-read* (literal "/"))','(allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))','(allow file-write* (literal "/dev/null"))',...readRoots.map(root=>'(allow file-read* file-map-executable '+(root==='/System'?'(require-all (subpath "/System") (require-not (subpath "/System/Volumes/Data")))':'(subpath '+JSON.stringify(root)+')')+')')];
-   for(const folder of schedule.executionPermissions.folders){
+   for(const folder of folders){
     profile.push('(allow file-read* file-map-executable (subpath '+JSON.stringify(folder.path)+'))');
     if(folder.access==='read-write'){
-     const moreSpecific=schedule.executionPermissions.folders.filter(other=>other.path!==folder.path&&other.path.startsWith(folder.path+path.sep));
-     const sameRead=schedule.executionPermissions.folders.some(other=>other.path===folder.path&&other.access==='read');
+     const moreSpecific=folders.filter(other=>other.path!==folder.path&&other.path.startsWith(folder.path+path.sep));
+     const sameRead=folders.some(other=>other.path===folder.path&&other.access==='read');
      if(!sameRead)profile.push('(allow file-write* (require-all (subpath '+JSON.stringify(folder.path)+') '+moreSpecific.map(other=>'(require-not (subpath '+JSON.stringify(other.path)+'))').join(' ')+'))');
     }
     for(const name of ['.git','.agents','.codex','.aws'])profile.push('(deny file-write* (subpath '+JSON.stringify(path.join(folder.path,name))+'))');

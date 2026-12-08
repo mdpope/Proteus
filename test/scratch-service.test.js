@@ -60,6 +60,22 @@ test('reassociation requires both source and destination authorization',async t=
  assert.equal((await f.service.handle(args,{runId:'chat'})).projectId,'beta');
  await assert.rejects(f.service.handle({action:'read',id:a.id},{runId:'chat'}),/outside the captured project/);
 });
+test('restoring across projects requires authorization for the trash item and destination',async t=>{
+ const f=await fixture(t);await f.create('alpha','Existing');const note=await f.create('beta','Deleted');
+ const deleted=await f.service.handle({action:'delete',id:note.id,expectedRevision:note.revision,operationId:randomUUID()});
+ const command={action:'restore',id:note.id,expectedRevision:deleted.revision,projectId:'alpha',path:'Personal/Alpha/Recovered.md',operationId:randomUUID()};
+ await assert.rejects(f.service.handle(command,{runId:'chat'}),/outside the captured project/);
+ await f.service.handle({action:'request-access',projectId:'beta',actions:['restore'],reason:'Restore the approved note.',operationId:randomUUID()},{runId:'chat'});
+ const result=await f.service.handle(command,{runId:'chat'});assert.equal(result.projectId,'alpha');assert.equal(result.relative,'Personal/Alpha/Recovered.md');
+});
+test('an unavailable original project requires an explicit available restore destination',async t=>{
+ const f=await fixture(t);await f.create('alpha','Existing');const note=await f.create('beta','Historical');
+ const deleted=await f.service.handle({action:'delete',id:note.id,expectedRevision:note.revision,operationId:randomUUID()});
+ const snapshot=f.projects.snapshot();snapshot.catalog.projects=snapshot.catalog.projects.filter(row=>row.id!=='beta');f.projects.snapshot=()=>snapshot;
+ await assert.rejects(f.service.handle({action:'restore',id:note.id,expectedRevision:deleted.revision,operationId:randomUUID()}),error=>error.code==='SCRATCH_REJECTED'&&/Project is unavailable/.test(error.message));
+ const restored=await f.service.handle({action:'restore',id:note.id,expectedRevision:deleted.revision,projectId:'alpha',path:'Personal/Alpha/Historical.md',operationId:randomUUID()});
+ assert.equal(restored.projectId,'alpha');assert.equal((await f.service.handle({action:'read',id:note.id})).body,'# Historical');
+});
 test('configured root replacement is rejected and selecting another root revokes old grants',async t=>{
  const f=await fixture(t);await f.service.handle({action:'request-access',projectId:'beta',actions:['list'],reason:'Read design.',operationId:randomUUID()},{runId:'chat'});
  const old=f.service.settings().root;fs.renameSync(old,old+'-old');fs.mkdirSync(old);

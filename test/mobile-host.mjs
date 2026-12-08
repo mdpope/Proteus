@@ -13,6 +13,8 @@ import { RehearsalProvider } from '../src/providers/rehearsal.js';
 import { startRelay } from '../relay/server.js';
 import { copilotModel } from '../src/models/model-catalog.js';
 import { until } from './remote-client.mjs';
+import { remoteTerminals } from '../src/services/tools/remote-terminals.js';
+import { TerminalOutputBuffer } from '../src/services/tools/terminal-output-buffer.js';
 const fixtureRelayPort=Number(process.env.PROTEUS_TEST_RELAY_PORT||4328),fixtureHTTPPort=Number(process.env.PROTEUS_TEST_HTTP_PORT||4329);
 const fixtureHTTPOrigin='http://127.0.0.1:'+fixtureHTTPPort,fixtureRelayOrigin='ws://127.0.0.1:'+fixtureRelayPort;
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'proteus-mobile-test-'));
@@ -77,6 +79,43 @@ app.remote.execute=async(peer,method,args)=>{
 app.liveBrowser=new LiveBrowser({list:()=>[{id:'fixture-live-tab',title:'Synthetic desktop browser',agentControlling:true}],current:()=>true,capture:async()=>({revision:1,width:800,height:600,image:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='})});
 const schedule = app.engine.schedules.list()[0]; app.engine.schedules.save({ ...app.engine.schedules.get(schedule.id), workspace: { cwd: workspace, additionalDirectories: [] } }, schedule.revision);
 await app.remote.configure({ label: 'Build Mac', enabled: true, mode: 'external', relayURL: fixtureRelayOrigin, publicURL: fixtureRelayOrigin, relayToken: token });
+const fixtureShells = new Map(), terminalInputs = [];
+let terminalReads = 0;
+const terminalStore = {
+  sessions: fixtureShells,
+  info: ({output, ...session}) => session,
+  profiles: () => ({profiles: [{id: 'default', name: 'Fixture shell'}]}),
+  workspaceFiles: {roots: () => ({roots: [{id: 'fixture', path: workspace, available: true}]})},
+  async create({authorize}) {
+    authorize();
+    const id = crypto.randomUUID(), output = new TerminalOutputBuffer(65536);
+    output.append('\x1b[32mFixture shell ready\x1b[0m\r\n');
+    const session = {id, output, name: 'Fixture shell', cwd: workspace, status: 'running', cols: 80, rows: 24, appearance: {fontSize: 13}};
+    fixtureShells.set(id, session);
+    return this.info(session);
+  },
+  async close(id) { fixtureShells.delete(id); },
+  findShareable(id) {
+    const session = fixtureShells.get(id);
+    if (!session) throw Error('Synthetic shell not found.');
+    return session;
+  },
+  outputHistory(id, before) {
+    const data = Buffer.from(this.findShareable(id).output.data);
+    const end = before ?? data.length, start = Math.max(0, end - 65536);
+    return {data:data.subarray(start,end).toString('utf8'), start, end, size:data.length};
+  },
+  write(id, data) {
+    terminalInputs.push({id, data});
+    this.findShareable(id).output.append(data + '\n');
+    return {ok:true};
+  }
+};
+app.remoteTerminal = (action, args, authorize) => {
+  const result = remoteTerminals(terminalStore, action, args, authorize);
+  if (action === 'read') terminalReads++;
+  return result;
+};
 await until(() => app.remote.status === 'online', 20_000);
 const receive = app.remote.receive.bind(app.remote);
 app.remote.receive = async (...args) => { try { return await receive(...args); } catch (error) { console.log('Synthetic protocol rejection: ' + error.message); throw error; } };
@@ -108,6 +147,8 @@ await until(() => second.remote.status === 'online', 20_000);
 const browserVisits = new Map();
 let previewRevision = 1;
 let projectFixture;
+let projectPreviewReads=0;
+let projectPreviewPageLoadBaseline=0;
 async function seedProjectFixture() {
   if (projectFixture) return projectFixture;
   const workspaceId = 'native-studio', otherWorkspaceId = 'native-personal';
@@ -143,6 +184,13 @@ async function seedProjectFixture() {
 // Website-service rehearsal shared by both simulator previews; never reads a live account.
 let previewTeamLists = [{id:'preview-team', revision:'1', name:'Platform Services Team', timezone:'America/Denver', instructions:'Review yesterday, today and any blockers.', members:[{id:'p1',name:'Alex',mode:'random'},{id:'p2',name:'Morgan',mode:'fixed'},{id:'p3',name:'Sam',mode:'random'}], links:[{id:'l1',title:'On Call — Operations',url:fixtureHTTPOrigin+'/browser/phone-preview?section=on-call'},{id:'l2',title:'Operational Health',url:fixtureHTTPOrigin+'/browser/one'},{id:'l3',title:'Team Queue',url:fixtureHTTPOrigin+'/browser/two'}]}, {id:'preview-review', revision:'1', name:'Design review', timezone:'UTC', instructions:'Review the current design.', members:[{id:'r1',name:'Taylor',mode:'fixed'}], links:[{id:'r-link',title:'Design notes',url:fixtureHTTPOrigin+'/browser/phone-preview?section=design-notes'}]}];
 const fixture = http.createServer(async (req, res) => {
+  if (['/terminal-fixture/grant', '/terminal-fixture/revoke', '/terminal-fixture/state'].includes(req.url)) {
+    const grant = req.url === '/terminal-fixture/grant', revoke = req.url === '/terminal-fixture/revoke';
+    if (grant || revoke) for (const device of app.remote.config.devices.filter(row => !row.scope)) app.remote.setTerminalAccess(device.id, grant);
+    res.writeHead(200, {'Content-Type':'application/json'});
+    res.end(JSON.stringify({sessions:[...fixtureShells.keys()], inputs:terminalInputs, reads:terminalReads}));
+    return;
+  }
   // XCTest runs these cases serially. Retire only this disposable fixture's
   // prior case pairings, instead of exhausting the production 20-device limit.
   if(req.url==='/test-case/reset-pairings'&&req.method==='POST'){
@@ -198,6 +246,24 @@ const fixture = http.createServer(async (req, res) => {
     const value=JSON.parse(raw),current=app.contentTabs.get(value.scope,value.id);
     const result=value.operations?.length?app.contentTabs.mutate({...value,expectedRevision:current.revision}):current;
     res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(result));return;
+  }
+  if(req.url==='/project-preview-fixture'&&req.method==='POST'){
+    const {projectId}=await seedProjectFixture();
+    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>88_000)throw Error('Synthetic preview is too large');}
+    const {thumbnail}=JSON.parse(raw);
+    const tabId='native-project-browser';
+    projectPreviewReads=0;
+    projectPreviewPageLoadBaseline=browserVisits.get('/browser/one')||0;
+    app.projectTabThumbnail=async tab=>{
+      if(tab.id!==tabId)return null;
+      projectPreviewReads++;
+      return {...tab,thumbnail};
+    };
+    for(const device of app.remote.config.devices)if(!device.scope)app.remote.setProjectTabPreviewAccess(device.id,true);
+    res.end(JSON.stringify({projectId,tabId,hostId:app.remote.config.hostId}));return;
+  }
+  if(req.url==='/project-preview-fixture'&&req.method==='GET'){
+    res.end(JSON.stringify({reads:projectPreviewReads,pageLoads:(browserVisits.get('/browser/one')||0)-projectPreviewPageLoadBaseline}));return;
   }
   if(req.url.startsWith('/native-app')) {
     res.setHeader('Content-Type','application/json');
@@ -269,6 +335,10 @@ const fixture = http.createServer(async (req, res) => {
 
   if(req.url==='/browser/downloads'){res.writeHead(200,{'Content-Type':'text/html'});res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><h1>Native downloads fixture</h1><a download href="/browser/download-file">Download native fixture</a>');return;}
   if(req.url==='/browser/download-file'){const body=Buffer.from('Native WKDownload fixture');res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="native-fixture.txt"','Content-Length':body.length});res.end(body);return;}
+  if (req.url.startsWith('/browser/thumbnail-redirect?')) {
+    res.writeHead(302, {Location:'/browser/phone-preview?'+new URL(req.url,fixtureHTTPOrigin).searchParams.toString()});
+    res.end();return;
+  }
   if (req.url.startsWith('/browser/phone-preview')) {
     res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
     res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,user-scalable=yes"><title>Proteus phone browser rehearsal</title>${req.url.includes('nested=1')?'<style>html,body{height:100%;overflow:hidden;margin:0!important}.nested-scroll{height:100%;overflow:auto;padding:24px;box-sizing:border-box}</style>':''}<style>body{font:17px/1.65 system-ui;margin:24px;color:#e7eee5;background:#121a15}h1{font-size:28px;font-weight:600}a{color:#bedc93}p{margin:22px 0}</style><main class="nested-scroll"><h1>Proteus browser rehearsal</h1><p>Synthetic page for native scrolling, full URLs, page search and double-tap controls.</p><a href="/browser/two">Next browser page</a>${Array.from({length:24},(_,index)=>`<h2>Reading section ${index+1}</h2><p>This is disposable fixture content. Scroll the page and double tap to hide or restore the top controls. The browser navigation stays at the bottom.</p>`).join('')}</main>`);return;

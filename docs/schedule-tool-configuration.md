@@ -1,5 +1,15 @@
 # Schedule tool configuration
 
+## Create a paused schedule
+
+Use `computers` to resolve the owner, then `create-paused` with that `hostId`, a
+stable UUID `operationId`, and `changes.name`. The other supported creation
+fields are `prompt`, `cron`, `timezone`, `misfire`, `provider`, `model`, and its
+turn options. Proteus uses the owner's default workspace and shows the exact
+draft for the owner to approve. The schedule starts paused. The requesting chat
+can read that schedule and see later edits. Test, enable and edit require their
+own schedule scope. Reuse the same operation ID and arguments after interruption.
+
 ## Request a reset of saved workflow access
 
 In an ordinary chat on the owning computer, use `review-access` with the exact

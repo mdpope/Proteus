@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { atomicJSON, readJSON } from '../../shared/files.js';
 import { RemoteCommandJournal } from '../remote/remote-command-journal.js';
 
-const types = new Set(['chat.completed', 'review.required', 'schedule.completed', 'device.added', 'device.reconnected', 'browser.issue','website.notification','schedule.error','life.answer']);
+const types = new Set(['chat.completed', 'review.required', 'schedule.completed', 'device.added', 'device.reconnected', 'browser.issue','website.notification','schedule.error','life.answer','instant-message']);
 const sharedLogTypes=new Set(['chat.queued','chat.running','chat.awaiting_input','chat.completed','chat.failed','chat.cancelled','chat.interrupted','chat.deleted','transport.online','transport.offline','transport.device_added','browser.open','browser.unload','app.started','app.stopping','api.failed']);
 const limits = { notifications: 1000, outbox: 500 };
 export function safeLog(value, limit = 1000) {
@@ -66,7 +66,7 @@ export class ActivityStore extends EventEmitter {
   async logDetail(id) { await this.logTail; if(this.logFailure)throw this.logFailure; return this.logClient.request('detail',id); }
   preferences(value) {
     for (const [key, enabled] of Object.entries(value || {})) {
-      if ((!types.has(key) && !['systemEnabled','quietMode','inAppEnabled','forwardWebsiteNotifications'].includes(key)) || typeof enabled !== 'boolean') throw new Error('Choose valid notification preferences.');
+      if ((!types.has(key) && !['systemEnabled','quietMode','inAppEnabled','forwardWebsiteNotifications','instant-message-sound'].includes(key)) || typeof enabled !== 'boolean') throw new Error('Choose valid notification preferences.');
     }
     Object.assign(this.data.preferences, value); this.save(); return this.notifications();
   }
@@ -109,6 +109,12 @@ export class ActivityStore extends EventEmitter {
     this.data.notifications.push(item);this.data.notifications=this.data.notifications.slice(-limits.notifications);this.save();this.emit('notification',item);
     if(this.data.preferences.forwardWebsiteNotifications===true&&this.data.preferences[value.type]!==false)this.queue('notifications',portableWebsiteNotification(item));
     return item;
+  }
+  instantMessage(detail){
+    const identity=this.identity();if(!identity||identity.accountId!==detail.accountId)throw Error('Life account changed.');
+    const previous=this.data.notifications.find(item=>item.type==='instant-message'&&item.destination?.accountId===detail.accountId&&item.destination?.messageId===detail.messageId);if(previous)return previous;
+    const item={id:randomUUID(),type:'instant-message',title:'Instant Messages',body:'New message',destination:{kind:'instant-message',accountId:detail.accountId,conversationId:detail.conversationId,messageId:detail.messageId,parentId:detail.parentId||null},createdAt:this.clock().toISOString(),silent:this.data.preferences.inAppEnabled===false||this.data.preferences['instant-message']===false};
+    this.data.notifications.push(item);this.data.notifications=this.data.notifications.slice(-limits.notifications);this.save();this.emit('notification',item);return item;
   }
   log(level, event, message, extra = {}) {
     if (!['info', 'warning', 'error'].includes(level) || !/^[a-z][a-z0-9_.-]{0,79}$/.test(event || '')) throw new Error('Invalid log event.');

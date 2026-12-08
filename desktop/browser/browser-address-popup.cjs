@@ -27,4 +27,5 @@ function updateAddressPopup(parent,value,{valid,choose}){
  const area=screen.getDisplayMatching(parent.getBounds()).workArea,bounds=parent.getContentBounds(),width=Math.max(180,Math.min(Number(value.width)||600,area.width-16)),height=Math.min(360,Math.max(40,items.length*67),area.height-24);
  state.popup.setBounds({x:Math.round(Math.max(area.x+4,Math.min(bounds.x+(Number(value.x)||0),area.x+area.width-width-4))),y:Math.round(Math.max(area.y+4,Math.min(bounds.y+(Number(value.y)||0),area.y+area.height-height-4))),width:Math.round(width),height:Math.round(height)});state.send();
 }
-module.exports={updateAddressPopup};
+const addressHistoryVisible=parent=>!!popups.get(parent);
+module.exports={updateAddressPopup,addressHistoryVisible};

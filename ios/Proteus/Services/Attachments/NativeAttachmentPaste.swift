@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 /// clipboard materialization and privacy prompts off the application's event loop.
 @MainActor enum NativeAttachmentPaste {
     enum Item: Sendable { case file(URL); case image(Data) }
+    static func supports(_ provider: NSItemProvider) -> Bool {
+        provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) || provider.canLoadObject(ofClass: UIImage.self)
+    }
     static func read(limit: Int = 4, receive: @escaping @MainActor (Result<Item, Error>) -> Void) {
         load(providers: UIPasteboard.general.itemProviders, limit: limit, receive: receive)
     }

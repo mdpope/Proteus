@@ -100,7 +100,21 @@ class LifeReminders
 
     public function read(User $user, array $query): array
     {
-        $v = Validator::make($query, ['id' => 'sometimes|uuid', 'listId' => 'sometimes|uuid', 'workspaceId' => 'sometimes|string|max:128', 'projectId' => 'sometimes|string|max:128', 'since' => 'sometimes|integer|min:0', 'page' => 'sometimes|integer|between:1,100000', 'sort' => 'sometimes|in:due,created,list,title', 'completed' => 'sometimes|in:all,open,completed', 'deleted' => 'sometimes|boolean', 'search' => 'nullable|string|max:200'])->validate();
+        $v = Validator::make($query, [
+            'id' => 'sometimes|uuid',
+            'listId' => 'sometimes|uuid',
+            'workspaceId' => 'sometimes|string|max:128',
+            'projectId' => 'sometimes|string|max:128',
+            'since' => 'sometimes|integer|min:0',
+            'page' => 'sometimes|integer|between:1,100000',
+            'sort' => 'sometimes|in:due,created,list,title',
+            'direction' => 'sometimes|in:asc,desc',
+            'statuses' => 'sometimes|array|max:3',
+            'statuses.*' => 'in:open,completed,deleted|distinct',
+            'completed' => 'sometimes|in:all,open,completed',
+            'deleted' => 'sometimes|boolean',
+            'search' => 'nullable|string|max:200',
+        ])->validate();
 
         // Account lock provides a consistent snapshot/cursor and exactly one Inbox.
         return DB::transaction(function () use ($user, $v) {
@@ -120,7 +134,26 @@ class LifeReminders
                 return $base + ['record' => $this->project($this->rows($user)->where('id', $v['id'])->firstOrFail())];
             }
             $rows = $this->rows($user);
-            ($v['deleted'] ?? false) ? $rows->whereNotNull('deleted_at') : $rows->whereNull('deleted_at');
+            if (isset($v['statuses'])) {
+                $statuses = $v['statuses'];
+                $rows->where(function ($status) use ($statuses) {
+                    $status->whereRaw('1 = 0');
+                    if (in_array('open', $statuses, true)) {
+                        $status->orWhere(fn ($open) => $open->whereNull('deleted_at')->whereNull('completed_at'));
+                    }
+                    if (in_array('completed', $statuses, true)) {
+                        $status->orWhere(fn ($completed) => $completed->whereNull('deleted_at')->whereNotNull('completed_at'));
+                    }
+                    if (in_array('deleted', $statuses, true)) {
+                        $status->orWhereNotNull('deleted_at');
+                    }
+                });
+            } else {
+                ($v['deleted'] ?? false) ? $rows->whereNotNull('deleted_at') : $rows->whereNull('deleted_at');
+                if (($v['completed'] ?? 'open') !== 'all') {
+                    ($v['completed'] ?? 'open') === 'completed' ? $rows->whereNotNull('completed_at') : $rows->whereNull('completed_at');
+                }
+            }
             if (isset($v['workspaceId'])) {
                 $rows->where('workspace_id', $v['workspaceId']);
             }
@@ -131,19 +164,17 @@ class LifeReminders
                 $this->rows($user, true)->where('id', $v['listId'])->whereNull('deleted_at')->firstOrFail();
                 $rows->where('list_id', $v['listId']);
             }
-            if (($v['completed'] ?? 'open') !== 'all') {
-                ($v['completed'] ?? 'open') === 'completed' ? $rows->whereNotNull('completed_at') : $rows->whereNull('completed_at');
-            }
             if (! empty($v['search'])) {
                 $rows->where('title', 'like', '%'.$v['search'].'%');
             }
             $sort = $v['sort'] ?? 'due';
+            $direction = $v['direction'] ?? 'asc';
             if ($sort === 'due') {
-                $rows->orderByRaw('CASE WHEN due_date IS NULL AND due_at IS NULL THEN 1 ELSE 0 END')->orderByRaw('COALESCE(due_date, due_at)');
+                $rows->orderByRaw('CASE WHEN due_date IS NULL AND due_at IS NULL THEN 1 ELSE 0 END')->orderByRaw('COALESCE(due_date, due_at) '.$direction);
             } elseif ($sort === 'list') {
-                $rows->orderByRaw('(SELECT name FROM life_reminder_lists WHERE life_reminder_lists.id = life_reminders.list_id)');
+                $rows->orderByRaw('(SELECT name FROM life_reminder_lists WHERE life_reminder_lists.id = life_reminders.list_id) '.$direction);
             } else {
-                $rows->orderBy(['created' => 'created_at', 'title' => 'title'][$sort]);
+                $rows->orderBy(['created' => 'created_at', 'title' => 'title'][$sort], $direction);
             }
             $total = (clone $rows)->count();
 

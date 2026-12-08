@@ -29,10 +29,11 @@ function updateStatus(view){
  const {session,host,tab}=view;
  const share=host.querySelector('[data-terminal-share]');
  if(share){
-  const enabled=!tab.hostId&&session?.agentShared===true;
+  const enabled=!view.failure&&session?.status==='running'&&session?.agentShared===true;
+  const remoteLabel=view.failure||typeof session?.agentShared!=='boolean'?'Agent sharing status unavailable':enabled?'Terminal shared with agents':'Terminal not shared with agents';
   share.setAttribute('aria-pressed',String(enabled));
-  share.setAttribute('aria-label',tab.hostId?'Agent sharing managed on the owning computer':enabled?'Stop sharing terminal with agents':'Share terminal with agents');
-  share.title=tab.hostId?'Manage agent sharing on the owning computer':enabled?'Stop agent access to this shell':'Allow agents to read saved output and type commands with this shell’s OS permissions';
+  share.setAttribute('aria-label',tab.hostId?remoteLabel:enabled?'Stop sharing terminal with agents':'Share terminal with agents');
+  share.title=tab.hostId?remoteLabel+'. Manage agent sharing on the owning computer.':enabled?'Stop agent access to this shell':'Allow agents to read saved output and type commands with this shell’s OS permissions';
   share.disabled=!!tab.hostId||session?.status!=='running';
  }
  host.querySelector('[data-terminal-profile-name]').textContent=session?.name||'Terminal';
@@ -43,6 +44,14 @@ function updateStatus(view){
   view.failure||(!session?'Connecting…':session.status==='running'?'':session.persistence==='tmux'&&!tab.hostId&&session.status!=='ended'?'tmux viewer detached':'Shell ended'+(session.exitCode!=null?' · exit '+session.exitCode:''))].filter(Boolean);
  status.textContent=parts.join(' · ');status.title=status.textContent;
  host.querySelector('[data-terminal-resume]').hidden=!!tab.hostId||!session||session.status==='running';
+ // Private setup shells stay on this screen only: no agent sharing, saved transcript, history or restart.
+ const privateSession=!!(session?.private||tab.privateSession);
+ host.classList?.toggle('terminal-private',privateSession);
+ if(privateSession){
+  for(const selector of ['[data-terminal-share]','[data-terminal-save]','[data-terminal-history]','[data-terminal-resume]','[data-terminal-end]'])host.querySelector(selector)?.setAttribute('hidden','');
+  status.textContent=['Private to this Mac · not shared with agents, chats, transcripts or logs',view.failure?'This private session has ended. Close this tab.':session?.status&&session.status!=='running'?'Finished'+(session.exitCode!=null?' · exit '+session.exitCode:''):''].filter(Boolean).join(' · ');
+  status.title=status.textContent;
+ }
  host.querySelector('[data-terminal-end]').hidden=!!tab.hostId||session?.persistence!=='tmux'||session?.status==='ended';
 }
 function saveTranscript(view){
@@ -114,7 +123,7 @@ export function renderTerminal(tab,container=document.querySelector('#main')){
  title.onkeydown=event=>{if(event.key==='Enter'&&!event.isComposing){event.preventDefault();title.blur();focusTerminal(view);}};
  views.set(tab.id,view);container.replaceChildren(host);
  host.querySelector('[data-terminal-retry]').onclick=()=>{disposeTerminalUi(tab.id);renderTerminal(tab,container);};
- host.querySelector('[data-terminal-share]').onclick=act(async()=>{
+ if(!tab.hostId)host.querySelector('[data-terminal-share]').onclick=act(async()=>{
   const button=host.querySelector('[data-terminal-share]'),enabled=!view.session.agentShared;
   button.disabled=true;
   try{

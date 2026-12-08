@@ -8,8 +8,8 @@ settings:
     SWIFT_VERSION: '5.0'
     TARGETED_DEVICE_FAMILY: '1,2'
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: '0.2.49'
-    PROTEUS_RELEASE_DATE: '2026-11-30'
+    MARKETING_VERSION: '0.2.51'
+    PROTEUS_RELEASE_DATE: '2026-12-02'
     CURRENT_PROJECT_VERSION: '2611.2.1'
 targets:
   ProteusMobile:
@@ -22,7 +22,12 @@ targets:
         buildPhase: resources
       - path: ../desktop/browser/browser-video-preload.cjs
         buildPhase: resources
+      - path: ../public/features/remote-desktop/viewer.js
+        buildPhase: resources
       - path: ../public/markdown
+        type: folder
+        buildPhase: resources
+      - path: ../public/terminal
         type: folder
         buildPhase: resources
     dependencies:

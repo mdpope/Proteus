@@ -3,16 +3,82 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {ScratchStore} from '../src/services/scratchpad/scratch-store.js';
 import {recoverScratchPath} from '../src/services/scratchpad/scratch-path-migration.js';
 
 function fixture(t) {
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'proteus-scratch-test-')),root=path.join(directory,'Scratchpad'),home=path.join(directory,'index');fs.mkdirSync(root);
- const store=new ScratchStore({root,home});store.setup();t.after(()=>{store.close();fs.rmSync(directory,{recursive:true,force:true});});
+ const stores=[];
+ const openStore=()=>{
+  const store=new ScratchStore({root,home});
+  stores.push(store);
+  return store;
+ };
+ t.after(()=>{
+  for(const store of stores.reverse())store.close();
+  fs.rmSync(directory,{recursive:true,force:true});
+ });
+ const store=openStore();store.setup();
  const create=(args={})=>store.mutate({action:'create',operationId:randomUUID(),title:'Draft',body:'# Notes\n',association:{workspaceId:'workspace-a',projectId:'project-a',workspaceName:'Personal',projectName:'Project A'},...args});
- return {store,root,home,directory,create};
+ return {store,root,home,directory,create,openStore};
 }
+test('trash keeps the exact source filename and safely restores after a restart and collision',t=>{
+ const f=fixture(t),note=f.create({title:'A title'}),custom='Personal/Project A/different filename.md';
+ fs.renameSync(path.join(f.root,note.relative),path.join(f.root,custom));assert.deepEqual(f.store.sync().errors,[]);
+ const current=f.store.read({id:note.id}),deleted=f.store.mutate({action:'delete',id:note.id,expectedRevision:current.revision,operationId:randomUUID()});
+ assert.match(fs.readFileSync(path.join(f.root,deleted.relative),'utf8'),/original_path: Personal\/Project A\/different filename\.md/);
+ assert.equal(f.store.tree().items.find(row=>row.scratchId===note.id).originalPath,custom);
+ const other=f.openStore();
+ fs.writeFileSync(path.join(f.root,custom),'Existing file');
+ const association={workspaceId:'workspace-a',projectId:'project-a',workspaceName:'Personal',projectName:'Project A'};
+ assert.throws(()=>other.mutate({action:'restore',id:note.id,expectedRevision:deleted.revision,operationId:randomUUID(),association}),/already exists/);
+ assert.equal(fs.readFileSync(path.join(f.root,custom),'utf8'),'Existing file');assert.ok(fs.existsSync(path.join(f.root,deleted.relative)));
+ const replacement='Personal/Project A/recovered.md',operationId=randomUUID();
+ const restored=other.mutate({action:'restore',id:note.id,expectedRevision:deleted.revision,operationId,association,path:replacement});
+ assert.equal(restored.relative,replacement);assert.equal(restored.id,note.id);assert.equal(other.read({id:note.id}).body,'# Notes\n');
+ assert.doesNotMatch(other.read({id:note.id}).text,/original_path:/);assert.equal(other.mutate({action:'restore',id:note.id,expectedRevision:deleted.revision,operationId,association,path:replacement}).id,note.id);
+ const again=other.mutate({action:'delete',id:note.id,expectedRevision:restored.revision,operationId:randomUUID()});
+ assert.equal(other.tree().items.find(row=>row.scratchId===note.id).originalPath,replacement);assert.ok(again.deleted);
+ const link=fs.linkSync;try{fs.linkSync=()=>{const error=Error('hard links unavailable');error.code='ENOTSUP';throw error;};assert.equal(other.mutate({action:'restore',id:note.id,expectedRevision:again.revision,operationId:randomUUID(),association}).relative,replacement);}finally{fs.linkSync=link;}
+});
+test('restore rejects traversal, missing folders and paths in a different registered scope',t=>{
+ const f=fixture(t),note=f.create(),deleted=f.store.mutate({action:'delete',id:note.id,expectedRevision:note.revision,operationId:randomUUID()});
+ f.create({association:{workspaceId:'workspace-b',workspaceName:'Other',projectId:'project-b',projectName:'Project B'}});
+ const association={workspaceId:'workspace-a',projectId:'project-a',workspaceName:'Personal',projectName:'Project A'};
+ for(const target of ['../escape.md','.trash/hidden.md','Personal/Project A/missing/file.md','Other/Project B/file.md'])assert.throws(()=>f.store.mutate({action:'restore',id:note.id,expectedRevision:deleted.revision,operationId:randomUUID(),association,path:target}));
+ assert.ok(fs.existsSync(path.join(f.root,deleted.relative)));
+});
+test('a destination claimed during restore keeps both files and permits a new choice',t=>{
+ const f=fixture(t),note=f.create(),deleted=f.store.mutate({action:'delete',id:note.id,expectedRevision:note.revision,operationId:randomUUID()});
+ const association={workspaceId:'workspace-a',projectId:'project-a',workspaceName:'Personal',projectName:'Project A'},operationId=randomUUID(),link=fs.linkSync;
+ try{fs.linkSync=(source,destination)=>{fs.writeFileSync(destination,'Racing file');return link(source,destination);};assert.throws(()=>f.store.mutate({action:'restore',id:note.id,expectedRevision:deleted.revision,operationId,association}),error=>error.code==='SCRATCH_REJECTED');}finally{fs.linkSync=link;}
+ assert.equal(fs.readFileSync(path.join(f.root,note.relative),'utf8'),'Racing file');assert.ok(fs.existsSync(path.join(f.root,deleted.relative)));assert.equal(f.store.db.prepare('SELECT 1 FROM operations WHERE id=?').get(operationId),undefined);
+ const restored=f.store.mutate({action:'restore',id:note.id,expectedRevision:deleted.revision,operationId:randomUUID(),association,path:'Personal/Project A/Safe.md'});assert.equal(restored.relative,'Personal/Project A/Safe.md');
+});
+test('legacy trash uses a matching deletion receipt or asks for an explicit destination',t=>{
+ const f=fixture(t),note=f.create(),deleted=f.store.mutate({action:'delete',id:note.id,expectedRevision:note.revision,operationId:randomUUID()});
+ const file=path.join(f.root,deleted.relative),legacy=fs.readFileSync(file,'utf8').replace(/^original_path:.*\n/m,'');fs.writeFileSync(file,legacy);
+ const revision=createHash('sha256').update(legacy).digest('hex');f.store.db.prepare('UPDATE scratches SET revision=? WHERE id=?').run(revision,note.id);
+ assert.equal(f.store.tree().items.find(row=>row.scratchId===note.id).originalPath,null);
+ const association={workspaceId:'workspace-a',projectId:'project-a',workspaceName:'Personal',projectName:'Project A'};
+ assert.throws(()=>f.store.mutate({action:'restore',id:note.id,expectedRevision:revision,association,operationId:randomUUID()}),/Choose a destination/);
+ f.store.db.prepare('INSERT INTO operations VALUES(?,?,?,?,?)').run(randomUUID(),'legacy','complete',null,JSON.stringify({id:note.id,deleted:1,oldRelative:note.relative}));
+ assert.equal(f.store.tree().items.find(row=>row.scratchId===note.id).originalPath,note.relative);
+ assert.equal(f.store.mutate({action:'restore',id:note.id,expectedRevision:revision,association,operationId:randomUUID()}).relative,note.relative);
+});
+test('trashed scratch restores after a cold store restart and follows a later move',t=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'scratch-restart-')),root=path.join(directory,'Scratchpad'),home=path.join(directory,'index');fs.mkdirSync(root);t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+ const first=new ScratchStore({root,home});first.setup();const alpha={workspaceId:'w',projectId:'a',workspaceName:'Workspace',projectName:'Alpha'},beta={workspaceId:'w',projectId:'b',workspaceName:'Workspace',projectName:'Beta'};
+ const note=first.mutate({action:'create',operationId:randomUUID(),title:'Portable',body:'Original body',association:alpha});const deleted=first.mutate({action:'delete',id:note.id,expectedRevision:note.revision,operationId:randomUUID()});first.close();
+ const second=new ScratchStore({root,home});try{
+  assert.equal(second.tree({associations:[alpha,beta]}).items.find(row=>row.scratchId===note.id).originalPath,note.relative);
+  const restored=second.mutate({action:'restore',id:note.id,expectedRevision:deleted.revision,operationId:randomUUID(),association:alpha});assert.equal(restored.relative,note.relative);assert.equal(second.read({id:note.id}).body,'Original body');
+  const moved=second.mutate({action:'move',id:note.id,expectedRevision:restored.revision,operationId:randomUUID(),association:beta});const deletedAgain=second.mutate({action:'delete',id:note.id,expectedRevision:moved.revision,operationId:randomUUID()});
+  assert.equal(second.tree({associations:[alpha,beta]}).items.find(row=>row.scratchId===note.id).originalPath,moved.relative);
+  assert.equal(second.mutate({action:'restore',id:note.id,expectedRevision:deletedAgain.revision,operationId:randomUUID(),association:beta}).relative,moved.relative);
+ }finally{second.close();}
+});
 test('workspace filtering includes its projects and searches filename and custom frontmatter',t=>{
  const f=fixture(t);const a=f.create({title:'Alpha'});f.create({title:'Other',association:{workspaceId:'elsewhere'}});
  const file=path.join(f.root,a.relative);fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace('title: Alpha','title: Alpha\ntags: [research, telescope]'));

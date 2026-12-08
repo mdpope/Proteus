@@ -67,7 +67,7 @@ test('relay byte and packet budgets reset at a bounded window and treat directio
 });
 test('the minimal Docker relay file layout imports without an application source tree',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'proteus-relay-package-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
- fs.copyFileSync(new URL('../relay/server.js',import.meta.url),path.join(root,'server.mjs'));for(const file of ['transport.mjs','release-bulk.mjs']) fs.copyFileSync(new URL('../relay/'+file,import.meta.url),path.join(root,file));fs.symlinkSync(fileURLToPath(new URL('../node_modules',import.meta.url)),path.join(root,'node_modules'));
+ fs.copyFileSync(new URL('../relay/server.js',import.meta.url),path.join(root,'server.mjs'));for(const file of ['transport.mjs','release-bulk.mjs','instant-messages.mjs','account-admission.mjs']) fs.copyFileSync(new URL('../relay/'+file,import.meta.url),path.join(root,file));fs.symlinkSync(fileURLToPath(new URL('../node_modules',import.meta.url)),path.join(root,'node_modules'));
  assert.equal(execFileSync(process.execPath,['--input-type=module','-e',`const module=await import(${JSON.stringify(pathToFileURL(path.join(root,'server.mjs')).href)});process.stdout.write(typeof module.startRelay);`],{encoding:'utf8'}),'function');
 });
 

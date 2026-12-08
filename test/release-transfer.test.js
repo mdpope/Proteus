@@ -8,6 +8,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
   prepareTransfer,
+  prepareOwnerReceive,
   ReleaseTransfers,
   exportTransfer,
   receivedSource
@@ -30,6 +31,16 @@ async function fixture(t) {
     device: randomUUID()
   };
 }
+test('owner prepares a pinned receive ticket using an authorized unique pairing', async t => {
+  const {a,device}=await fixture(t),store=new ReleaseTransfers(a),pin={transferId:randomUUID(),version:'0.2.50',sourceCommit:'a'.repeat(40),kind:'source-bundle',bytes:3,sha256:sha(Buffer.from('abc'))};
+  const devices=[{id:device,name:'Controller',releaseAccess:true}];
+  const result=await prepareOwnerReceive(store,devices,{peerName:'Controller',pin});
+  assert.equal(result.peer.id,device);assert.equal(result.offset,0);assert.equal(result.direction,'receive');
+  assert.deepEqual(await prepareOwnerReceive(store,devices,{peerId:device,pin}),result);
+  await assert.rejects(prepareOwnerReceive(store,[...devices,{id:randomUUID(),name:'Controller',releaseAccess:true}],{peerName:'Controller',pin}),/uniquely/);
+  await assert.rejects(prepareOwnerReceive(store,[{...devices[0],releaseAccess:false}],{peerId:device,pin}),/Enable release/);
+  await assert.rejects(prepareOwnerReceive(store,devices,{peerId:device,pin:{...pin,bytes:4}}),/different binding/);
+});
 test('one authenticated connection pushes source and pulls native bytes, resuming an uncertain acknowledgement', async (t) => {
   const { root, a, b, host, device } = await fixture(t);
   const intervals = [];

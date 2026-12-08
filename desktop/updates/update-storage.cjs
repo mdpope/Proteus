@@ -39,7 +39,7 @@ function copyRecovery(source,destination,{manifestFile,expectedHash,recoveryCach
    try{
     if(mode==='link')fs.symlinkSync(hash,temporary);
     else {
-     fs.copyFileSync(original,temporary);
+     fs.copyFileSync(original,temporary,fs.constants.COPYFILE_FICLONE);
      // Windows FlushFileBuffers requires a writable handle, including when the
      // source was read-only. Restore its mode before verifying the snapshot.
      fs.chmodSync(temporary,0o600);const fd=fs.openSync(temporary,'r+');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}fs.chmodSync(temporary,mode);

@@ -20,4 +20,8 @@ test('the release builder gives custody tests a private temp outside checkout an
  const fixture=releaseTestTemp(root);assert.equal(path.dirname(fixture),fs.realpathSync(root));assert.ok(hasPrivatePermissions(fixture));
  const checkout=path.join(root,'checkout'),nested=path.join(checkout,'work');fs.mkdirSync(nested,{recursive:true});fs.writeFileSync(path.join(checkout,'.git'),'fixture');
  assert.throws(()=>releaseTestTemp(nested),/outside every Git checkout/);assert.deepEqual(fs.readdirSync(nested),[]);
+ const fallback=releaseTestTemp(undefined,{defaultParent:nested,alternateParent:root});
+ assert.equal(path.dirname(fallback),fs.realpathSync(root));assert.ok(hasPrivatePermissions(fallback));
+ assert.throws(()=>releaseTestTemp(nested,{defaultParent:root,alternateParent:root}),/outside every Git checkout/);
+ assert.throws(()=>releaseTestTemp(undefined,{defaultParent:nested,alternateParent:checkout}),/outside every Git checkout/);
 });

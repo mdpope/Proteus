@@ -97,3 +97,4 @@ body #chat-subtabs .preview-fixed-tabs>button.selected{
 .feature-workspace-tabs .life-section-icon{display:block}
 .navchild[data-life-section]{display:flex;align-items:center;gap:7px}
 .navchild[data-life-section] .life-section-icon{flex:none}
+.chat-subtab-list.drop-project { box-shadow: inset 0 -2px var(--accent); }

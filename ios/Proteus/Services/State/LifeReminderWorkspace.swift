@@ -27,6 +27,7 @@ import Combine
     @Published var completed = "open"
     @Published var statuses: Set<String> = ["open"]
     @Published var sort = "due"
+    @Published var direction = "asc"
     @Published var deleted = false
     @Published var page = 1
     @Published var pending: (String, [String: JSON], String)?
@@ -83,6 +84,6 @@ import Combine
         if id != oldID { drafts[id] = drafts.removeValue(forKey: oldID) }
         selected = id
     }
-    func clear() { workbenches = [:]; tabs = []; drafts = [:]; selected = "master"; listID = ""; completed = "open"; statuses = ["open"]; sort = "due"; deleted = false; page = 1; pending = nil }
+    func clear() { workbenches = [:]; tabs = []; drafts = [:]; selected = "master"; listID = ""; completed = "open"; statuses = ["open"]; sort = "due"; direction = "asc"; deleted = false; page = 1; pending = nil }
 }
 

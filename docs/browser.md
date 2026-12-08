@@ -1,3 +1,32 @@
+## Thumbnails for inactive agent tabs
+
+Proteus captures a preview after an agent loads a browser tab that the user has not selected.
+Chromium paints the page viewport in the background, preserving the selected tab and keyboard
+focus. Tab Overview reads the local thumbnail cache. The preview remains available after unload.
+An initially unloaded tab gets a preview after an agent loads its page. Private browsing,
+authentication pages and user-hidden tabs are excluded from background capture.
+
+Opening a project on iPhone or iPad fills missing Tab Overview previews in the background.
+Enable **Share project tab previews** for the paired device in the desktop's Computer
+Connections settings. The phone or tablet asks for small batches of screenshots the owner
+already saved for the project's visible browser tabs. Requests leave the pages unloaded and
+reuse the tab's local preview when one is available. The owner checks the tab, profile, and
+current address before sending an image. Private browsing, sign-in URLs and hidden tabs are
+excluded. Turning off sharing stops further transfers.
+
+After you view a page locally, its preview can remain available when you switch tabs or the
+phone unloads the page to free memory. A page with no saved desktop or local preview shows a
+placeholder.
+
+## Agent access to browsing history
+
+Use `proteus_browser_history` to request an exact profile and time range or a single tab's
+saved Back and Forward entries. The owner asks for explicit approval of each bounded request.
+Standard page observations omit saved history, and the native control broker withholds
+observations of the History surface, address suggestions and the history menu. A shared page
+continues to show its current address. Opening history for a tab leaves the tab unloaded when
+it was unloaded.
+
 ## Recovery when a desktop browser page disappears
 
 If Chromium closes a browser page unexpectedly, Proteus keeps the tab unloaded with its last
@@ -8,6 +37,11 @@ the owner. The owner must accept Close before the local view is removed.
 Use **Copy tab ID** in the tab menu to inspect a particular window view. The tabs inventory
 accepts that ID and reports the owning window and saved project or workspace tab identity when
 available.
+
+## FedEx sign-in
+
+FedEx sign-in can load its first-party security script through Proteus content filtering.
+The exception applies to that script on the `www.fedex.com` sign-in page.
 
 ## Desktop DNS settings
 
@@ -28,10 +62,25 @@ display. The browser permission and Proteus system notification delivery use sep
 
 ## Fox News Admiral filtering (N11-71)
 
-A bundled publisher-scoped rule blocks the observed Admiral engage loader script on Fox News.
-It is independent of the downloaded filter cache, retains article scripts and detector bait,
-and follows existing profile/site protection controls. Synthetic request-pipeline acceptance
-does not establish removal of every live prompt or coverage of future vendor domain changes.
+A bundled rule blocks the observed Fox News Admiral loaders on `woodstockcustom.com`,
+`succeedscene.com` and `doeeyeddear.com`. Article scripts and the `/openads/img/admr.js`
+detector bait follow ordinary filtering. On `foxnews.com` and `www.foxnews.com`, the page rule
+also hides the Admiral wall and the separate ad-block notice using their behavior and copy.
+It clears the wall’s paired inline scroll locks when the wall is present and no ordinary dialog
+or full-page cover needs the lock. The rule runs on each visit and handles prompts added later.
+The profile's blocking switch and site exceptions control both parts of the rule.
+
+### Hide a page element
+
+Right-click the element and choose **Block this element** near **Inspect Element**. On a linked ad
+or image, the action captures the element and leaves the page in place. When Lookup is available
+for a link, it appears in its own section below the link-opening actions. The preview highlights the matches and
+shows their count. Use **Select enclosing element** or **Select inner element** to refine it.
+**Hide once** applies to the current page. **Save for this site** applies to future visits in that
+browser profile and site. Both can be reversed with **Undo element block** in the page menu.
+Rules created inside an embedded frame also bind to its origin.
+Incognito supports temporary hiding. Open **Browser Preferences → Content Filtering** to refresh
+Ghostery lists or enable, disable and remove saved element rules for the selected profile.
 
 ## Workspace close and audible pages (N11-40)
 
@@ -187,6 +236,11 @@ load it. It remains window-local and is excluded from shared project descriptors
 WebAudio/page-notification rehearsal verifies menu actions, indicator position, sound intent,
 unload behavior and saved state. It does not claim audible output was heard or live Slack tested.
 
+Browser audio indicators follow each window’s live tabs. Closing a tab silences its page
+before disposing of the renderer. A pending reload of a closed tab cannot reopen it, and a
+duplicate runtime ID cannot replace another window’s live page. Saved tabs remain available
+from their owning windows after restart.
+
 ## Nov 2 — clarified mobile navigation review
 
 Window app tabs stay local. iPhone lists them in its sidebar with an app-tab overview;
@@ -265,6 +319,8 @@ configuration. Retry uses the original scheme and address.
 Teams HTTPS destinations on `teams.microsoft.com`, `teams.cloud.microsoft` and their subdomains
 use the regular Chromium user agent in default site mode, including when Microsoft redirects
 between the two hosts after sign-in. The explicit mobile preference stays available per profile.
+When a website's sign-in requires another browser, **Open site in system browser** in the Page
+menu opens its origin. Start sign-in there from the site's home page.
 Inactive pages can continue navigating. Their popups open in background tabs and input focus
 stays in the current browser or Proteus surface.
 
@@ -771,6 +827,10 @@ alone cannot place shell HTML above it. Compact popup clients now use a sandboxe
 above the website, including Ghostery and tab menus. Inline New chat removes another modal path.
 Large remaining shell dialogs still use the legacy hide behavior; a general native overlay surface
 is a possible later change, not a current requirement to rewrite the browser engine.
+
+Search Proteus uses a transparent native child above the browser surface. The selected website
+remains live while search has keyboard focus. Use the native overlay or an existing native
+popup for new controls that overlap browser content.
 
 Page scale persists in private browser-sites storage by hashed account-owned partition and
 registrable domain, with private suffix boundaries. It applies across paths/subdomains/schemes,
@@ -1812,6 +1872,10 @@ traversal. Browser snapshots wait for scrolling/deceleration/zoom to stop and co
 encoding, writes and retention run on a serial utility queue. Current acceptance is in the ledger.
 
 ## Browser page scale
+
+On iPhone and iPad, a new tab starts at 100%, including a new tab for a site already open elsewhere.
+The More menu changes only the selected tab. Its scale is retained with that tab on this device.
+The percentage button resets it to 100%. Earlier site-wide mobile values are no longer applied.
 
 The desktop browser … menu includes Page scale with −, its current percentage and +. Clicking
 the percentage resets to 100%. The controls read and change the native website's zoom factor;

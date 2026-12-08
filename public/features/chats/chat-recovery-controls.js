@@ -68,6 +68,17 @@ export function mountChatRecovery(node,entry,run,options){
   else button('Check allowance reset time','allowance-check');
   if(!waiting&&status?.note){const unavailable=document.createElement('p');unavailable.className='note';unavailable.textContent=status.note;controls.append(unavailable);}
   if(pending?.state==='attention'){const attention=document.createElement('p');attention.className='note';attention.textContent=pending.reason;controls.append(attention);}
+  // The preference lives where the limit is reported, and confirms the owner saved it.
+  if(options.setAllowanceAuto){
+   const label=document.createElement('label');label.className='checkbox-row';
+   const box=document.createElement('input');box.type='checkbox';box.dataset.allowanceAutoCard='';box.checked=run.allowanceContinuation?.enabled===true;
+   const saved=document.createElement('span');saved.className='note';saved.setAttribute('role','status');
+   saved.textContent=box.checked?' On · saved on the executing computer':'';
+   label.append(box,' Continue automatically when allowance resets',saved);controls.append(label);
+   box.onchange=async()=>{const value=box.checked;box.disabled=true;saved.textContent=' Saving…';
+    try{await options.setAllowanceAuto(value);}catch(error){box.checked=!value;saved.textContent=' Not saved: '+error.message;options.notify?.(error.message);}
+    finally{if(box.isConnected)box.disabled=false;}};
+  }
  }
  if(state.retry){
   button('Stop retrying','stop-retry');const countdown=document.createElement('span');countdown.className='note';actions.append(countdown);

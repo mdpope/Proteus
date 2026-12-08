@@ -16,8 +16,9 @@ checkout as a working folder for that workspace. Build chats using the saved con
 inherit it. A chat-scoped folder approval applies only to that chat. Keep the owner-managed
 build directory outside all provider working-folder grants. The worker uses a directory per
 operation containing `source`, `artifacts`, `toolchain` and `private-temp`. Its temporary
-environment applies only to the worker's children. The source tests create a disposable
-private child under that temporary directory.
+environment applies only to the worker's children. The source and packaged acceptance suites
+share a disposable private test directory. If the inherited temporary directory sits inside a
+Git checkout, the runner uses a private child of LocalAppData after checking its ancestors.
 
 Before bootstrapping an older builder, check the installed worker's capabilities, its
 installation-bound policy and private permissions, the temporary directory's canonical
@@ -193,6 +194,10 @@ protected key path when signing is authorized. Its receipt distinguishes build,
 acceptance, publication and installation. Native generated assets remain bound
 by the final source fingerprint; signed `sourceCommit` enables reuse of an
 already-published build before compiling again.
+
+If dependency installation or packaging fails, the owner build receipt records the failed
+step and the exit or launch code. It points to the bounded stdout/stderr log in that job's
+private directory. The receipt excludes the command output.
 
 ## Qualification and native control
 

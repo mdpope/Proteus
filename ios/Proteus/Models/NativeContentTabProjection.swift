@@ -2,7 +2,7 @@ import Foundation
 
 struct NativeContentTab: Identifiable, Codable, Equatable {
     let id: String
-    let title: String
+    var title: String
     let kind: String
     let hostID: String?
     var setup: NativeChatSetup? = nil
@@ -10,6 +10,7 @@ struct NativeContentTab: Identifiable, Codable, Equatable {
     var sourceChatID: String? = nil
     var documentID: String? = nil
     var resource: JSON? = nil
+    var iconKind: String { resource?["kind"].string == "workspace-file" ? "workspace-file" : kind }
 }
 
 struct NativeBrowserMembership: Equatable {
@@ -19,6 +20,23 @@ struct NativeBrowserMembership: Equatable {
 }
 
 enum NativeContentTabProjection {
+    /// Match the owner’s metadata merge before deciding whether there is anything to send.
+    static func browserMetadataUpdate(_ local: JSON, owner: JSON) -> JSON? {
+        var update = local.object
+        update["url"] = owner["url"]
+        update["history"] = owner.object["history"]
+        for key in ["hidden", "persist"] where !local[key].bool { update.removeValue(forKey: key) }
+        if owner["openedAt"] != .null { update["openedAt"] = owner["openedAt"] }
+        // The owner accepts recency changes at one-minute granularity.
+        for key in ["lastTouchedAt", "lastActivityAt"] {
+            guard let previous = ProviderAllowance.date(owner[key].string) else { continue }
+            let elapsed = ProviderAllowance.date(local[key].string)?.timeIntervalSince(previous)
+            if (elapsed ?? 0) < 60 { update[key] = owner[key] }
+        }
+        let result = JSON.object(update)
+        return result == owner ? nil : result
+    }
+
     static func successor(afterClosing id: String, in order: [String], survives: (String) -> Bool = { _ in true }) -> String? {
         guard let index = order.firstIndex(of: id) else { return nil }
         return order.dropFirst(index + 1).first(where: survives) ?? order.prefix(index).reversed().first(where: survives)
@@ -27,9 +45,13 @@ enum NativeContentTabProjection {
     static func restored(_ tabs: [NativeContentTab], browserIDs: Set<String>, hosts: Set<String>, account: String) -> [NativeContentTab] {
         tabs.filter { tab in
             if tab.kind == "browser" { return browserIDs.contains(tab.id) }
-            if tab.kind == "reminder" { return tab.resource?["accountID"].string == account }
+            if tab.kind == "remote-desktop" { return tab.resource?["accountID"].string == account && account != "signed-out" }
+            if ["reminder", "instant-message"].contains(tab.kind) { return !account.isEmpty && tab.resource?["accountID"].string == account }
             guard let host = tab.hostID, hosts.contains(host) else { return false }
             if ["scratch", "files"].contains(tab.kind) { return tab.resource?["hostID"].string == host }
+            if tab.kind == "terminal", let saved = tab.resource {
+                return saved["hostID"].string == host && NativeTerminalReference(id: saved["terminalId"].string, title: tab.title) != nil
+            }
             return ["chat", "schedule", "workspace", "chat-setup", "document"].contains(tab.kind)
         }
     }

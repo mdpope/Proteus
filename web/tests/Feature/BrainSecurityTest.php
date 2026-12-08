@@ -66,6 +66,45 @@ class BrainSecurityTest extends TestCase
         $this->postJson('/oauth/register', ['client_name' => 'ChatGPT', 'redirect_uris' => ['https://chatgpt.com/connector_platform/oauth/callback']])->assertCreated()->assertJsonPath('token_endpoint_auth_method', 'none');
     }
 
+    public function test_profile_keeps_the_display_name_and_identity_independent_of_optional_names(): void
+    {
+        $user = $this->owner();
+        $this->signedIn($user)->putJson('/user/profile-information', [
+            'email' => 'changed@example.test',
+            'name' => 'Tess',
+            'given_name' => 'Tess',
+            'family_name' => 'River',
+        ])->assertOk();
+        $user->refresh();
+        $this->assertSame('Tess', $user->name);
+        $this->assertSame('River', $user->family_name);
+
+        $this->putJson('/user/profile-information', ['email' => $user->email, 'name' => 'Tess'])->assertOk();
+        $this->assertSame('River', $user->fresh()->family_name);
+        $this->putJson('/user/profile-information', ['email' => $user->email, 'name' => 'Tess', 'family_name' => ''])->assertOk();
+        $this->assertNull($user->fresh()->family_name);
+        $this->assertSame('Tess', $user->fresh()->given_name);
+    }
+
+    public function test_existing_setup_invitation_can_save_optional_names(): void
+    {
+        $user = $this->owner();
+        $token = str_repeat('a', 64);
+        $user->forceFill(['name' => 'River', 'setup_token_hash' => hash('sha256', $token), 'setup_expires_at' => now()->addHour()])->save();
+        $this->post('/setup', [
+            'token' => $token,
+            'email' => $user->email,
+            'password' => 'Synthetic-New-Password-123',
+            'password_confirmation' => 'Synthetic-New-Password-123',
+            'given_name' => 'River',
+        ])->assertRedirect('/security');
+        $this->assertAuthenticatedAs($user);
+        $this->assertSame('River', $user->fresh()->name);
+        $this->assertSame('River', $user->fresh()->given_name);
+        $this->assertNull($user->fresh()->family_name);
+        $this->assertNull($user->fresh()->setup_token_hash);
+    }
+
     public function test_mcp_challenges_clients_even_without_accept_header(): void
     {
         $this->call('POST', '/mcp', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list']))->assertUnauthorized()->assertHeader('WWW-Authenticate');

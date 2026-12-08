@@ -147,14 +147,45 @@ one-time additive migration, and apply that exact new migration rather than unre
 
 The relay remains an independent supervised Node process/container. Use TLS termination at the
 reverse proxy for `wss://relay.proteus.example`, forwarding websocket upgrade headers and the original
-Origin. Restrict the upstream relay socket to the proxy's reachable private/loopback interface.
+Origin. Forward `Sec-WebSocket-Protocol` on upgrades and keep that request header out of access logs.
+Restrict the upstream relay socket to the proxy's reachable private/loopback interface.
 No database, website session key, chat cache or plaintext message history belongs in the relay.
+
+### Life account admission
+
+The internet relay requires an authorized Life website account for each host and client socket.
+Desktop users can choose **Sign in for relay access** in **Engine Room → App Setup**. iPhone and
+iPad offer the same option in Account & Security, with a setup link in Add computer. Enter the HTTPS origin of the website that authorizes your relay. On iPhone and iPad the field starts blank before sign-in and shows your saved website after sign-in. The
+relay-only scope leaves the Life feature toggle independent and grants no Life record or shared
+app access. Existing Proteus website sessions and recognized native Life app tokens can also
+request relay admission. An internet relay account does not authorize any computer, pairing, file,
+terminal, chat action or agent approval. Each desktop accepting connections still needs its own
+registration token and every connecting device still completes the encrypted pairing handshake.
+
+Life checks verified email, active Life membership and the account allowlist on each grant
+request. Browser grants require the current strong website session and its account binding.
+Native grants require an active OAuth token issued to a
+known Proteus client. Host grants are available to the desktop client. The signed ticket is
+single-use and expires after three minutes. It binds the issuer, exact WSS relay, account, role,
+host UUID and connection ID. A live socket renews with the same account and connection ID. Removing
+relay authorization or revoking the native session stops grant renewal and closes existing relay
+connections within the last ticket's lifetime. Losing relay authorization preserves saved pairing
+keys and permissions. Device revocation remains a separate host action.
+
+The relay receives the one-use ticket in the upgrade subprotocol request and returns a fixed
+subprotocol name. A relay capability message enables renewal after upgrade. Renewal carries a
+fresh ticket in a relay-only control message. The website
+password, native OAuth tokens and app records stay with Life or the client. Signed tickets stay
+in memory and never appear in socket URLs or pairing invitations.
 
 Environment:
 
 ```text
 PROTEUS_RELAY_ALLOWED_CLIENT_ORIGINS=https://proteus.example
 PROTEUS_RELAY_HOST_TOKENS_FILE=/private/service/path/host-tokens.json
+PROTEUS_RELAY_ACCOUNT_ISSUER=https://proteus.example
+PROTEUS_RELAY_ACCOUNT_AUDIENCE=wss://relay.proteus.example
+PROTEUS_RELAY_ACCOUNT_PUBLIC_KEY=<base64url Ed25519 public key, unpadded>
 ```
 
 The token file is an owner-only regular file (0600), owned by the relay OS account. Its JSON maps
@@ -173,22 +204,30 @@ match its owner UID to the container's `node` account. Restart the relay to relo
 Map mode rejects unknown host IDs and rejects using either host's token for the other destination.
 It also rejects the legacy global token; there is no fallback that weakens the map.
 
-Without a map, the previous `PROTEUS_RELAY_TOKEN` single-token mode still works for local/legacy
-installations and existing tests. Browser access is denied unless an exact allowed origin is set.
+Without a map, `PROTEUS_RELAY_TOKEN` supports single-host installations. The standalone internet
+relay requires the account issuer, audience and public key at startup. The built-in local relay
+and `npm run relay:local` restrict sockets to local/private addresses and still require encrypted
+pairing. Keep their listeners on a trusted LAN. Browser access requires an exact allowed origin.
 Origins must be complete HTTPS origins without paths or wildcards; HTTP loopback is permitted only
 for isolated development. Browser Origin is accepted only for the **client** role. Hosts remain
-server-to-server and reject every Origin header, including allowed browser origins. Native clients
-with no Origin retain the existing paired-device handshake. Relay routing also verifies that a
-host's response is addressed to a client connected to that same host.
+server-to-server and reject every Origin header, including allowed browser origins. Relay routing
+verifies that a host's response is addressed to a client connected to that same host.
 
 Website configuration:
 
 ```text
 PROTEUS_BROWSER_RELAY_URL=wss://relay.proteus.example
+PROTEUS_RELAY_ACCOUNT_IDS=<comma-separated approved Life user IDs>
+PROTEUS_RELAY_SIGNING_SEED=<private Ed25519 seed, 64 lowercase hex characters>
 ```
 
-This is already the application default. The page CSP allows only this relay and the pairing UI
-rejects invitations for a different relay. No host registration token appears in website config.
+Keep the seed in the website's private environment and provision the relay with only the matching
+public key. An empty account allowlist permits no grants. The website and relay use the same exact
+configured relay origin. The page CSP allows this relay and the pairing UI rejects invitations
+for a different relay. Update the website grant issuer and supported native clients before
+enforcing admission on the internet relay. Older clients unable to obtain tickets need an update
+before networking resumes. Verify any separate Life Ask client on the shared relay before
+cutover. The account-admission source adds no migration. No host registration token appears in website config.
 Account destination persistence requires the single additive migration described above. Preserve APP_KEY, Passport keys, domain,
 private evidence, cookies and all nutrition configuration when deploying the rebranded website.
 
@@ -203,7 +242,7 @@ or root source to serve already built assets.
 Validation commands:
 
 ```text
-node --test test/relay-browser.test.js test/web-remote.test.js test/remote.test.js
+node --test test/relay-account-admission.test.js test/relay-browser.test.js test/web-remote.test.js test/remote.test.js
 node test/web-remote-ui.mjs
 ```
 

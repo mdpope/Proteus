@@ -14,11 +14,12 @@ import {mountManagedConnections} from './managed-connections.js';
 import {renderIntegrations} from './integrations.js';
 import {renderInternetDefaults} from './internet-search.js';
 import {renderNavigationSettings} from './navigation.js';
+import {mountRemoteDesktopSettings} from './remote-desktop.js';
 let ui;
 const $ = selector => document.querySelector(selector);
 const groups = [
   ['Application', [['setup','App Setup'], ['navigation','Navigation'], ['windows','Windows'], ['palette','Colors'], ['resources','Resources']]],
-  ['Accounts and connections', [['account','Proteus Account & Security'], ['connections','Computer Connections'], ['providers','Providers'], ['integrations','Accounts & Integrations'], ['source-library','Source Library']]],
+  ['Accounts and connections', [['account','Proteus Account & Security'], ['connections','Computer Connections'], ['remote-desktop','Remote Desktop'], ['providers','Providers'], ['integrations','Accounts & Integrations'], ['source-library','Source Library']]],
   ['Browser', [['preferences','Browser Preferences'], ['internet-searches','Internet Searches'], ['website-data','Website data'], ['history','Browser history']]],
   ['Operations', [['updates','Updates'], ['desktop-control','Desktop Control'], ['usage','Usage'], ['notifications','Notifications'], ['logs','Logs']]],
 ];
@@ -28,7 +29,7 @@ async function activity(kind){const local=await ui.api('/api/'+kind);if(!ui.stat
 export function engineGroups(){
   const preview=previewEnabled(ui?.state);
   return groups.map(([name,items])=>[name,items
-    .filter(([id])=>(id!=='windows'||window.desktop?.windowPreview)&&(id!=='source-library'||preview))
+    .filter(([id])=>(id!=='windows'||window.desktop?.windowPreview)&&(id!=='source-library'||preview)&&(id!=='remote-desktop'||(window.desktop&&!ui?.state?.data?.desktopPreview?.enabled)))
     .map(([id,title])=>[id,preview&&id==='setup'?'App settings':title])]);
 }
 export function engineSections(){return engineGroups().flatMap(([,items])=>items);}
@@ -80,14 +81,16 @@ export function renderEngineRoom(section='resources',force=false){
         const p=value.preferences||{};
         $('#engine-content').innerHTML=`<section class="card"><h2>Preferences</h2><label class="checkbox-row"><input id="notify-system" type="checkbox" ${p.systemEnabled?'checked':''}>Enable system notifications</label><label><input id="notify-schedule" type="checkbox" ${p['schedule.completed']!==false?'checked':''}> Notify when a schedule completes</label><p class="note">Chat completion and requests for review remain visible in notification history.</p></section><section class="card"><h2>History</h2>${value.sharedUnavailable?'<p class="note">Shared history unavailable. Showing this computer’s history; authorize shared features in App Setup.</p>':''}${(value.items||[]).map(n=>`<article class="resource-row" data-browser-notification="${ui.escape(n.localId||n.id)}"><div><strong>${n.level==='error'?'ERROR · ':''}${ui.escape(n.title||n.event||'Notification')}</strong><p>${ui.escape(n.message||n.body||'')}</p><small>${ui.escape(ui.time(n.at||n.createdAt))}</small></div>${n.read||n.readAt?'':`<button data-notification-read="${ui.escape(n.id)}">Mark read</button>`}</article>`).join('')||'<p class="empty">No notifications yet.</p>'}</section>`;
         for(const item of value.items||[]){if(item.destination&&['reminder','document'].includes(item.destination.kind)){const card=mounted.querySelector('[data-browser-notification="'+CSS.escape(item.localId||item.id)+'"]');if(card){const button=document.createElement('button');button.textContent='Open '+item.destination.kind;button.onclick=()=>ui.openLifeDestination(item.destination).catch(error=>ui.toast(error.message));card.append(button);}}}
+        for(const item of value.items||[]){if(item.destination?.kind==='instant-message'){const card=mounted.querySelector('[data-browser-notification="'+CSS.escape(item.localId||item.id)+'"]');if(card){const button=document.createElement('button');button.textContent='Open message';button.onclick=()=>{if(item.destination.accountId!==ui.state.data.life?.identity?.accountId){ui.toast('Sign in to the Life account that received this message.');return;}window.dispatchEvent(new CustomEvent('proteus-im-open',{detail:item.destination}));};card.append(button);}}}
         for(const item of value.items||[]){if(item.browserIssue){const card=mounted.querySelector('[data-browser-notification="'+CSS.escape(item.localId||item.id)+'"]');if(card)mountBrowserIssueActions(card,item);}}
         for(const [key,title]of [['quietMode','Quiet notifications (soundless completions, no routine device alerts)'],['inAppEnabled','Show in-app notification banners']]){
           const label=document.createElement('label');label.className='checkbox-row';const input=document.createElement('input');input.type='checkbox';input.checked=p[key]!==false;input.dataset.notificationPreference=key;label.append(input,title);$('#notify-system').closest('section').append(label);
           input.onchange=async()=>{try{await ui.api('/api/notifications',{action:'preferences',preferences:{[key]:input.checked}});p[key]=input.checked;}catch(error){input.checked=!input.checked;ui.toast(error.message);}};
         }
-        for(const [key,title,fallback]of [['website.notification','Show notifications received from permitted websites',true],['forwardWebsiteNotifications','Forward website notifications to my connected devices',false]]){
+        for(const [key,title,fallback]of [['website.notification','Show notifications received from permitted websites',true],['forwardWebsiteNotifications','Forward website notifications to my connected devices',false],['instant-message','Show Instant Messages notifications',true],['instant-message-sound','Play Instant Messages chime',true]]){
           const label=document.createElement('label');label.className='checkbox-row';const input=document.createElement('input');input.type='checkbox';input.checked=p[key]??fallback;label.append(input,title);$('#notify-system').closest('section').append(label);input.onchange=async()=>{try{await ui.api('/api/notifications',{action:'preferences',preferences:{[key]:input.checked}});p[key]=input.checked;}catch(error){input.checked=!input.checked;ui.toast(error.message);}};
         }
+        const previewChime=document.createElement('button');previewChime.type='button';previewChime.textContent='Preview Instant Messages chime';previewChime.onclick=()=>void import('../instant-messages/chime.js').then(module=>module.playInstantMessageChime()).catch(error=>ui.toast(error.message));$('#notify-system').closest('section').append(previewChime);
         const websiteNote=document.createElement('p');websiteNote.className='note';websiteNote.textContent='Website permission is required. Keep communication tabs Persisted to receive events while inactive. Background iPhone delivery also requires the shared account, registered push notifications and the server/mobile update. The website’s silent option is preserved.';$('#notify-system').closest('section').append(websiteNote);
         $('#notify-system').onchange=async event=>{try{await ui.api('/api/notifications',{action:'preferences',preferences:{systemEnabled:event.target.checked}});p.systemEnabled=event.target.checked;}catch(error){ui.toast(error.message);event.target.checked=!event.target.checked;}};
         $('#notify-schedule').onchange=async event=>{try{await ui.api('/api/notifications',{action:'preferences',preferences:{'schedule.completed':event.target.checked}});p['schedule.completed']=event.target.checked;}catch(error){ui.toast(error.message);event.target.checked=!event.target.checked;}};
@@ -100,6 +103,9 @@ export function renderEngineRoom(section='resources',force=false){
       } else if(section==='account'){
         $('#engine-content').innerHTML='<section class="card"><h2>Account & Security</h2><p>Manage your profile, timezone, passkeys, authenticator and sessions in your secure website account.</p><button id="engine-account-open">Open account settings ↗</button></section>';
         $('#engine-account-open').onclick=async()=>{try{await ui.openAccount();}catch(error){ui.toast(error.message);}};
+      } else if(section==='remote-desktop'){
+        const sharing=document.createElement('div');mounted.replaceChildren(sharing);
+        await mountRemoteDesktopSettings(sharing,{api:ui.api,escape:ui.escape,active,identity:ui.state.data.life?.identity,openViewer:ui.openRemoteViewer});
       }
     }catch(error){if(active())$('#engine-content').innerHTML=`<p class="banner">${ui.escape(error.message)}</p>`;}
   };

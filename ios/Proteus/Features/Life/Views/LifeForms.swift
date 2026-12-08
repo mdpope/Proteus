@@ -66,7 +66,7 @@ struct LifeForm:View {
                     }
                 }
             }
-            if action=="capture.save"{Section{Text("Save details for review, then attach the original file. Saving does not automatically accept the record into history.").font(.footnote).foregroundStyle(.secondary)}}
+            if action=="capture.save"{Section{Text("Save details for review, then attach the original file. Saving does not automatically accept the record into history.").font(.footnote).foregroundStyle(NativeTheme.muted)}}
             if let failure{Text(failure).foregroundStyle(.orange).accessibilityIdentifier("life-form-error")}
             if busy{ProgressView("Saving…")}
         }.nativeEditorSurface().navigationTitle(title).navigationBarTitleDisplayMode(.inline)
@@ -81,7 +81,7 @@ struct LifeForm:View {
         case "bool":Toggle(field.label,isOn:Binding(get:{values[field.key]=="1"},set:{values[field.key]=$0 ? "1":"0";key=UUID().uuidString}))
         case "choice":Picker(field.label,selection:binding(field.key)){ForEach(field.options,id:\.self){Text($0.replacingOccurrences(of:"_",with:" ").capitalized).tag($0)}}
         case "food","vehicle":Picker(field.label,selection:binding(field.key)){Text("Choose \(field.type)").tag("");ForEach(choices[field.type=="food" ? "foods":"vehicles"].array,id:\.self){item in Text(item["name"].string).tag(lifeID(item["id"]))}}
-        case "long":VStack(alignment:.leading){Text(field.label).font(.caption).foregroundStyle(.secondary);TextEditor(text:binding(field.key)).frame(minHeight:80)}
+        case "long":VStack(alignment:.leading){Text(field.label).font(.caption).foregroundStyle(NativeTheme.muted);TextEditor(text:binding(field.key)).frame(minHeight:80)}
         case "date","datetime":DatePicker(field.label,selection:Binding(get:{Self.parse(values[field.key] ?? "",datetime:field.type=="datetime") ?? Date()},set:{values[field.key]=Self.format($0,datetime:field.type=="datetime");key=UUID().uuidString}),displayedComponents:field.type=="datetime" ? [.date,.hourAndMinute]:[.date]).onAppear{if values[field.key]?.isEmpty != false{values[field.key]=Self.format(Date(),datetime:field.type=="datetime")}}
         default:TextField(field.label+(field.required ? " *":""),text:binding(field.key)).keyboardType(field.type=="number" ? .decimalPad:.default).autocorrectionDisabled(field.type=="number")
         }

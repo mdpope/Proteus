@@ -76,6 +76,11 @@ After verified migration recovery, retain the minimum state/script/receipt bundl
 indefinite whole-profile exceptions. Any exception beyond two full generations needs a named
 reason, size, deletion condition and operator approval. Inventory all backup roots, budget space,
 prune eligible generations as part of authorized updates, and report actual free-space change.
+Every desktop package installed on any real machine, including Build Mac and its offline
+updates, is signed by the production authority: on macOS the publisher Developer ID Application
+identity (team `TEAMID0000`), notarized and stapled. Development, ad hoc and Apple Development
+builds stay in disposable test environments. Routine updates must keep the installed bundle ID,
+team and designated requirement so macOS privacy grants survive. See `docs/release-process.md`.
 Before Apple signing/account checks, verify that the Mac is unlocked. A locked screen can make
 Xcode or its command-line tools report missing accounts/profiles despite an existing setup.
 If locked, ask the operator to unlock, then recheck the existing Xcode account, team, certificates
@@ -102,6 +107,9 @@ Apply associations/placement to terminals/viewers as well as browsers. Hide, unl
 archive and terminal detach/end differ; moves must not recreate sessions, replay startup commands
 or rewrite viewer authorization origins. BF-12's synthetic preview is design context, not live
 feature verification or permission to build the application.
+When adding a menu, dialog or floating control that can overlap a native browser tab, use the
+desktop overlay or an existing native popup. Keep the live browser view visible under the overlay.
+Verify the overlap over an active website, keyboard focus and dismissal, and return to the same tab.
 Queued workspace deletion closes its affected tab tree but preserves chats as unhoused or moves
 all associated chats to a selected workspace. It does not delete project files or cancel model
 turns. Follow BF-13 for typed resource closure, defaults, dependent schedules and approval/context

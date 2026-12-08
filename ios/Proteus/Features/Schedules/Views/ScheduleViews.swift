@@ -26,7 +26,7 @@ struct SchedulesView: View {
     private func scheduleRow(_ schedule: JSON) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(schedule["name"].string.isEmpty ? schedule["id"].string : schedule["name"].string).font(.headline)
-            Text("\(schedule["cron"].string) · \(schedule["timezone"].string)").font(.caption.monospaced()).foregroundStyle(.secondary)
+            Text("\(schedule["cron"].string) · \(schedule["timezone"].string)").font(.caption.monospaced()).foregroundStyle(NativeTheme.muted)
             Text(schedule["enabled"].bool ? "Enabled" : "Paused").font(.caption).foregroundStyle(schedule["enabled"].bool ? .green : .secondary)
         }.padding(.vertical, 5)
     }
@@ -78,7 +78,7 @@ struct ScheduleView: View {
             Section("Provider & model") {
                 Picker("Provider", selection: Binding(get: { provider }, set: { value in guard provider != value else { return }; provider = value; model = ""; effort = ""; serviceTier = ""; contextTier = "default" })) { ForEach(nativeProviderIDs(store.providerStatuses, selected: provider), id: \.self) { id in Text(nativeProviderName(id)).tag(id) } }
                 if !["rehearsal", "local-process"].contains(provider) { ProviderModelPicker(model: $model, effort: $effort, contextTier: $contextTier, serviceTier: $serviceTier, provider: provider, disabled: busy) }
-                if !capabilityMessage.isEmpty { Text(capabilityMessage).font(.caption).foregroundStyle(.secondary) }
+                if !capabilityMessage.isEmpty { Text(capabilityMessage).font(.caption).foregroundStyle(NativeTheme.muted) }
             }.disabled(busy || !store.connected || owned && !store.state["capabilities"].array.contains(.string("schedule.access-profile.v1")))
             ContextSelection(selected: $selected, agent: $agent, includeDefaults: $includeDefaults, workspace: schedule["workspace"]).disabled(owned || busy)
             if !owned && store.state["capabilities"].array.contains(.string("context.auto-refresh.v1")) {

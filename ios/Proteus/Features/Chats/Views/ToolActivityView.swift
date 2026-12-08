@@ -50,7 +50,7 @@ struct NativeProviderActivityView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(activity["provider"].string.capitalized + " · " + activity["label"].string).font(.subheadline.weight(.medium))
-            Text(activity["status"].string == "running" ? (live ? "In progress" : "End not recorded") : activity["status"].string.capitalized).font(.caption).foregroundStyle(.secondary)
+            Text(activity["status"].string == "running" ? (live ? "In progress" : "End not recorded") : activity["status"].string.capitalized).font(.caption).foregroundStyle(NativeTheme.muted)
             if activity["kind"].string != "usage" {
                 if live { TimelineView(.periodic(from: .now, by: 1)) { context in elapsed(context.date) } }
                 else { elapsed(Date()) }
@@ -65,11 +65,11 @@ struct NativeProviderActivityView: View {
                         ForEach(usageFields, id: \.0) { key, label in
                             HStack { Text(label); Spacer(); Text(count(activity["values"][key])) }.font(.caption)
                         }
-                        Text("Values belong to the reported scope. Cache and reasoning counts can be subsets; missing values are not zero.").font(.caption).foregroundStyle(.secondary)
+                        Text("Values belong to the reported scope. Cache and reasoning counts can be subsets; missing values are not zero.").font(.caption).foregroundStyle(NativeTheme.muted)
                     } else {
                         Text("First observed: " + (activity["startedAt"].string.isEmpty ? "Start not recorded" : NativeHumanTime.text(activity["startedAt"].string))).font(.caption)
                         Text("Last observed: " + (activity["finishedAt"].string.isEmpty ? "End not recorded" : NativeHumanTime.text(activity["finishedAt"].string))).font(.caption)
-                        Text("Observed streaming intervals may include transport or waiting. Raw internal reasoning is not stored here.").font(.caption).foregroundStyle(.secondary)
+                        Text("Observed streaming intervals may include transport or waiting. Raw internal reasoning is not stored here.").font(.caption).foregroundStyle(NativeTheme.muted)
                     }
                 }
             }.font(.caption)
@@ -128,7 +128,7 @@ struct ToolTimingView: View {
             } else if tool["status"].string != "running" {
                 Text("Completion time unavailable")
             }
-        }.font(.caption2).foregroundStyle(.secondary)
+        }.font(.caption2).foregroundStyle(NativeTheme.muted)
     }
 }
 
@@ -150,15 +150,15 @@ struct ToolActivityView: View {
                     Label(target.string, systemImage: "doc.text").font(.caption.monospaced()).textSelection(.enabled).padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 }
                 StructuredResultView(value: .object(["kind": .string("facts"), "facts": presentation["facts"]]))
-                if !presentation["command"].string.isEmpty { Text(presentation["command"].string).font(.caption.monospaced()).textSelection(.enabled).padding(10).background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8)) }
-                if !tool["progress"].string.isEmpty { Text(tool["progress"].string).font(.caption).foregroundStyle(.secondary) }
+                if !presentation["command"].string.isEmpty { Text(presentation["command"].string).font(.caption.monospaced()).textSelection(.enabled).padding(10).background(NativeTheme.control, in: RoundedRectangle(cornerRadius: 8)) }
+                if !tool["progress"].string.isEmpty { Text(tool["progress"].string).font(.caption).foregroundStyle(NativeTheme.muted) }
                 if !tool["error"].string.isEmpty { Label(tool["error"].string, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
                 if presentation != .null { StructuredResultView(value: presentation["output"]) }
                 else if !tool["output"].string.isEmpty { Text(display("output")).font(.caption.monospaced()).textSelection(.enabled) }
-                if !tool["approval"].string.isEmpty { Label(tool["approval"].string, systemImage: "checkmark.shield").font(.caption2).foregroundStyle(.secondary) }
+                if !tool["approval"].string.isEmpty { Label(tool["approval"].string, systemImage: "checkmark.shield").font(.caption2).foregroundStyle(NativeTheme.muted) }
                 if !display("arguments").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !display("output").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { DisclosureGroup("Raw arguments & output") {
                     Text(display("arguments") + "\n\n" + display("output")).font(.caption2.monospaced()).textSelection(.enabled)
-                }.font(.caption).foregroundStyle(.secondary) }
+                }.font(.caption).foregroundStyle(NativeTheme.muted) }
             }.padding(.top, 8)
         } label: {
             HStack(alignment: .top, spacing: 8) {
@@ -166,7 +166,7 @@ struct ToolActivityView: View {
                 else { Image(systemName: status == "completed" ? "checkmark.circle" : "exclamationmark.circle").foregroundStyle(status == "completed" ? Color.green : Color.orange) }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(tool["summary"].string + (tool["presentation"]["facts"].array.first(where: { $0["label"].string == "Pattern" }).map { " · " + $0["value"].string } ?? "")).font(.subheadline)
-                    Text(status.capitalized).font(.caption).foregroundStyle(.secondary)
+                    Text(status.capitalized).font(.caption).foregroundStyle(NativeTheme.muted)
                     if !tool["callId"].string.isEmpty { Text("Tool call · " + tool["callId"].string).font(.caption2.monospaced()).textSelection(.enabled) }
                     ToolTimingView(tool: tool)
                 }
@@ -182,7 +182,7 @@ struct StructuredResultView: View {
     let value: JSON
     var body: some View {
         if value["kind"].string == "table" {
-            Text(value["summary"].string).font(.caption).foregroundStyle(.secondary)
+            Text(value["summary"].string).font(.caption).foregroundStyle(NativeTheme.muted)
             ScrollView(.horizontal) {
                 Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 8) {
                     GridRow { ForEach(Array(value["columns"].array.enumerated()), id: \.offset) { _, column in Text(column.string).font(.caption.weight(.semibold)).foregroundStyle(.teal) } }
@@ -193,7 +193,7 @@ struct StructuredResultView: View {
             }.background(Color.teal.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
         } else if value["kind"].string == "facts" {
             ForEach(value["facts"].array, id: \.self) { fact in
-                HStack(alignment: .top, spacing: 12) { Text(fact["label"].string).foregroundStyle(.secondary).frame(width: 86, alignment: .leading); Text(fact["value"].string).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.font(.caption)
+                HStack(alignment: .top, spacing: 12) { Text(fact["label"].string).foregroundStyle(NativeTheme.muted).frame(width: 86, alignment: .leading); Text(fact["value"].string).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.font(.caption)
             }
         } else if !value["text"].string.isEmpty { Text(value["text"].string).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
     }
@@ -202,23 +202,43 @@ struct CompactPermissionActions: View {
     let pending: JSON
     let answer: (String) -> Void
     @State private var confirmingVariations = false
+    @State private var variationChoice = "allow-schedule-scoped"
 
     private var kind: String { pending["details"]["kind"].string }
     private var approveLabel: String {
         switch kind {
         case "schedule-access-reset": "Reset saved permissions"
-        case "folder-access": pending["details"]["args"]["scope"].string == "workspace" ? "Add folder to workspace" : "Add folder to this chat"
+        case "folder-access": folderApprovalLabel
         default: "Allow once"
+        }
+    }
+    private var folderApprovalLabel: String {
+        switch pending["details"]["args"]["scope"].string {
+        case "workspace": "Add folder to workspace"
+        case "turn": "Allow for this turn"
+        case "schedule": "Save folder for this schedule"
+        default: "Add folder to this chat"
         }
     }
     private var choices: [JSON] { pending["permissionChoices"].array }
     private var scoped: Bool { kind == "scoped-command" }
     private var scheduleChoice: Bool { choices.contains { $0["value"].string == "allow-schedule" } }
     private var remembered: [JSON] {
-        let values = scoped ? ["allow-schedule-scoped"] : scheduleChoice
+        let values = scoped ? ["allow-schedule-entrypoint", "allow-schedule-scoped"] : scheduleChoice
             ? ["allow-schedule", "trust-folder-chat", "always-tool-chat"]
             : ["trust-folder-chat", "trust-folder", "always-tool-chat", "always-tool"]
         return choices.filter { values.contains($0["value"].string) }
+    }
+    private var entrypoint: JSON { pending["details"]["commandEntrypoint"] }
+    private var variationExplanation: String {
+        if variationChoice == "allow-schedule-scoped" {
+            return "Other commands can run with the same verified sandbox and source inputs. They can make changes in its writable folders. Network and credential services stay blocked."
+        }
+        if entrypoint["contract"].string == "fixed-argv-data-v1" {
+            let positions = entrypoint["variableArgs"].array.map { "\($0["index"].int) (\($0["type"].string))" }.joined(separator: ", ")
+            return "Only these argument positions may change: \(positions). The executable, other arguments, reviewed sources and approved folders must match."
+        }
+        return "The reviewed cat executable may read other regular files inside the approved folders."
     }
 
     var body: some View {
@@ -231,19 +251,24 @@ struct CompactPermissionActions: View {
                 Button("Remember exact command for schedule") { answer("allow-schedule") }.buttonStyle(.bordered)
             }
             if scoped && !remembered.isEmpty {
-                Button("Remember variations…") { confirmingVariations = true }.buttonStyle(.bordered)
+                ForEach(remembered, id: \.self) { choice in
+                    Button(choice["value"].string == "allow-schedule-entrypoint" ? "Remember this command…" : "Remember sandbox variations…") {
+                        variationChoice = choice["value"].string
+                        confirmingVariations = true
+                    }.buttonStyle(.bordered)
+                }
             } else if !remembered.isEmpty {
-                Menu("Remember…") {
+                NativeStableMenu(key: remembered.map { $0["label"].string + $0["value"].string }.joined(separator: "|")) {
                     ForEach(remembered, id: \.self) { choice in
                         Button(choice["label"].string.replacingOccurrences(of: " (saved automatically)", with: "")) { answer(choice["value"].string) }
                     }
-                }.buttonStyle(.bordered)
+                } label: { Text("Remember…") }.buttonStyle(.bordered)
             }
         }.confirmationDialog("Remember command variations for this schedule?", isPresented: $confirmingVariations, titleVisibility: .visible) {
-            Button("Allow and remember") { answer("allow-schedule-scoped") }
+            Button("Allow and remember") { answer(variationChoice) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Other commands can run with the same verified sandbox and source inputs. They can make changes in its writable folders. Network and credential services stay blocked.")
+            Text(variationExplanation)
         }
     }
 }
@@ -287,7 +312,7 @@ private struct OpenRouterModelPicker: View {
         }
     }
     var body: some View {
-        Menu {
+        NativeStableMenu(key: models.filter { favorites.contains($0["id"].string) || $0["id"].string == model }.map { $0["id"].string }.joined(separator: "|") + "|" + model) {
             ForEach(models.filter { favorites.contains($0["id"].string) || $0["id"].string == model }, id: \.self) { item in
                 Button(title(item)) { model = item["id"].string }
             }
@@ -302,15 +327,15 @@ private struct OpenRouterModelPicker: View {
                 await store.loadModels(provider: "openrouter")
             }
         }
-        .sheet(isPresented: $browsing) {
+        .nativeSheet(isPresented: $browsing) {
             let results = self.results
             NavigationStack {
-                List {
-                    if results.isEmpty { Text("No matching models.").foregroundStyle(.secondary) }
+                NativeList {
+                    if results.isEmpty { Text("No matching models.").foregroundStyle(NativeTheme.muted) }
                     ForEach(Array(results.prefix(60)), id: \.self) { item in
                         row(item)
                     }
-                    if results.count > 60 { Text("Showing 60 of \(results.count) models. Search to narrow the list.").font(.caption).foregroundStyle(.secondary) }
+                    if results.count > 60 { Text("Showing 60 of \(results.count) models. Search to narrow the list.").font(.caption).foregroundStyle(NativeTheme.muted) }
                 }
                 .navigationTitle("OpenRouter models")
                 .searchable(text: $query, prompt: "Name or model ID")
@@ -327,10 +352,10 @@ private struct OpenRouterModelPicker: View {
             } label: {
                 VStack(alignment: .leading) {
                     Text(title(item)).font(.subheadline.weight(.semibold))
-                    Text(id).font(.caption).foregroundStyle(.secondary)
+                    Text(id).font(.caption).foregroundStyle(NativeTheme.muted)
                     if case .number(let input) = item["pricing"]["input"], case .number(let output) = item["pricing"]["output"] {
                         Text("\(modelUSD(input * 1_000_000)) input · \(modelUSD(output * 1_000_000)) output per 1M tokens")
-                            .font(.caption2).foregroundStyle(.secondary)
+                            .font(.caption2).foregroundStyle(NativeTheme.muted)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
@@ -416,7 +441,7 @@ private struct NativeDeepSeekPricing: View {
     var body: some View {
         TimelineView(.explicit(NativeDeepSeekBilling.timelineDates(pricing))) { _ in
             Text(NativeDeepSeekBilling.pricing(pricing))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(NativeTheme.muted)
                 .accessibilityIdentifier("deepseek-model-pricing")
         }
     }
@@ -484,11 +509,11 @@ struct ProviderModelPicker: View {
                 if !serviceTier.isEmpty && !controls["serviceTiers"].array.contains(where: { $0["id"].string == serviceTier }) { Text("\(serviceTier) · unavailable (saved)").tag(serviceTier) }
             }.disabled(disabled)
         }
-        if provider == "codex" { Text("Uses \(hostName)’s Codex sign-in. Context capacity may be unreported. Editor-specific agent tool filters are not supported; MCP access is granted per server.").font(.caption).foregroundStyle(.secondary) }
-        if provider == "copilot" && !catalog["fusion"]["note"].string.isEmpty { Text(catalog["fusion"]["note"].string).font(.caption).foregroundStyle(.secondary) }
-        if efforts.isEmpty { Text(controls["reasoningSupported"] == .bool(false) ? "This model does not support thinking effort." : "Thinking effort choices are not reported.").font(.caption).foregroundStyle(.secondary) }
-        if controls["maxOutputTokens"].int > 0 { Text("Context size is the prompt budget. Maximum output: \(modelTokenSize(controls["maxOutputTokens"])) tokens.").font(.caption).foregroundStyle(.secondary) }
-        Text(catalog["checkedAt"].string.isEmpty ? "Catalog not checked yet." : "Catalog checked \(NativeHumanTime.text(catalog["checkedAt"].string)). Refreshes when \(hostName) launches and every five minutes.").font(.caption).foregroundStyle(.secondary)
+        if provider == "codex" { Text("Uses \(hostName)’s Codex sign-in. Context capacity may be unreported. Editor-specific agent tool filters are not supported; MCP access is granted per server.").font(.caption).foregroundStyle(NativeTheme.muted) }
+        if provider == "copilot" && !catalog["fusion"]["note"].string.isEmpty { Text(catalog["fusion"]["note"].string).font(.caption).foregroundStyle(NativeTheme.muted) }
+        if efforts.isEmpty { Text(controls["reasoningSupported"] == .bool(false) ? "This model does not support thinking effort." : "Thinking effort choices are not reported.").font(.caption).foregroundStyle(NativeTheme.muted) }
+        if controls["maxOutputTokens"].int > 0 { Text("Context size is the prompt budget. Maximum output: \(modelTokenSize(controls["maxOutputTokens"])) tokens.").font(.caption).foregroundStyle(NativeTheme.muted) }
+        Text(catalog["checkedAt"].string.isEmpty ? "Catalog not checked yet." : "Catalog checked \(NativeHumanTime.text(catalog["checkedAt"].string)). Refreshes when \(hostName) launches and every five minutes.").font(.caption).foregroundStyle(NativeTheme.muted)
         if catalog["stale"].bool { Text("Using last known choices. \(catalog["error"].string)").font(.caption).foregroundStyle(.orange) }
         if catalog["available"] == .bool(false) || (!catalog["error"].string.isEmpty && models.isEmpty) {
             Text("\(providerName) needs attention on \(hostName). Open Proteus on \(hostName), complete its provider sign-in or reconnect there, then refresh available models here.").font(.caption).foregroundStyle(.orange)
@@ -514,7 +539,7 @@ struct PendingChatApprovalView: View {
                     } catch { store.error = error.localizedDescription }
                 }
             }.disabled(busy || !store.connected || run["permissionContext"]["chatMode"].string == "autopilot").accessibilityIdentifier("pending-chat-auto-approval")
-            Text("This chat only, using existing granted resources. Workspace settings stay unchanged. Mandatory approvals still require a decision.").font(.caption).foregroundStyle(.secondary)
+            Text("This chat only, using existing granted resources. Workspace settings stay unchanged. Mandatory approvals still require a decision.").font(.caption).foregroundStyle(NativeTheme.muted)
         }
     }
 }
@@ -535,7 +560,7 @@ struct ChatPermissionsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Tool approvals").font(.headline)
                 Text("Current: \(names[context["mode"].string] ?? context["mode"].string) · \(context["source"].string == "chat" ? "this chat only" : "workspace setting")").font(.caption)
-                Text("\(run["automaticApprovals"].int) tool requests approved automatically").font(.caption).foregroundStyle(.secondary)
+                Text("\(run["automaticApprovals"].int) tool requests approved automatically").font(.caption).foregroundStyle(NativeTheme.muted)
                 if run["chatControls"]["activeTimeContinuationProviders"].array.contains(run["schedule"]["provider"]) {
                     Toggle("Continue automatically after the two-hour execution safeguard", isOn: Binding(get: { run["activeTimeContinuation"]["enabled"].bool }, set: { value in
                         busy = true
@@ -544,7 +569,7 @@ struct ChatPermissionsView: View {
                             store.mergeChat(updated); await store.refresh()
                         } catch { store.error = error.localizedDescription } }
                     })).disabled(busy || !store.connected).accessibilityIdentifier("active-time-auto")
-                    Text("Uses the same provider session, up to three consecutive continuations. Human waiting does not count. Stop, pending questions and other errors stop automatic continuation.").font(.caption).foregroundStyle(.secondary)
+                    Text("Uses the same provider session, up to three consecutive continuations. Human waiting does not count. Stop, pending questions and other errors stop automatic continuation.").font(.caption).foregroundStyle(NativeTheme.muted)
                 }
                 if run["schedule"]["provider"].string != "local-process" && run["context"]["entries"] != .null && store.state["capabilities"].array.contains(.string("context.auto-refresh.v1")) {
                     Toggle("Refresh instruction and skill edits automatically", isOn: Binding(get: { run["schedule"]["autoRefreshSources"].bool }, set: { enabled in
@@ -563,10 +588,10 @@ struct ChatPermissionsView: View {
                             store.mergeChat(updated); await store.refresh()
                         } catch { store.error = error.localizedDescription } }
                     })).disabled(busy || !store.connected).accessibilityIdentifier("allowance-auto")
-                    Text("The executing computer checks fresh provider allowance before continuing. Unknown reset times remain paused.").font(.caption).foregroundStyle(.secondary)
+                    Text("The executing computer checks fresh provider allowance before continuing. Unknown reset times remain paused.").font(.caption).foregroundStyle(NativeTheme.muted)
                 }
                 if chatScopeAvailable && context["scopedCommands"].bool {
-                    Text("This run uses the schedule’s scoped command approvals.").font(.caption).foregroundStyle(.secondary)
+                    Text("This run uses the schedule’s scoped command approvals.").font(.caption).foregroundStyle(NativeTheme.muted)
                     if context["source"].string == "chat" {
                         Button("Use schedule permissions") { applyChat("inherit") }.buttonStyle(.bordered).disabled(busy || !store.connected)
                     }
@@ -576,18 +601,18 @@ struct ChatPermissionsView: View {
                     } else {
                         Button("Auto-approve this chat and future continuations") { applyChat("autopilot") }.disabled(busy || !store.connected).accessibilityIdentifier("chat-only-auto-approval")
                     }
-                    Text("This chat-only choice survives app restart, applies to pending tools and this chat’s future turns, and is revoked when its provider, roots or integrations change. It uses existing granted resources and keeps mandatory approval and sandbox rules.").font(.caption).foregroundStyle(.secondary)
+                    Text("This chat-only choice survives app restart, applies to pending tools and this chat’s future turns, and is revoked when its provider, roots or integrations change. It uses existing granted resources and keeps mandatory approval and sandbox rules.").font(.caption).foregroundStyle(NativeTheme.muted)
                 }
                 Divider()
                 Picker("Workspace approval mode", selection: $selected) { ForEach(modes, id: \.self) { Text(names[$0]!).tag($0) } }.pickerStyle(.menu).accessibilityIdentifier("permission-mode")
                 Button("Apply to workspace") { applyWorkspace() }.buttonStyle(.bordered).disabled(busy || !store.connected || selected.isEmpty).accessibilityIdentifier("apply-permissions")
-                Text("Workspace mode applies to other chats and schedules with this same permission context. Saved rules only covers individual grants; trusted and auto-approve modes can authorize broader tools within their existing boundaries. Questions and enterprise-required approvals still pause.").font(.caption).foregroundStyle(.secondary)
+                Text("Workspace mode applies to other chats and schedules with this same permission context. Saved rules only covers individual grants; trusted and auto-approve modes can authorize broader tools within their existing boundaries. Questions and enterprise-required approvals still pause.").font(.caption).foregroundStyle(NativeTheme.muted)
                 if store.state["capabilities"].array.contains(.string("chat.permissions.folders.v1")) {
                     DisclosureGroup("Trust a folder in this chat") {
-                        TextField("Folder path on \(store.displayName)", text: $trustedFolder).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        NativeLibraryFolderField(path: $trustedFolder, excluding: context["chatFolders"].array.map { $0["path"].string })
                         Picker("Access", selection: $folderAccess) { Text("Read").tag("read"); Text("Read and write").tag("read-write") }
-                        Button("Trust folder for this chat") { folderGrant(trustedFolder, revoke: false) }.disabled(busy || !store.connected || trustedFolder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Text("Includes files and subfolders for this chat and its continuations. Other chats and workspace approvals stay unchanged.").font(.caption).foregroundStyle(.secondary)
+                        Button("Trust folder for this chat") { folderGrant(trustedFolder, revoke: false) }.disabled(busy || !store.connected || !NativeLibraryFolders.permits(trustedFolder, in: NativeLibraryFolders.registered(store)))
+                        Text("Includes files and subfolders for this chat and its continuations. Other chats and workspace approvals stay unchanged.").font(.caption).foregroundStyle(NativeTheme.muted)
                         ForEach(context["chatFolders"].array, id: \.self) { folder in HStack { Text(folder["path"].string + " · " + folder["access"].string).font(.caption.monospaced()).textSelection(.enabled); Spacer(); Button("Revoke") { folderGrant(folder["path"].string, revoke: true) }.disabled(busy || !store.connected) } }
                     }
                 }
@@ -641,17 +666,17 @@ struct MCPConnectionsView: View {
     @State private var pollingGeneration = 0
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(message).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("mcp-status-message")
+            Text(message).font(.caption).foregroundStyle(NativeTheme.muted).accessibilityIdentifier("mcp-status-message")
             ForEach(servers, id: \.self) { server in
                 VStack(alignment: .leading, spacing: 5) {
                     Text(server["name"].string).font(.subheadline.bold())
-                    Text(server["selected"] == .bool(false) ? "Previously reported · \(connectionStatus(server))" : connectionStatus(server)).font(.caption).foregroundStyle(.secondary)
+                    Text(server["selected"] == .bool(false) ? "Previously reported · \(connectionStatus(server))" : connectionStatus(server)).font(.caption).foregroundStyle(NativeTheme.muted)
                     if !server["error"].string.isEmpty { Text(server["error"].string).font(.caption).foregroundStyle(.orange) }
                     if server["selected"] == .bool(false) {
-                        Text("Check the chat or schedule’s selected tools and sources.").font(.caption).foregroundStyle(.secondary)
+                        Text("Check the chat or schedule’s selected tools and sources.").font(.caption).foregroundStyle(NativeTheme.muted)
                     } else if server["remote"].bool && server["canLogin"] != .bool(false) && server["status"].string != "connected" {
                         if loginAvailable { Button(waiting == server["name"].string ? "Restart sign-in on \(store.displayName)" : "Sign in on \(store.displayName)") { connect(server["name"].string) } }
-                        else { Text("Open Proteus on \(store.displayName) to finish this connection.").font(.caption).foregroundStyle(.secondary) }
+                        else { Text("Open Proteus on \(store.displayName) to finish this connection.").font(.caption).foregroundStyle(NativeTheme.muted) }
                     }
                 }
             }
@@ -1121,8 +1146,8 @@ struct NativeChatUsageView: View {
     }
     private func metric<Content: View>(_ label: String, @ViewBuilder value: () -> Content) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline) { Text(label).foregroundStyle(.secondary); Spacer(minLength: 12); value().monospacedDigit() }
-            VStack(alignment: .leading, spacing: 6) { Text(label).foregroundStyle(.secondary); value().monospacedDigit() }
+            HStack(alignment: .firstTextBaseline) { Text(label).foregroundStyle(NativeTheme.muted); Spacer(minLength: 12); value().monospacedDigit() }
+            VStack(alignment: .leading, spacing: 6) { Text(label).foregroundStyle(NativeTheme.muted); value().monospacedDigit() }
         }.font(.subheadline).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
     }
     var body: some View {
@@ -1147,8 +1172,8 @@ struct NativeChatUsageView: View {
             metric("Total AI runtime") { RuntimeTimerView(turns: run["turns"].array, total: true, showTitle: false, prominent: false, partial: run["timingPartial"].bool) }
             metric("Input tokens" + (partialClaudeInput ? " · partial" : "")) { Text(tokenValue("inputTokens")).font(.system(size: 18, weight: .medium)) }
             metric("Output tokens") { Text(tokenValue("outputTokens")).font(.system(size: 18, weight: .medium)) }
-            if partialClaudeInput { Text("Earlier Claude input counts may omit cached tokens. This partial total has not been estimated or backfilled.").font(.caption).foregroundStyle(.secondary) }
-            Text(run["usage"]["observed"].bool ? "Observed provider usage." : "Provider usage unavailable.").font(.caption).foregroundStyle(.secondary)
+            if partialClaudeInput { Text("Earlier Claude input counts may omit cached tokens. This partial total has not been estimated or backfilled.").font(.caption).foregroundStyle(NativeTheme.muted) }
+            Text(run["usage"]["observed"].bool ? "Observed provider usage." : "Provider usage unavailable.").font(.caption).foregroundStyle(NativeTheme.muted)
         }.multilineTextAlignment(.leading).accessibilityIdentifier("chat-usage-summary")
     }
 }
@@ -1246,23 +1271,23 @@ struct NativeFusionAttribution: View {
         DisclosureGroup(isExpanded: $expanded) {
             if expanded {
                 VStack(alignment: .leading, spacing: 6) {
-                    if !turn["plan"]["hint"].string.isEmpty { Text(turn["plan"]["hint"].string).font(.caption2).foregroundStyle(.secondary) }
+                    if !turn["plan"]["hint"].string.isEmpty { Text(turn["plan"]["hint"].string).font(.caption2).foregroundStyle(NativeTheme.muted) }
                     ForEach(Array(turn["phases"].array.enumerated()), id: \.offset) { _, phase in
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(NativeFusion.title(phase["role"].string.isEmpty ? phase["phaseKind"].string : phase["role"].string)) · \(phase["model"].string.isEmpty ? "model not reported" : phase["model"].string) · \(NativeFusion.title(phase["status"].string.isEmpty ? "pending" : phase["status"].string))").font(.caption)
                             let detail = NativeFusion.phaseDetail(phase)
-                            if !detail.isEmpty { Text(detail).font(.caption2).foregroundStyle(.secondary) }
+                            if !detail.isEmpty { Text(detail).font(.caption2).foregroundStyle(NativeTheme.muted) }
                         }
                     }
                     let planned = NativeFusion.plannedOnly(turn)
-                    if !planned.isEmpty { Text("Planned but not run: " + planned.joined(separator: ", ")).font(.caption2).foregroundStyle(.secondary) }
-                    if turn["fallback"] != .null { Text("Routing fallback to \(turn["fallback"]["fallbackModel"].string.isEmpty ? "a provider model" : turn["fallback"]["fallbackModel"].string)").font(.caption2).foregroundStyle(.secondary) }
-                    Text(NativeFusion.totals(turn)).font(.caption2).foregroundStyle(.secondary)
-                    Text("Discarded drafts can still have edited files; review workspace changes before committing.").font(.caption2).foregroundStyle(.secondary)
+                    if !planned.isEmpty { Text("Planned but not run: " + planned.joined(separator: ", ")).font(.caption2).foregroundStyle(NativeTheme.muted) }
+                    if turn["fallback"] != .null { Text("Routing fallback to \(turn["fallback"]["fallbackModel"].string.isEmpty ? "a provider model" : turn["fallback"]["fallbackModel"].string)").font(.caption2).foregroundStyle(NativeTheme.muted) }
+                    Text(NativeFusion.totals(turn)).font(.caption2).foregroundStyle(NativeTheme.muted)
+                    Text("Discarded drafts can still have edited files; review workspace changes before committing.").font(.caption2).foregroundStyle(NativeTheme.muted)
                 }.textSelection(.enabled).padding(.top, 4)
             }
         } label: {
-            Text(NativeFusion.summary(run, turn)).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+            Text(NativeFusion.summary(run, turn)).font(.caption).foregroundStyle(NativeTheme.muted).multilineTextAlignment(.leading)
         }.accessibilityIdentifier("fusion-attribution-" + turn["fusionId"].string)
     }
 }
@@ -1291,7 +1316,7 @@ struct ChatDetailRow: View {
     init(_ label: String, value: String) { self.label = label; self.value = value }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(NativeTheme.muted)
             Text(value.isEmpty ? "Provider default" : value).font(.subheadline).textSelection(.enabled)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }

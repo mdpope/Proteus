@@ -7,7 +7,7 @@ import {subagentJournal} from '../services/chats/subagents.js';
 import {questionAttachmentTools} from '../services/chats/question-attachments.js';
 import {providerActivity} from '../shared/provider-activity.js';
 import {attachmentText} from './provider-attachment-input.js';
-import {chatControlTools} from '../services/chats/chat-control-tools.js';
+import {chatControlTools,ownsToolAuthorization} from '../services/chats/chat-control-tools.js';
 import {privateTemporaryDirectory} from '../shared/private-paths.cjs';
 import {windowsProviderExecutable} from './windows-provider.js';
 import {macRuntimePath,runnableFile} from './mac-runtime.js';
@@ -224,7 +224,7 @@ export class CodexProvider {
    assertAppToolActive();
    if(tool.name==='proteus_exec')return tool.handler(args);
    if(active.recheckPermissions())throw new Error('Workspace permissions changed; this tool request was cancelled.');
-   if(['proteus_chats','proteus_agents','proteus_folder_access','proteus_exec'].includes(tool.name))return tool.handler(args); // The host service owns scoped approval and rechecks.
+   if(ownsToolAuthorization(tool.name)||tool.name==='proteus_agents')return tool.handler(args);
    const key=JSON.stringify([tool.name,args]),approved=approvedBridgeCalls.get(key);approvedBridgeCalls.delete(key);
    const answer=approved&&approved.expires>Date.now()?'approve':await ask({type:'permission',question:'Allow Proteus app action?',details:{kind:'custom-tool',toolCallId:callId,toolName:tool.name,args,intention:tool.name==='proteus_open_document'?`Open Markdown tab: ${args?.path||''}`:`Browser ${args?.action||'action'}`}});
    assertPendingApprovalCurrent();assertAppToolActive();
@@ -323,8 +323,7 @@ export class CodexProvider {
        // A captured scoped tool owns command identity consent and sandbox checks.
        // Accepting its transport envelope grants no command authority; the bridge
        // still invokes the host handler, including on repeated calls.
-       const hostScoped=scopedTools.some(candidate=>candidate===tool&&candidate.name==='proteus_exec');
-       const args=meta.tool_params,answer=name==='proteus_folder_access'||hostScoped?'approve':await scopeAsk({type:'permission',question:'Allow Proteus app action?',details:{kind:'custom-tool',toolCallId:p.turnId,toolName:name,args,intention:`Proteus ${name} ${args.action||''}`}});
+       const args=meta.tool_params,answer=ownsToolAuthorization(name)?'approve':await scopeAsk({type:'permission',question:'Allow Proteus app action?',details:{kind:'custom-tool',toolCallId:p.turnId,toolName:name,args,intention:`Proteus ${name} ${args.action||''}`}});
        assertPendingApprovalCurrent();assertAppToolActive();const allowed=['approve','approve-auto'].includes(answer);
        if(allowed){if(approvedBridgeCalls.size>=16)approvedBridgeCalls.clear();approvedBridgeCalls.set(JSON.stringify([name,args]),{expires:Date.now()+15000});}
        client.respond(msg.id,{action:allowed?'accept':'decline',content:allowed?{}:null});

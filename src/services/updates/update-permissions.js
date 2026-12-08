@@ -6,7 +6,7 @@ export function updateCoordinatorPermission(run,request,{pid=process.pid}={}){
  if(run.schedule?.purpose!=='update'||authorization?.tool!=='proteus_update'||request?.kind!=='custom-tool'||request.managedApprovalRequired||request.requestSandboxBypass)return null;
  const names=new Map(['proteus_update','proteus_tabs','proteus_browser','proteus_desktop','proteus_chats'].flatMap(name=>[[name,name],['mcp__proteus_app__'+name,name]]));
  const tool=names.get(request.toolName),args=request.args||{};
- if(tool==='proteus_update'&&(args.hostId&&args.hostId!==authorization.hostId||['transfer-start','transfer-status'].includes(args.action)))return null;
+ if(tool==='proteus_update'&&(args.hostId&&args.hostId!==authorization.hostId||['transfer-prepare-receive','transfer-start','transfer-status'].includes(args.action)))return null;
  if(tool==='proteus_update')return {allowed:true,reason:'User-started update coordinator'};
  if(authorization.scopeVersion!==2||!authorization.hostId)return null;
  let allowed=false;

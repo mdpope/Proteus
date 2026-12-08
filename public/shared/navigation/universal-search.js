@@ -32,7 +32,7 @@ export function searchGroups(entries, query, limit = 8) {
   })).filter(group => group.entries.length);
 }
 
-export function createUniversalSearch({snapshot, findFiles, findChats, findScratches, findTerminals, onError}) {
+export function createUniversalSearch({snapshot, findFiles, findChats, findScratches, findTerminals, onError, openOverlay}) {
   const dialog = document.createElement('dialog');
   dialog.id = 'universal-search';
   dialog.className = 'universal-search';
@@ -47,6 +47,7 @@ export function createUniversalSearch({snapshot, findFiles, findChats, findScrat
   const results = dialog.querySelector('#universal-search-results'), status = dialog.querySelector('[role=status]');
   let local = [], remote = [], rows = [], buttons = [], active = -1;
   let controller, timer, generation=0, launching=false;
+  let overlay;
 
   function focusResult(index, reveal = true) {
     if (!rows.length) return;
@@ -149,10 +150,18 @@ export function createUniversalSearch({snapshot, findFiles, findChats, findScrat
   dialog.addEventListener('close',()=>{
     ++generation;clearTimeout(timer);controller?.abort();controller=null;
     local=[];remote=[];rows=[];buttons=[];results.replaceChildren();
+    if(overlay){
+      const child=overlay;
+      overlay=null;
+      document.body.append(dialog);
+      if(!child.closed)child.close();
+    }
   });
   return {open(){
     if (dialog.open) {field.focus();return;}
     local=snapshot();field.value='';active=-1;
+    overlay=openOverlay?.(dialog);
+    overlay?.addEventListener('pagehide',()=>{if(dialog.open)dialog.close();},{once:true});
     dialog.showModal();field.focus();update();
   }};
 }

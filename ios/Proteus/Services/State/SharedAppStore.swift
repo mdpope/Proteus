@@ -3,7 +3,6 @@ import SwiftUI
 import UIKit
 import WebKit
 import CryptoKit
-import JavaScriptCore
 import Security
 import ImageIO
 #if DEBUG
@@ -139,29 +138,23 @@ let nativeFixtureRelayOrigin = ""
     @Published var linkChatDraft: BrowserChatDraft?
     @Published var exportFile: BrowserExportFile?
     @Published var blockVideoAutoplay = UserDefaults.standard.bool(forKey: "proteus.block-video-autoplay")
-    @Published var loadedTabLimit = max(1, min(256, UserDefaults.standard.object(forKey: "proteus.loaded-tab-limit") as? Int ?? 7)) {
+    @Published var loadedTabLimit = max(1, min(256, UserDefaults.standard.object(forKey: "proteus.loaded-tab-limit") as? Int ?? 4)) {
         didSet {
             UserDefaults.standard.set(max(1, min(256, loadedTabLimit)), forKey: "proteus.loaded-tab-limit")
             scheduleBrowserPrune()
         }
     }
-    @Published private(set) var pageScales = UserDefaults.standard.dictionary(forKey: "proteus.page-scales.v1") as? [String: Int] ?? [:]
-    private static let domainContext: JSContext? = {
-        guard let url = Bundle.main.url(forResource: "domain-runtime", withExtension: "js", subdirectory: "markdown"), let script = try? String(contentsOf: url, encoding: .utf8), let context = JSContext() else { return nil }
-        context.evaluateScript(script); return context
-    }()
-    static func pageScaleDomain(_ url: URL) -> String? {
-        guard ["http", "https"].contains(url.scheme), let host = url.host?.lowercased(), url.user == nil, url.password == nil else { return nil }
-        let result = domainContext?.objectForKeyedSubscript("tldts")?.invokeMethod("getDomain", withArguments: [host, ["allowPrivateDomains": true]])
-        return result?.isString == true ? result?.toString() : host
+    func pageScale(_ tab: BrowserDescriptor) -> Int { min(500, max(25, tab.pageScalePercent ?? 100)) }
+    private func applyPageScale(_ tab: BrowserDescriptor, to view: WKWebView) {
+        let zoom = CGFloat(pageScale(tab)) / 100
+        if view.pageZoom != zoom { view.pageZoom = zoom }
     }
-    private func pageScaleKey(_ tab: BrowserDescriptor, url: URL) -> String? { Self.pageScaleDomain(url).map { (tab.incognito ? tab.privateStoreKey : account + "|" + tab.profileId) + "|" + $0 } }
-    func pageScale(_ tab: BrowserDescriptor) -> Int { guard let url = tab.url.flatMap(URL.init(string:)), let key = pageScaleKey(tab, url: url) else { return 100 }; return pageScales[key] ?? 100 }
-    func applyPageScale(_ id: String, url: URL) { guard let tab = browserTabs.first(where: { $0.id == id }), let key = pageScaleKey(tab, url: url) else { return }; browserViews[id]?.pageZoom = CGFloat(pageScales[key] ?? 100) / 100 }
     func adjustPageScale(_ id: String, delta: Int) {
-        guard let tab = browserTabs.first(where: { $0.id == id }), let url = tab.url.flatMap(URL.init(string:)), let key = pageScaleKey(tab, url: url) else { return }
-        pageScales[key] = delta == 0 ? 100 : min(500, max(25, pageScale(tab) + delta)); if !tab.incognito { UserDefaults.standard.set(pageScales.filter { !$0.key.hasPrefix("incognito:") }, forKey: "proteus.page-scales.v1") }
-        for row in browserTabs where row.url.flatMap(URL.init(string:)).flatMap({ pageScaleKey(row, url: $0) }) == key { if let url = row.url.flatMap(URL.init(string:)) { applyPageScale(row.id, url: url) } }
+        guard let index = browserTabs.firstIndex(where: { $0.id == id && $0.url != nil }) else { return }
+        let scale = delta == 0 ? 100 : min(500, max(25, pageScale(browserTabs[index]) + delta))
+        guard scale != pageScale(browserTabs[index]) else { return }
+        browserTabs[index].pageScalePercent = scale == 100 ? nil : scale
+        if let view = browserViews[id] { applyPageScale(browserTabs[index], to: view) }
     }
     private func videoScript() -> String {
         // Use the same player-scoped trusted-gesture policy as desktop. Only its portable
@@ -319,7 +312,7 @@ let nativeFixtureRelayOrigin = ""
         browserArchiveTasks[id]?.cancel()
         browserArchiveTasks[id] = Task { @MainActor [weak self, weak view] in
             do {
-                try await Task.sleep(for: .milliseconds(900))
+                try await Task.sleep(for: .seconds(3))
                 guard let self, let view, !Task.isCancelled, self.account == owner, self.browserViews[id] === view, view.url == url,
                       !view.scrollView.isDragging, !view.scrollView.isDecelerating, !view.isLoading else { return }
                 let sensitive = try await view.evaluateJavaScript("!!document.querySelector('input[type=password],input[autocomplete*=cc-],input[autocomplete*=password]')") as? Bool
@@ -691,7 +684,6 @@ let nativeFixtureRelayOrigin = ""
             if mirroredBrowserLoads.contains(tab.id), tab.customTitle == nil, let prior, !prior["title"].string.isEmpty { value["title"] = prior["title"] }
             for (key, field) in prior?.object ?? [:] where value[key] == nil && !["profileId", "customTitle", "hidden", "persist", "openedAt", "lastTouchedAt", "history"].contains(key) { value[key] = field }
             if let activity = tab.lastActivityAt { value["lastActivityAt"] = .string(activity) }
-            value["hidden"] = .bool(tab.hidden); value["persist"] = .bool(tab.persist)
             if prior == nil, explicitBrowserNavigations.contains(tab.id) || browserOperations[tab.id] != nil { value["url"] = .string("") }
             if tab.hidden { value["hidden"] = .bool(true) }; if tab.persist { value["persist"] = .bool(true) }; if let date = tab.openedAt.flatMap(ProviderAllowance.date) { value["openedAt"] = .string(instant.string(from: date)) }; if let date = tab.lastTouchedAt.flatMap(ProviderAllowance.date) { value["lastTouchedAt"] = .string(instant.string(from: date)) }
             if let customTitle = tab.customTitle { value["customTitle"] = .string(customTitle) }
@@ -722,12 +714,12 @@ let nativeFixtureRelayOrigin = ""
                 // Explicit user creation owns recordContentOpen. A metadata/KVO
                 // update must never reopen an orphan from an old device cache.
                 if tab["type"].string == "browser", priorByID[tab["id"].string] == nil { continue }
-                var value = tab.object
+                let value: JSON
                 if let old = priorByID[tab["id"].string], tab["type"].string == "browser" {
-                    value["url"] = old["url"]; value["history"] = old["history"]
-                    if JSON.object(value) == old { continue }
-                }
-                operations.append(.object(["action": .string("open"), "updateOnly": .bool(priorByID[tab["id"].string] != nil), "tab": .object(value)]))
+                    guard let update = NativeContentTabProjection.browserMetadataUpdate(tab, owner: old) else { continue }
+                    value = update
+                } else { value = tab }
+                operations.append(.object(["action": .string("open"), "updateOnly": .bool(priorByID[tab["id"].string] != nil), "tab": value]))
             }
             if prior.allSatisfy({ currentIDs.contains($0["id"].string) }), current.map({ $0["id"] }) != prior.map({ $0["id"] }) { operations.append(.object(["action": .string("reorder"), "ids": .array(current.map { $0["id"] })])) }
             guard !operations.isEmpty else { continue }
@@ -836,7 +828,10 @@ let nativeFixtureRelayOrigin = ""
                 history = BrowserTabHistory(entries: retainedHistory.entries, index: selected, currentEntryId: retainedHistory.entries[selected].id, revision: retainedHistory.revision)
             } else { history = Self.decodeBrowserHistory(ownerHistory) ?? retainedHistory }
             var descriptor = BrowserDescriptor(id: localID, title: title, url: address, scope: scope.hasPrefix("main:") ? "main" : scope.hasPrefix("team:") ? "team" : scope, customTitle: customTitle.isEmpty ? nil : customTitle, contentTabId: tab["id"].string, history: history, profileId: profile)
-            if existing?.profileId == profile, existing?.readingPosition?.url == address { descriptor.readingPosition = existing?.readingPosition }
+            if existing?.profileId == profile {
+                descriptor.pageScalePercent = existing?.pageScalePercent
+                if existing?.readingPosition?.url == address { descriptor.readingPosition = existing?.readingPosition }
+            }
             descriptor.hidden = tab["hidden"].bool; descriptor.persist = tab["persist"].bool; descriptor.openedAt = existing?.openedAt ?? (tab["openedAt"].string.isEmpty ? nil : tab["openedAt"].string)
             descriptor.lastActivityAt = tab["lastActivityAt"].string.isEmpty ? existing?.lastActivityAt : tab["lastActivityAt"].string
             let incomingTouch = tab["lastTouchedAt"].string
@@ -1228,8 +1223,13 @@ let nativeFixtureRelayOrigin = ""
         for original in operations {
             var op = original.object; let action = original["action"].string, id = original["tab"]["id"].string
             if action == "open" {
-                let present = rows.contains { $0["id"].string == id }
-                if original["updateOnly"].bool && !present { continue }
+                if original["updateOnly"].bool {
+                    guard let owner = rows.first(where: { $0["id"].string == id }) else { continue }
+                    if original["tab"]["type"].string == "browser" {
+                        guard let update = NativeContentTabProjection.browserMetadataUpdate(original["tab"], owner: owner) else { continue }
+                        op["tab"] = update
+                    }
+                }
                 if snapshot["closed"][id].int > 0 {
                     guard original["explicitReopen"].bool, original["observedClosedRevision"] == snapshot["closed"][id] else { continue }
                     op["action"] = .string("reopen"); op["closedRevision"] = snapshot["closed"][id]
@@ -1530,6 +1530,7 @@ let nativeFixtureRelayOrigin = ""
     /// their serial queues under a background task, preserving their order.
     func persistForBackground(releasingMemory: Bool = true) {
         for id in browserViews.keys { captureBrowserReadingPosition(id) }
+        suspendOffscreenMedia()
         flushDocumentScrollPositions()
         // N11-25: save a cold-launch copy of the visible page. Apply the same residency
         // budget when the app backgrounds. Memory warnings can reclaim dormant pages sooner.
@@ -1956,7 +1957,18 @@ let nativeFixtureRelayOrigin = ""
     func browserViewMounted(_ view: WKWebView, id: String) {
         guard isCurrentBrowserView(view, id: id) else { return }
         browserTouched[id] = Date()
+        view.setAllMediaPlaybackSuspended(false)
+        scheduleBrowserPreview(id)
         scheduleBrowserPrune()
+    }
+    /// A page that is not on screen keeps its history and position but must not keep decoding
+    /// video or ads. Persist pages are an explicit request to keep running, so they are left alone.
+    func browserViewDismounted(_ id: String) {
+        guard let view = browserViews[id], browserTabs.first(where: { $0.id == id })?.persist != true else { return }
+        view.setAllMediaPlaybackSuspended(true)
+    }
+    func suspendOffscreenMedia() {
+        for id in browserViews.keys where browserViews[id]?.window == nil { browserViewDismounted(id) }
     }
     func scheduleBrowserPrune() {
         guard browserPruneTask == nil else { return }
@@ -2055,6 +2067,7 @@ let nativeFixtureRelayOrigin = ""
               let index = browserTabs.firstIndex(where: { $0.id == id }) else { return false }
         if browserTabs[index].url == url.absoluteString, browserTabs[index].history != nil { refreshBrowser(id); return true }
         beginLiveBrowserLoad(id)
+        nativeHistorySelections.remove(id)
         serverRedirectedBrowsers.remove(id); originalBrowserLoads[id] = url.absoluteString
         mirroredBrowserLoads.remove(id)
         explicitBrowserNavigations.insert(id)
@@ -2233,30 +2246,64 @@ let nativeFixtureRelayOrigin = ""
     private func thumbnailKey(_ tab: BrowserDescriptor) -> String { "browser:" + account + ":" + tab.profileId + ":" + (tab.ownerHostId ?? "local") + ":" + (tab.contentTabId ?? tab.id) + ":" + (tab.url ?? "") }
     func browserPreviewKey(_ id: String) -> String? {
         guard let tab = browserTabs.first(where: { $0.id == id }), !tab.incognito,
-              tab.url != nil, profileAvailable(tab.profileId) else { return nil }
+              let url = tab.url, Self.safeURL(url) != nil, profileAvailable(tab.profileId) else { return nil }
         return thumbnailKey(tab)
+    }
+    func prefetchProjectBrowserPreviews(_ project: String, scope: String, remote: RemoteStore) async {
+        guard remote.connected, let host = remote.connection?.hostId, scope == "project:" + host + ":" + project,
+              remote.stateValue("capabilities").array.contains(.string("tabs.project-previews.v1")) else { return }
+        let owner = account
+        let candidates = tabs(in: scope).compactMap { tab -> (localID: String, ownerID: String, key: String)? in
+            guard tab.ownerHostId == host, let ownerID = tab.contentTabId, !tab.hidden, !tab.incognito,
+                  let url = tab.url, Self.safeURL(url) != nil, profileAvailable(tab.profileId) else { return nil }
+            return (tab.id, ownerID, thumbnailKey(tab))
+        }
+        let missing = await NativeThumbnailCache.missingFiles(candidates.map(\.key))
+        let cold = candidates.filter { missing.contains($0.key) }
+        for offset in stride(from: 0, to: cold.count, by: 8) {
+            guard !Task.isCancelled, account == owner, remote.connected, remote.connection?.hostId == host else { return }
+            let batch = cold.dropFirst(offset).prefix(8)
+            guard let reply = try? await remote.request("tabs.project-previews", ["id": .string(project), "tabIds": .array(batch.map { .string($0.ownerID) })]),
+                  reply["allowed"].bool, !reply["busy"].bool, !Task.isCancelled,
+                  account == owner, remote.connected, remote.connection?.hostId == host else { return }
+            let prefix = "data:image/jpeg;base64,"
+            let frames = reply["items"].array.prefix(8).compactMap { row -> (String, Data)? in
+                guard let requested = batch.first(where: { $0.ownerID == row["id"].string }),
+                      let current = browserTabs.first(where: { $0.id == requested.localID && !$0.hidden }),
+                      current.url == row["url"].string, current.profileId == row["profileId"].string,
+                      browserPreviewKey(current.id) == requested.key else { return nil }
+                let encoded = row["thumbnail"].string
+                guard encoded.utf8.count <= 88_000, encoded.hasPrefix(prefix),
+                      let data = Data(base64Encoded: String(encoded.dropFirst(prefix.count))) else { return nil }
+                return (requested.key, data)
+            }
+            NativeThumbnailCache.importBrowserPreviews(frames)
+            if offset + 8 < cold.count {
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            }
+        }
     }
     func browserOverviewSnapshot(_ id: String) -> NativeOverviewSnapshot? {
         guard !isIncognito(id), let view = browserViews[id] else { return nil }
-        let snapshot = NativeOverviewSnapshot.capture(view, id: "browser:" + id)
-        captureBrowserPreview(id)
-        return snapshot
+        captureBrowserPreview(id, beforeTransition: true)
+        return NativeOverviewSnapshot.capture(view, id: "browser:" + id)
     }
     private var lastBrowserPreview: [String: (key: String, date: Date)] = [:]
     private var pendingBrowserPreviews: [String: UUID] = [:]
     private var previewCaptureTasks: [String: Task<Void, Never>] = [:]
     func scheduleBrowserPreview(_ id: String) {
-        guard !isIncognito(id), previewCaptureTasks[id] == nil else { return }
+        guard browserViews[id] != nil, !isIncognito(id), previewCaptureTasks[id] == nil else { return }
         previewCaptureTasks[id] = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
             guard let self else { return }; previewCaptureTasks[id] = nil
-            if let tab = browserTabs.first(where: { $0.id == id }), selected(in: tab.scope) == id { captureBrowserPreview(id) }
+            captureBrowserPreview(id)
         }
     }
-    func captureBrowserPreview(_ id: String, leavingView: Bool = false) {
+    func captureBrowserPreview(_ id: String, beforeTransition: Bool = false) {
         guard UIApplication.shared.applicationState == .active, let key = browserPreviewKey(id),
               let view = browserViews[id], view.window != nil, !view.isLoading,
-              !view.scrollView.isDragging, !view.scrollView.isDecelerating, !view.scrollView.isZooming,
+              view.bounds.width > 20, view.bounds.height > 20,
+              beforeTransition || (!view.scrollView.isDragging && !view.scrollView.isDecelerating && !view.scrollView.isZooming),
               let url = view.url, Self.safeURL(url.absoluteString) != nil,
               (pendingBrowserLoads[id] == nil || browserSavedPages[id] != nil), pendingBrowserPreviews[id] == nil,
               browserTabs.first(where: { $0.id == id })?.url == url.absoluteString
@@ -2268,12 +2315,15 @@ let nativeFixtureRelayOrigin = ""
         pendingBrowserPreviews[id] = request
         let config = WKSnapshotConfiguration()
         config.snapshotWidth = 360
-        config.afterScreenUpdates = !leavingView
-        view.takeSnapshot(with: config) { [weak self, weak view] image, _ in
+        config.afterScreenUpdates = !beforeTransition
+        view.takeSnapshot(with: config) { [weak self] image, _ in
             Task { @MainActor in
                 guard let self, self.pendingBrowserPreviews[id] == request else { return }
                 self.pendingBrowserPreviews[id] = nil
-                guard let view, self.browserViews[id] === view else { return }
+                // The page can be unloaded while WebKit returns the last
+                // rendered image. Only a replacement view or a changed
+                // destination should invalidate that capture.
+                guard self.browserViews[id] == nil || self.browserViews[id] === view else { return }
                 guard view.url == url, self.browserPreviewKey(id) == key else {
                     self.scheduleBrowserPreview(id)
                     return
@@ -2284,32 +2334,64 @@ let nativeFixtureRelayOrigin = ""
             }
         }
     }
-    func goBack(_ id: String) { if let item = adjacentHistoryItem(id, back: true) { goBrowserHistory(item, in: id) } }
+    @discardableResult func goBack(_ id: String) -> Bool {
+        guard let item = adjacentHistoryItem(id, back: true) else { return false }
+        return goBrowserHistory(item, in: id)
+    }
     func goForward(_ id: String) { if let item = adjacentHistoryItem(id, back: false) { goBrowserHistory(item, in: id) } }
     func hasBrowserHistory(_ id: String, back: Bool) -> Bool { adjacentHistoryItem(id, back: back) != nil }
+    private var nativeHistorySelections = Set<String>()
+    private func nativeHistoryItems(_ id: String, back: Bool, limit: Int) -> [BrowserHistoryItem] {
+        guard browserSavedPages[id] == nil, let view = browserViews[id] else { return [] }
+        guard back ? view.canGoBack : view.canGoForward else { return [] }
+        let list = view.backForwardList
+        let items = back ? Array(list.backList.reversed()) : list.forwardList
+        return Array(items.lazy.enumerated().compactMap { index, item -> BrowserHistoryItem? in
+            guard let url = Self.historyURL(item.url.absoluteString) else { return nil }
+            return BrowserHistoryItem(index: index, url: url, title: item.title, nativeItem: ObjectIdentifier(item))
+        }.prefix(limit))
+    }
     private func adjacentHistoryItem(_ id: String, back: Bool) -> BrowserHistoryItem? {
-        guard let history = browserTabs.first(where: { $0.id == id })?.history, history.entries.indices.contains(history.index) else { return nil }
-        let step = back ? -1 : 1
-        var index = history.index + step
-        while history.entries.indices.contains(index) {
-            if let item = historyItem(history, index: index) { return item }
-            index += step
+        if !nativeHistorySelections.contains(id), let history = browserTabs.first(where: { $0.id == id })?.history, history.entries.indices.contains(history.index) {
+            let step = back ? -1 : 1
+            var index = history.index + step
+            while history.entries.indices.contains(index) {
+                if let item = historyItem(history, index: index) { return item }
+                index += step
+            }
         }
-        return nil
+        return nativeHistoryItems(id, back: back, limit: 1).first
     }
     private func historyItem(_ history: BrowserTabHistory, index: Int) -> BrowserHistoryItem? {
         let entry = history.entries[index]
         return Self.historyURL(entry.url).map { BrowserHistoryItem(index: index, url: $0, title: entry.title, entryId: entry.id) }
     }
     func browserHistory(_ id: String, back: Bool) -> [BrowserHistoryItem] {
-        guard let history = browserTabs.first(where: { $0.id == id })?.history, history.entries.indices.contains(history.index) else { return [] }
-        if back { return (0..<history.index).reversed().compactMap { historyItem(history, index: $0) } }
-        return ((history.index + 1)..<history.entries.count).compactMap { historyItem(history, index: $0) }
+        if !nativeHistorySelections.contains(id), let history = browserTabs.first(where: { $0.id == id })?.history, history.entries.indices.contains(history.index) {
+            let indices = back ? Array((0..<history.index).reversed()) : Array((history.index + 1)..<history.entries.count)
+            let saved = indices.compactMap { historyItem(history, index: $0) }
+            if !saved.isEmpty { return saved }
+        }
+        return nativeHistoryItems(id, back: back, limit: Int.max)
     }
-    func goBrowserHistory(_ item: BrowserHistoryItem, in id: String) {
-        guard let index = browserTabs.firstIndex(where: { $0.id == id }), let history = browserTabs[index].history else { return }
+    @discardableResult func goBrowserHistory(_ item: BrowserHistoryItem, in id: String) -> Bool {
+        if let identity = item.nativeItem {
+            guard let view = browserViews[id], browserSavedPages[id] == nil else { return false }
+            let list = view.backForwardList
+            guard let target = (list.backList + list.forwardList).first(where: { ObjectIdentifier($0) == identity && $0.url == item.url }) else { return false }
+            // Ads, redirects and locally restored pages can appear in WebKit before they
+            // have a shared entry. Traverse that live page without rewriting owner history.
+            let previousSelection = nativeHistorySelections.insert(id)
+            let previousMirror = mirroredBrowserLoads.insert(id)
+            if view.go(to: target) != nil { return true }
+            if previousSelection.inserted { nativeHistorySelections.remove(id) }
+            if previousMirror.inserted { mirroredBrowserLoads.remove(id) }
+            return false
+        }
+        guard let index = browserTabs.firstIndex(where: { $0.id == id }), let history = browserTabs[index].history else { return false }
         let target = item.entryId.flatMap { selected in history.entries.firstIndex { $0.id == selected } } ?? (item.entryId == nil ? item.index : -1)
-        guard history.entries.indices.contains(target), target != history.index, history.entries[target].url == item.url.absoluteString else { return }
+        guard history.entries.indices.contains(target), target != history.index, history.entries[target].url == item.url.absoluteString else { return false }
+        nativeHistorySelections.remove(id)
         mirroredBrowserLoads.remove(id)
         explicitBrowserNavigations.remove(id)
         let item = BrowserHistoryItem(index: target, url: item.url, title: item.title, entryId: history.entries[target].id)
@@ -2333,6 +2415,7 @@ let nativeFixtureRelayOrigin = ""
             let native = distance > 0 && candidates.count >= distance && Array(candidates.prefix(distance)).map({ $0.url.absoluteString }) == expected ? candidates[distance - 1] : nil
             if let native { view.go(to: native) } else { view.load(URLRequest(url: item.url)) }
         } else { reload(id) }
+        return true
     }
     private var activeHistoryTraversals: [String: String] = [:]
     func prepareBrowserHistoryNavigation(_ url: URL, in id: String) {
@@ -2355,7 +2438,7 @@ let nativeFixtureRelayOrigin = ""
         guard NativeDesignPreview.enabled, let view = browserViews[id], view.window != nil, view.bounds.width > 20, view.url?.absoluteString != url.absoluteString,
               let history = browserTabs.first(where: { $0.id == id })?.history, history.entries.indices.contains(history.index) else { return }
         let key = "page:" + history.entries[history.index].id
-        let configuration = WKSnapshotConfiguration(); configuration.afterScreenUpdates = false; configuration.snapshotWidth = NSNumber(value: Double(view.bounds.width))
+        let configuration = WKSnapshotConfiguration(); configuration.afterScreenUpdates = false; configuration.snapshotWidth = NSNumber(value: min(480, Double(view.bounds.width)))
         view.takeSnapshot(with: configuration) { image, _ in if let image { Task { @MainActor in NativeScreenMemory.store(key, image) } } }
     }
     /// The remembered image of the adjacent saved page, if any.
@@ -2372,7 +2455,6 @@ let nativeFixtureRelayOrigin = ""
         // Navigation type alone is not evidence of trusted input: a script can
         // activate a link/form too. Only the isolated-world interaction callback
         // (or explicit app navigation) releases a mirror.
-        applyPageScale(id, url: url)
         if activeHistoryTraversals[id] == nil { pendingBrowserLoads[id] = url.absoluteString }
         if originalBrowserLoads[id] == nil { originalBrowserLoads[id] = url.absoluteString }
     }
@@ -2423,7 +2505,7 @@ let nativeFixtureRelayOrigin = ""
     /// including an SPA route change long after the tap. Passive redirects never do.
     func browserDidReceiveTrustedInteraction(_ id: String) {
         pendingBrowserPositions[id] = nil
-        mirroredBrowserLoads.remove(id)
+        if !nativeHistorySelections.contains(id) { mirroredBrowserLoads.remove(id) }
     }
     func completeBrowserNavigation(_ url: URL, title: String, in id: String, nativePosition: Int? = nil, sameDocumentObservation: Bool = false) {
         if applyingContent {
@@ -2463,7 +2545,7 @@ let nativeFixtureRelayOrigin = ""
         if mirrored {
             if let nativePosition { nativeHistoryPosition[id] = nativePosition }
             historyNavigation[id] = nil
-            var state = browserNavigation[id] ?? BrowserNavigationState(); state.url = url.absoluteString; state.title = title; state.isLoading = false; state.canGoBack = prior.history.map { $0.index > 0 } ?? false; state.canGoForward = prior.history.map { $0.index + 1 < $0.entries.count } ?? false; browserNavigation[id] = state
+            publishBrowserNavigation(id, url: url.absoluteString, title: title, isLoading: false)
             return
         }
         var tab = prior
@@ -2485,11 +2567,11 @@ let nativeFixtureRelayOrigin = ""
             queueBrowserOperation(prior, action: traversed ? "browser-traverse" : "browser-navigate", entry: tab.history?.entries[tab.history?.index ?? 0])
         }
         if tab != browserTabs[index] { browserTabs[index] = tab }
-        var state = browserNavigation[id] ?? BrowserNavigationState()
-        state.url = url.absoluteString; state.title = title; state.isLoading = false
-        state.canGoBack = tab.history.map { $0.index > 0 } ?? false
-        state.canGoForward = tab.history.map { $0.index + 1 < $0.entries.count } ?? false
-        browserNavigation[id] = state
+        publishBrowserNavigation(id, url: url.absoluteString, title: title, isLoading: false)
+    }
+    private func publishBrowserNavigation(_ id: String, url: String, title: String, isLoading: Bool) {
+        let state = BrowserNavigationState(url: url, title: title, canGoBack: hasBrowserHistory(id, back: true), canGoForward: hasBrowserHistory(id, back: false), isLoading: isLoading)
+        if browserNavigation[id] != state { browserNavigation[id] = state }
     }
     static func decodeBrowserHistory(_ json: JSON) -> BrowserTabHistory? {
         guard let data = try? JSONEncoder().encode(json), let value = try? JSONDecoder().decode(BrowserTabHistory.self, from: data) else { return nil }
@@ -2531,7 +2613,6 @@ let nativeFixtureRelayOrigin = ""
             if !browserTabs.contains(where: { $0.id != id && $0.incognito && $0.privateStoreKey == tab.privateStoreKey }) {
                 let store = profileStores.removeValue(forKey: tab.privateStoreKey)
                 store?.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { }
-                pageScales = pageScales.filter { !$0.key.hasPrefix(tab.privateStoreKey + "|") }
             }
         }
         previewCaptureTasks.removeValue(forKey: id)?.cancel(); browserArchiveTasks.removeValue(forKey: id)?.cancel()
@@ -2555,9 +2636,11 @@ let nativeFixtureRelayOrigin = ""
         pendingBrowserPositions[id] = nil
         historyNavigation.removeValue(forKey: id)
         activeHistoryTraversals.removeValue(forKey: id)
+        nativeHistorySelections.remove(id)
         mirroredBrowserLoads.remove(id)
         pendingBrowserLoads.removeValue(forKey: id); nativeHistoryPosition.removeValue(forKey: id)
         browserObservations.removeValue(forKey: id)?.forEach { $0.invalidate() }
+        browserObservationTasks.removeValue(forKey: id)?.cancel()
         browserNavigation.removeValue(forKey: id)
         if let view = browserViews.removeValue(forKey: id) { view.navigationDelegate = nil; view.uiDelegate = nil; view.stopLoading(); view.removeFromSuperview() }
         unloadedBrowsers.insert(id)
@@ -2631,32 +2714,52 @@ let nativeFixtureRelayOrigin = ""
         browserViews[tab.id] = view
         browserTouched[tab.id] = Date()
         scheduleBrowserPrune()
-        browserObservations[tab.id] = [observeBrowser(view, id: tab.id, keyPath: \.canGoBack), observeBrowser(view, id: tab.id, keyPath: \.canGoForward), observeBrowser(view, id: tab.id, keyPath: \.isLoading), observeBrowser(view, id: tab.id, keyPath: \.url), observeBrowser(view, id: tab.id, keyPath: \.title), observeBrowserPosition(view, id: tab.id), view.scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in Task { @MainActor in self?.restoreBrowserReadingPosition(tab.id) } }]
+        let id = tab.id
+        browserObservations[id] = [observeBrowser(view, id: id, keyPath: \.canGoBack), observeBrowser(view, id: id, keyPath: \.canGoForward), observeBrowser(view, id: id, keyPath: \.isLoading), observeBrowser(view, id: id, keyPath: \.url), observeBrowser(view, id: id, keyPath: \.title), observeBrowserPosition(view, id: id), view.scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
+            // Layout changes on scrolling and advertising pages are frequent. Only
+            // attempt a position restore while there is a saved position to apply.
+            MainActor.assumeIsolated {
+                guard let self, self.pendingBrowserPositions[id] != nil else { return }
+                self.restoreBrowserReadingPosition(id)
+            }
+        }]
         if tab.readingPosition?.url == tab.url { pendingBrowserPositions[tab.id] = Date().addingTimeInterval(8) }
-        if let text = tab.url, let url = URL(string: text) { mirroredBrowserLoads.insert(tab.id); pendingBrowserLoads[tab.id] = url.absoluteString; applyPageScale(tab.id, url: url); restoreBrowserPage(tab, view: view, url: url) }
+        applyPageScale(tab, to: view)
+        if let text = tab.url, let url = URL(string: text) {
+            pendingBrowserLoads[tab.id] = url.absoluteString
+            if explicitBrowserNavigations.contains(tab.id) { view.load(URLRequest(url: url)) }
+            else { mirroredBrowserLoads.insert(tab.id); restoreBrowserPage(tab, view: view, url: url) }
+        }
         return view
     }
+    private var browserObservationTasks: [String: Task<Void, Never>] = [:]
     private func observeBrowser<Value>(_ view: WKWebView, id: String, keyPath: KeyPath<WKWebView, Value>) -> NSKeyValueObservation {
         view.observe(keyPath, options: [.new]) { [weak self, weak view] _, _ in
-            Task { @MainActor [weak self, weak view] in
-                guard let self, let view, self.browserViews[id] === view,
-                      let index = self.browserTabs.firstIndex(where: { $0.id == id }) else { return }
-                // Commit settled same-document navigation into the saved stack.
-                if !view.isLoading, let url = view.url, (self.pendingBrowserLoads[id] == url.absoluteString || self.pendingBrowserLoads[id] == nil && self.browserNavigation[id]?.url != url.absoluteString) {
-                    self.completeBrowserNavigation(url, title: view.title ?? url.host ?? "Browser", in: id, nativePosition: view.backForwardList.backList.count, sameDocumentObservation: true)
-                }
-                let history = self.browserTabs[index].history
-                let state = BrowserNavigationState(url: view.url?.absoluteString ?? "", title: view.title ?? "", canGoBack: history.map { $0.index > 0 } ?? view.canGoBack, canGoForward: history.map { $0.index + 1 < $0.entries.count } ?? view.canGoForward, isLoading: view.isLoading)
-                if self.browserNavigation[id] != state { self.browserNavigation[id] = state }
-                // Late KVO can describe the old page while a requested traversal begins.
-                // Commit only a settled requested target or an unblocked same-document URL.
-                if !view.isLoading, state.url == self.browserTabs[index].url, !state.title.isEmpty {
-                    var tab = self.browserTabs[index]
-                    tab.title = tab.customTitle ?? state.title
-                    if !self.mirroredBrowserLoads.contains(id), let current = tab.history?.index, tab.history?.entries.indices.contains(current) == true { tab.history?.entries[current].title = tab.title }
-                    if tab != self.browserTabs[index] { self.browserTabs[index] = tab }
+            MainActor.assumeIsolated {
+                guard let self, let view, self.browserViews[id] === view, self.browserObservationTasks[id] == nil else { return }
+                self.browserObservationTasks[id] = Task { @MainActor [weak self, weak view] in
+                    guard let self, !Task.isCancelled else { return }
+                    self.browserObservationTasks[id] = nil
+                    guard let view, self.browserViews[id] === view else { return }
+                    self.refreshObservedBrowser(view, id: id)
                 }
             }
         }
+    }
+    private func refreshObservedBrowser(_ view: WKWebView, id: String) {
+        guard let index = browserTabs.firstIndex(where: { $0.id == id }) else { return }
+        // The URL, title, loading and navigation KVO notifications describe one page.
+        // Read them once per update burst and retain same-document history.
+        if !view.isLoading, let url = view.url, (pendingBrowserLoads[id] == url.absoluteString || pendingBrowserLoads[id] == nil && browserNavigation[id]?.url != url.absoluteString) {
+            completeBrowserNavigation(url, title: view.title ?? url.host ?? "Browser", in: id, nativePosition: view.backForwardList.backList.count, sameDocumentObservation: true)
+        }
+        let url = view.url?.absoluteString ?? "", title = view.title ?? ""
+        publishBrowserNavigation(id, url: url, title: title, isLoading: view.isLoading)
+        // A late observation can describe the outgoing page while a traversal begins.
+        guard !view.isLoading, url == browserTabs[index].url, !title.isEmpty else { return }
+        var tab = browserTabs[index]
+        tab.title = tab.customTitle ?? title
+        if !mirroredBrowserLoads.contains(id), let current = tab.history?.index, tab.history?.entries.indices.contains(current) == true { tab.history?.entries[current].title = tab.title }
+        if tab != browserTabs[index] { browserTabs[index] = tab }
     }
 }

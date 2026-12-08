@@ -3,6 +3,7 @@ import {bindScreenshotDrop} from '../../shared/ui/screenshot-drop.js';
 import {imageViewport} from '../../shared/ui/content-zoom.js';
 const selections=new Map(),sentPreviews=new Map();
 const screenshotDestinations=new WeakMap();
+const fileDropBindings=new WeakMap();
 // N11-18: no file type or size limits. Files are hashed and uploaded in slices so even very large
 // files never need to fit in renderer memory; the owner checks its own free disk space.
 const MAX_BATCH_FILES=256,CHUNK_BYTES=256*1024,HASH_SLICE_BYTES=4*1024*1024;
@@ -97,8 +98,50 @@ export async function attachScreenshotToVisibleChat(root,read){
   if(!destination)throw Error('Open a chat with an available message composer in this window.');
   const value=await read();
   if(current()?.key!==destination.key)throw Error('The visible chat changed. The screenshot is still in the tray.');
+  if(destination.stage){const undo=await destination.stage(new File([value.bytes],value.name,{type:value.type}),()=>current()?.key===destination.key);if(current()?.key!==destination.key){await undo?.();throw Error('The visible chat changed. The screenshot is still in the tray.');}return;}
   const {key,maxFiles}=destination;
   if(!appendDraftAttachments(key,[new File([value.bytes],value.name,{type:value.type})],maxFiles))throw Error(`This chat draft already has ${maxFiles} attachments.`);
+}
+export function registerScreenshotAttachmentDestination(host,{key,ready,stage}){host.classList.add('chat-attachment-picker');screenshotDestinations.set(host,{key,ready,stage});return ()=>screenshotDestinations.delete(host);}
+function bindDroppedChatFiles(target,{ready,add,notify}){
+  fileDropBindings.get(target)?.abort();
+  const controller=new AbortController(),{signal}=controller;
+  fileDropBindings.set(target,controller);
+  const fileDrag=event=>event.dataTransfer?.types.includes('Files')&&!event.dataTransfer.types.includes('application/x-proteus-screenshot');
+  target.addEventListener('dragover',event=>{
+    if(!fileDrag(event))return;
+    event.preventDefault();event.stopPropagation();
+    const enabled=ready();
+    event.dataTransfer.dropEffect=enabled?'copy':'none';
+    target.classList.toggle('screenshot-drop-active',enabled);
+  },{signal});
+  target.addEventListener('dragleave',event=>{
+    if(!target.contains(event.relatedTarget))target.classList.remove('screenshot-drop-active');
+  },{signal});
+  target.addEventListener('drop',event=>{
+    target.classList.remove('screenshot-drop-active');
+    if(!fileDrag(event))return;
+    event.preventDefault();event.stopPropagation();
+    if(!ready()){notify('File attachments are unavailable in this composer.');return;}
+    // A native drag's File objects are only accessible during the drop event.
+    const items=[...event.dataTransfer.items].filter(item=>item.kind==='file');
+    const candidates=items.length?items.map(item=>{
+      const entry=item.webkitGetAsEntry?.();
+      return {file:entry?.isDirectory?null:item.getAsFile(),name:entry?.name,folder:entry?.isDirectory===true};
+    }):[...event.dataTransfer.files].map(file=>({file,name:file.name}));
+    void (async()=>{
+      const files=[],failures=[];
+      for(const {file,name,folder} of candidates){
+        if(!file){failures.push((name||'Dropped item')+(folder?' is a folder':' could not be read'));continue;}
+        try{await file.slice(0,1).arrayBuffer();files.push(file);}
+        catch{failures.push((file.name||name||'Dropped file')+' could not be read');}
+      }
+      if(signal.aborted||!target.isConnected||!ready())return;
+      if(files.length)add(files);
+      if(failures.length)notify('Could not attach: '+failures.join(', ')+'.');
+      else if(!candidates.length)notify('No readable files were dropped.');
+    })();
+  },{signal});
 }
 export function mountAttachmentPicker({key,host,textarea,provider,mediaTypes={},notify,onChange=()=>{},maxFiles=MAX_BATCH_FILES}){
   const accepted=()=>provider()?(mediaTypes[provider()]||[]):[...new Set(Object.values(mediaTypes).flat())];
@@ -129,7 +172,12 @@ export function mountAttachmentPicker({key,host,textarea,provider,mediaTypes={},
   const composer=host.closest('.composer,form');
   const receiveScreenshot=()=>canAttach()&&!textarea?.disabled?async read=>add([await read()]):null;
   bindScreenshotDrop(composer||host,receiveScreenshot,notify);
-  if(!composer&&textarea&&!host.contains(textarea))bindScreenshotDrop(textarea,receiveScreenshot,notify);
+  const fileDrop={ready:()=>canAttach()&&!textarea?.disabled,add,notify};
+  bindDroppedChatFiles(composer||host,fileDrop);
+  if(textarea&&!(composer||host).contains(textarea)){
+    bindScreenshotDrop(textarea,receiveScreenshot,notify);
+    bindDroppedChatFiles(textarea,fileDrop);
+  }
   textarea?.addEventListener('paste',event=>{
     const clipboard=event.clipboardData;if(!clipboard)return;
     const files=[...(clipboard.items||[])].filter(item=>item.kind==='file').map(item=>item.getAsFile()).filter(Boolean);
@@ -212,18 +260,30 @@ export const prepareLocalAttachments=options=>prepareAttachments({...options,sen
 const textTypes=/^(text\/|application\/(json|xml|x-yaml|yaml|csv|x-sh|javascript|x-ndjson))/;
 export function openStoredAttachment(name,load){return openStoredAttachments([{name}],0,load);}
 export async function openStoredAttachments(items,index,load){
-  closePreview();items=items.slice();let selected=Math.max(0,Math.min(index,items.length-1)),generation=0,urls=[],photo;
+  if(!items.length)return;
+  closePreview();items=items.slice();let selected=Math.max(0,Math.min(index,items.length-1)),generation=0,urls=[],photo,expiryTimer;
   const dialog=document.createElement('dialog');dialog.id='attachment-image-preview';dialog.className='attachment-image-preview attachment-file-viewer';dialog.tabIndex=-1;
   dialog.innerHTML='<div class="heading"><strong></strong><small class="note" data-file-details></small><span class="actions"><button data-previous aria-label="Previous attachment">‹</button><button data-next aria-label="Next attachment">›</button><a class="button" hidden>Save a copy</a><button data-close aria-label="Close attachment">×</button></span></div><div data-file-content></div>';
   document.body.append(dialog);const previous=dialog.querySelector('[data-previous]'),next=dialog.querySelector('[data-next]'),content=dialog.querySelector('[data-file-content]');
-  const release=()=>{photo?.dispose();photo=null;urls.forEach(url=>URL.revokeObjectURL(url));urls=[];};
+  const release=()=>{clearTimeout(expiryTimer);photo?.dispose();photo=null;urls.forEach(url=>URL.revokeObjectURL(url));urls=[];};
   const show=async()=>{
     const version=++generation,item=items[selected],active=document.activeElement;release();previous.disabled=selected===0;next.disabled=selected===items.length-1;
     if(active===previous&&previous.disabled||active===next&&next.disabled)dialog.focus();
     dialog.querySelector('strong').textContent=item.name||'Attachment';dialog.querySelector('a').hidden=true;content.textContent='Loading…';
     const details=file=>{dialog.querySelector('[data-file-details]').textContent=[file.createdAt&&'Created '+new Date(file.createdAt).toLocaleString(),file.modifiedAt&&'Modified '+new Date(file.modifiedAt).toLocaleString(),Number.isFinite(file.size)&&sizeLabel(file.size)].filter(Boolean).join(' · ');};details(item);
     try{
-      const file=await load(item,selected);if(version!==generation||!dialog.isConnected)return;details({...item,...file});
+      const file=await load(item,selected);if(version!==generation||!dialog.isConnected)return;
+      const expiry=Date.parse(file.expiresAt||item.expiresAt||'');
+      if(Number.isFinite(expiry)){
+        const expire=()=>{
+          const remaining=expiry-Date.now();
+          if(remaining>0)expiryTimer=setTimeout(expire,Math.min(remaining,2147483647));
+          else if(dialog.open&&version===generation)dialog.close();
+        };
+        if(expiry<=Date.now())throw Error('This attachment expired.');
+        expire();
+      }
+      details({...item,...file});
       const type=String(file.mediaType||'').toLowerCase(),url=URL.createObjectURL(new Blob([file.bytes],{type:'application/octet-stream'}));urls.push(url);
       const save=dialog.querySelector('a');save.href=url;save.download=file.name||item.name||'Attachment';save.hidden=false;content.replaceChildren();
       if(['image/png','image/jpeg','image/gif','image/webp'].includes(type)){

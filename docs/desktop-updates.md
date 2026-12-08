@@ -1,3 +1,41 @@
+## Dec 2 — navigation verification after window restoration
+
+The owner waits until every saved window has restored its session before comparing navigation. If a candidate fails and the previous app starts, each boot keeps its own private navigation comparison beside the job receipt. The status view uses the latest comparison. These receipts contain bounded tab and window identities and hashes.
+
+## Dec 2 — managed rollouts and AI recovery
+
+Enable **Install managed updates** for the controller's pairing in **Computer Connections** on
+each enrolled owner. In an ordinary controller chat, use `proteus_managed_updates` to preview
+one frozen source commit and a named set of targets. Each owner resolves its own platform and
+architecture in the signed publisher catalog. Start asks for one explicit decision covering those
+devices and package digests. The owner journals admission, stages the selected package, waits for
+idle and reuses the independent updater to replace the app in place. Verification checks the
+running package, saved windows, navigation and chat histories. The controller records
+unavailability, an exception or a verified result in the initiating chat and delivers the
+evidence to its active provider when possible. Transport retries retain the original operation ID.
+
+For a blocked update, the controller can start an unassigned recovery chat using the owner's
+configured update defaults. The chat adopts the same journal when a job exists. It gets the
+existing updater tools for review, handoff, reconciliation and verification. The paired task
+returns the failed stage, health, preservation and rollback to the originating chat. Keep existing
+approval boundaries for unrelated tools and prompt for a fresh rollout approval when a corrected
+build changes a package digest. Older owners can bootstrap through the established signed package
+and update-chat flow.
+
+Signed updater jobs can apply packaged, versioned JSON migrations while the previous owner is
+stopped. Before any replacement, the migration plan binds exact input/output hashes and
+preimages to the job. Rollback reverses only files that still match the recorded migration output.
+Unexpected edits need review. Dec 2 introduces the runner and exercises a reversible migration
+in fixtures. It registers no new live data-format change.
+
+The updater stages a verified extraction by moving it into its job directory. Recovery copies ask
+the filesystem for copy-on-write cloning while retaining the normal copy fallback and hash checks.
+After a managed installation is verified, the owner can compress the older of two eligible recovery
+generations. It extracts the archive into private temporary storage and checks every file against
+the original receipt before retiring unpacked data. The immediate rollback generation remains
+unpacked. Use `restore-recovery-copy` with a verified recovery ID for an isolated copy whose hashes
+have been checked. Restoration into a live profile remains a separate recovery decision.
+
 ## Nov 27 — browser-history decisions from the controlling chat
 
 From the original update chat, review a prepared job using its job ID and revision. The owner checks each renderer's pending navigation against the current saved history. A review returns the window, scope, tab, pending operation, scope revision and opaque digest. Page addresses remain on the owner. A previous checkpoint message can outlive its conflict. A clear review includes a fresh preservation checkpoint across the open windows.
@@ -388,6 +426,10 @@ update and rollback (`CLAUDE_CONFIG_DIR`, `PROTEUS_CLAUDE_PATH`, `CODEX_HOME`,
 authentication stores; silently dropping one can appear to sign the user out. Do not add tokens
 to journal fields or widen the helper's environment allowlist to arbitrary secrets. Isolated
 candidate smoke tests must replace these locations and disable real provider executables.
+On Mac, the preservation receipt also records the selected Claude authentication mode. When
+setup-token mode is active, the pre-restart check records whether that item is present in the
+login Keychain. Recovery reports a changed mode or a now-missing item by name. It checks item
+metadata and leaves the Keychain untouched.
 For sign-in continuity acceptance, record non-secret availability before/after restart and the
 selected runtime identity; a retained credential-file hash or Keychain item is insufficient.
 If the provider was already unavailable, report continuity as unverified, not newly broken or

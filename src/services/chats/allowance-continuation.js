@@ -10,12 +10,34 @@ const applicable=(run,windows)=>{
  return windows.filter(w=>!w.modelId||!model||model==='default'||w.modelId===model).filter(w=>run.schedule.provider!=='claude'||!family||!(/(?:opus|sonnet|haiku)/i.test(w.modelFamily||w.id)&&!(w.modelFamily||w.id).toLowerCase().includes(family)));
 };
 const fresh=(quota,now)=>quota?.available&&!quota.stale&&!quota.error&&(!quota.observedAt||Number.isFinite(Date.parse(quota.observedAt))&&Math.abs(now-Date.parse(quota.observedAt))<300000);
+// A window is exhausted at 0% remaining or when the provider rejected requests in it.
+const exhausted=w=>!w.unlimited&&(w.remainingPercent===0||w.status==='rejected');
+const FALLBACK_MS=60*60*1000,UNAVAILABLE_GRACE_MS=30*60*1000;
 export function allowanceReset(run,quota,now){
  if(!fresh(quota,now))return null;
- const windows=applicable(run,quota.windows||[]),blocked=windows.filter(w=>w.remainingPercent===0&&!w.unlimited);
+ const windows=applicable(run,quota.windows||[]),blocked=windows.filter(exhausted);
  if(!blocked.length||blocked.some(w=>!Number.isFinite(Date.parse(w.resetAt))||Date.parse(w.resetAt)<=now||w.resetSource&&w.resetSource!=='provider'))return null;
  return {resetAt:new Date(Math.max(...blocked.map(w=>Date.parse(w.resetAt)))).toISOString(),windowIds:blocked.map(w=>w.id)};
 }
+/** The provider reset recorded on the failure itself (for example Claude's rate-limit event). */
+export function failureReset(run){
+ const state=chatRecoveryState(run);if(!state)return null;
+ const event=run.events.findLast?.(e=>e.at===state.eventAt&&e.data?.failure?.kind==='allowance')||run.events.filter(e=>e.at===state.eventAt&&e.data?.failure?.kind==='allowance').pop();
+ const value=Date.parse(event?.data?.failure?.resetAt);return Number.isFinite(value)?value:null;
+}
+/**
+ * When to continue an allowance-limited turn, in order of evidence:
+ * a fresh quota with a provider reset; a fresh quota showing allowance is already
+ * back (continue now); the reset the provider reported with the failure; and,
+ * only when the owner opted in and nothing else is known, an hourly retry.
+ */
+export function continuationPlan(run,quota,now,{fallback=false}={}){
+ const reset=allowanceReset(run,quota,now);if(reset)return {...reset,source:'quota'};
+ if(fresh(quota,now)&&!applicable(run,quota.windows||[]).some(exhausted))return {resetAt:new Date(now).toISOString(),windowIds:[],source:'available'};
+ const reported=failureReset(run);if(reported)return {resetAt:new Date(Math.max(reported,now)).toISOString(),windowIds:[],source:'failure'};
+ return fallback?{resetAt:new Date(now+FALLBACK_MS).toISOString(),windowIds:[],source:'fallback'}:null;
+}
+const planNote=plan=>!plan?'Provider-reported allowance reset is unavailable. Manual continuation is still available.':plan.source==='available'?'Allowance is available again.':plan.source==='fallback'?'The provider did not report a reset time. Proteus will try again every hour.':null;
 // One owner/runner persists intent and delivery in the same run record. A fresh
 // quota check never performs a model turn. Timers scan UTC instants, so long waits,
 // restart and sleep do not depend on a renderer or a platform timeout limit.
@@ -48,11 +70,12 @@ export class AllowanceContinuation {
  async refresh(run,arm=false){
   const failure=run.failureEventAt,signature=this.fingerprint(run),version=run.allowanceContinuation?.version,quota=await this.readQuota(run);
   if(this.engine.stopping||!failed(run)||run.failureEventAt!==failure||this.fingerprint(run)!==signature||run.allowanceContinuation?.version!==version)return;
-  const reset=allowanceReset(run,quota,this.now());
-  run.allowanceStatus={failureEventAt:failure,...reset,note:reset?null:'Provider-reported allowance reset is unavailable. Manual continuation is still available.',checkedAt:this.engine.now()};
+  // The hourly fallback is only for the opt-in preference, never a one-shot request.
+  const reset=continuationPlan(run,quota,this.now(),{fallback:arm&&run.allowanceContinuation?.enabled===true});
+  run.allowanceStatus={failureEventAt:failure,...reset,note:planNote(reset),checkedAt:this.engine.now()};
   if(reset&&arm){
    run.allowanceContinuation??={enabled:false};const old=run.allowanceContinuation.pending;
-   if(!old||old.failureEventAt!==failure||old.state==='cancelled')run.allowanceContinuation.pending={id:'allowance_'+randomUUID().replaceAll('-',''),state:'waiting',failureEventAt:failure,fingerprint:signature,...reset,nextAttemptAt:new Date(Date.parse(reset.resetAt)+this.delayMs).toISOString()};
+   if(!old||old.failureEventAt!==failure||old.state==='cancelled')run.allowanceContinuation.pending={id:'allowance_'+randomUUID().replaceAll('-',''),state:'waiting',failureEventAt:failure,fingerprint:signature,...reset,checkedAt:this.engine.now(),nextAttemptAt:new Date(Date.parse(reset.resetAt)+this.delayMs).toISOString()};
   }
   this.engine.persist(run);
  }
@@ -63,7 +86,15 @@ export class AllowanceContinuation {
   // Recover opt-in intent if shutdown interrupted discovery before a wait could
   // be saved. A cancelled wait for this failure is never silently re-armed.
   for(const run of this.engine.runs.values())if(run.allowanceContinuation?.enabled&&failed(run)&&run.allowanceContinuation.pending?.failureEventAt!==run.failureEventAt&&!this.inflight.has(run.id)&&(!run.allowanceStatus?.checkedAt||this.now()-Date.parse(run.allowanceStatus.checkedAt)>=60000)&&this.isAllowanceFailure(run))this.settled(run);
+  // An hourly fallback has no provider reset; look for returned allowance every five minutes.
+  for(const run of this.engine.runs.values()){const pending=run.allowanceContinuation?.pending;if(pending?.state==='waiting'&&pending.source==='fallback'&&Date.parse(pending.nextAttemptAt)>this.now()&&!(this.now()-Date.parse(pending.checkedAt)<300000)&&!this.inflight.has(run.id))void this.once(run.id,()=>this.recheck(run,pending));}
   await Promise.all([...this.engine.runs.values()].filter(run=>run.allowanceContinuation?.pending?.state==='waiting'&&Date.parse(run.allowanceContinuation.pending.nextAttemptAt)<=this.now()).map(run=>this.once(run.id,()=>this.attempt(run))));
+ }
+ async recheck(run,pending){
+  pending.checkedAt=this.engine.now();const quota=await this.readQuota(run);
+  if(this.engine.stopping||run.allowanceContinuation?.pending!==pending||pending.state!=='waiting')return;
+  if(continuationPlan(run,quota,this.now())?.source==='available')Object.assign(pending,{source:'available',resetAt:this.engine.now(),nextAttemptAt:this.engine.now()});
+  this.engine.persist(run);
  }
  async attempt(run){
   const pending=run.allowanceContinuation.pending;
@@ -73,9 +104,15 @@ export class AllowanceContinuation {
   // Manual input, permission/context changes and an update can arrive during I/O.
   if(this.engine.stopping||this.engine.updateBarrier)return;
   if(run.allowanceContinuation.pending!==pending||pending.state!=='waiting'||!failed(run)||run.failureEventAt!==pending.failureEventAt||this.fingerprint(run)!==pending.fingerprint)return;
-  const windows=applicable(run,quota?.windows||[]),required=pending.windowIds.map(id=>windows.find(w=>w.id===id));
-  const ready=fresh(quota,this.now())&&required.every(w=>w&&(w.unlimited||Number.isFinite(w.remainingPercent)&&w.remainingPercent>0))&&!windows.some(w=>w.remainingPercent===0&&!w.unlimited);
-  if(!ready){const reset=allowanceReset(run,quota,this.now());Object.assign(pending,reset||{}, {nextAttemptAt:new Date(reset?Date.parse(reset.resetAt)+this.delayMs:this.now()+60000).toISOString(),reason:quota?.error||'Waiting for fresh available allowance.'});this.engine.persist(run);return;}
+  const windows=applicable(run,quota?.windows||[]),required=pending.windowIds.map(id=>windows.find(w=>w.id===id)),now=this.now();
+  // A fresh quota decides. Without one, continue only on the provider's own evidence:
+  // a reset reported with the failure (or the opted-in hourly retry) has passed, or a
+  // quota-based reset passed long enough ago that the usage service itself is down.
+  // The continued turn is then the authoritative allowance check.
+  const due=Date.parse(pending.resetAt);
+  const ready=fresh(quota,now)?required.every(w=>w&&(w.unlimited||Number.isFinite(w.remainingPercent)&&w.remainingPercent>0))&&!windows.some(exhausted)
+   :Number.isFinite(due)&&(['failure','fallback'].includes(pending.source)?due<=now:due+UNAVAILABLE_GRACE_MS<=now);
+  if(!ready){const reset=allowanceReset(run,quota,now);Object.assign(pending,reset||{}, {nextAttemptAt:new Date(reset?Date.parse(reset.resetAt)+this.delayMs:now+60000).toISOString(),reason:quota?.error||'Waiting for fresh available allowance.'});this.engine.persist(run);return;}
   pending.state='delivered';pending.dispatchedAt=this.engine.now();
   // A follow-up queued during the failed turn can select a different next model.
   // Recover this turn with its own options; queued messages retain their options.

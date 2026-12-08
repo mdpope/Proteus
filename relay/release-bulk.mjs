@@ -1,7 +1,7 @@
 // A registered owner admits one artifact on an authenticated pairing. The relay
 // sees opaque frames and the remaining size. Normal RPC never enters this socket.
 import { timingSafeEqual } from 'node:crypto';
-import { WebSocketServer, createWebSocketStream } from 'ws';
+import { WebSocket, WebSocketServer, createWebSocketStream } from 'ws';
 import { releaseStream } from './transport.mjs';
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
@@ -58,13 +58,13 @@ export function releaseRelay({ hosts, clients }) {
     const host = url.searchParams.get('host'), id = url.searchParams.get('session');
     const owner = url.searchParams.get('role') === 'release-owner';
     const credential = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '')?.[1];
-    if (req.headers.origin || !uuid.test(host || '') || !uuid.test(id || '') || !hosts.has(host)) return reject();
+    if (req.headers.origin || !uuid.test(host || '') || !uuid.test(id || '') || hosts.get(host)?.readyState !== WebSocket.OPEN) return reject();
     let session = sessions.get(id);
     if (owner) {
       const client = req.headers['x-proteus-pair'], interactive = clients.get(client);
       const ticket = req.headers['x-proteus-ticket'], bytes = Number(req.headers['x-proteus-bytes']);
       const direction = req.headers['x-proteus-direction'];
-      if (!matches(credential, hosts.get(host)?.releaseAdmission) || !interactive?.authenticated || interactive.hostId !== host
+      if (!matches(credential, hosts.get(host)?.releaseAdmission) || !interactive?.authenticated || interactive.ws.readyState !== WebSocket.OPEN || interactive.hostId !== host
           || session || sessions.size >= 8 || [...sessions.values()].filter(row => row.host === host).length >= 2
           || !secret.test(ticket || '') || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > releaseStream.maxBytes
           || !['send', 'receive'].includes(direction)) return reject();

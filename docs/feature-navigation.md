@@ -45,6 +45,12 @@ App tabs and embedded websites share the pause configured in **Engine Room → A
 - Plus and double-clicking empty strip space open the shared New Tab selector in that strip.
   Overview uses the shared tab overview. Keep shared icon metrics, borders and close controls;
   do not substitute dropdown menus. Feature resource choices may exclude chat as Team Tools does.
+- Use the platform's tab icon colors for every resource type, including Remote Desktop.
+  Website favicons keep their original colors when available.
+  On iOS, the tab strips, iPhone drawer tab rows and New Tab choices use the palette accent
+  for tab symbols and the light tab title color for labels.
+- In iPhone landscape, the tab strip and its controls use the full horizontal viewport. Page
+  content and the drawer keep the system’s side insets around the camera cutout and display corners.
 - The title/select region and close X are separate buttons with separate hover highlights.
   Hovering a title must not highlight the X. Full-title/URL hints use the shared local hint controller.
   On desktop a hint overlapping an embedded browser uses a nonfocusable, click-through child
@@ -65,6 +71,8 @@ App tabs and embedded websites share the pause configured in **Engine Room → A
 
 ## Feature surfaces and editing
 
+- Native setup uses `NativeForm` or `NativeList` for themed backgrounds and rows. Apply the
+  shared editor appearance to setup sheets, including computer pairing and relay editing.
 - Use the existing Proteus palette tokens, typography, icons and controls in both themes and
   with user color overrides. A native popup that ignores those colors needs a shared themed control.
 - Use a fixed-width list rail and proportional content columns by default. Resize preferences

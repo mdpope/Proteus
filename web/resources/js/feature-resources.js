@@ -15,7 +15,7 @@ export function featureResources(host,feature,{owner=()=>defaultMacStatus().host
  const capture=()=>previews.capture(selected||'master',selected?views.get(selected)?.host:host);
  const clearPreviews=()=>previews.clear();window.addEventListener('pagehide',clearPreviews);
  document.querySelector('form[action$="/logout"]')?.addEventListener('submit',clearPreviews);
- try{rows=JSON.parse(localStorage.getItem(key)||'[]').filter(row=>['browser','files','document','scratch','reminder'].includes(row.type)).slice(0,100);}catch{}
+ try{rows=JSON.parse(localStorage.getItem(key)||'[]').filter(row=>['browser','files','document','scratch','reminder','instant-messages'].includes(row.type)).slice(0,100);}catch{}
  const area=document.createElement('section');area.className='web-feature-resource';area.hidden=true;host.after(area);
  const lookupOrigin=event=>{
   if(event.detail.origin||!host.contains(event.detail.target)&&!area.contains(event.detail.target))return;
@@ -31,10 +31,16 @@ export function featureResources(host,feature,{owner=()=>defaultMacStatus().host
  const error=message=>{const status=document.createElement('p');status.setAttribute('role','alert');status.textContent=message;area.prepend(status);};
  function releaseFiles(){for(const [id,view]of views)if(rows.find(row=>row.id===id)?.type==='files'||rows.find(row=>row.id===id)?.type==='document'){previews.forget(id);view.dispose?.();view.host.remove();views.delete(id);}}
  function master(visible){const scratch=host.querySelector('.scratchpad-content');if(scratch)scratch.hidden=!visible;else for(const child of host.children)if(child.tagName!=='NAV')child.hidden=!visible;area.hidden=visible;}
- async function select(id){const row=rows.find(row=>row.id===id);if(!row)return;const version=++navigationVersion;await capture();if(version!==navigationVersion)return;releaseFiles();selected=id;save();master(false);for(const view of views.values())view.host.hidden=true;
-  let view=views.get(id);if(!view){view={host:document.createElement('section')};views.set(id,view);area.append(view.host);try{await render(row,view);}catch(cause){view.host.textContent=cause.message;}}if(selected===id)view.host.hidden=false;listener?.();
+ async function select(id){const row=rows.find(row=>row.id===id);if(!row)return;const version=++navigationVersion;await capture();if(version!==navigationVersion)return;releaseFiles();selected=id;save();master(false);for(const view of views.values()){view.dispose?.pause?.();view.host.hidden=true;}
+  let view=views.get(id);if(!view){view={host:document.createElement('section')};views.set(id,view);area.append(view.host);try{await render(row,view);}catch(cause){view.host.textContent=cause.message;}}if(selected===id){view.host.hidden=false;view.dispose?.resume?.();}listener?.();
  }
  async function render(row,view){
+  if(row.type==='instant-messages'){
+   const {openWebMessenger}=await import('./instant-messages.js');
+   view.dispose=await openWebMessenger(view.host,row.id,{single:true,initialConversation:row.conversation,
+    onSelected:conversation=>{row.conversation={id:conversation.id,type:conversation.type,title:conversation.title};row.title=conversation.title||'Instant Messages';save();listener?.();}});
+   return;
+  }
   if(row.type==='reminder'){
    let identity;
    const call=async(path,body)=>{
@@ -78,8 +84,10 @@ export function featureResources(host,feature,{owner=()=>defaultMacStatus().host
  }
  async function openFile(value){const prior=rows.find(row=>row.type==='document'&&row.hostId===value.hostId&&row.workspaceId===value.workspaceId&&row.rootId===value.rootId&&row.file===value.file);if(prior)return select(prior.id);const row={...value,id:crypto.randomUUID()};rows.push(row);save();await select(row.id);}
  const choices=[{id:'reminder',label:'Reminders',icon:'reminder'},{id:'scratch',label:'Scratch',icon:'markdown'},{id:'browser',label:'Browser',icon:'browser'},{id:'incognito',label:'Incognito · native app',icon:'incognito',disabled:true,reason:'Independent private sessions require the desktop or iOS app.'},{id:'files',label:'Workspace files',icon:'folder'},{id:'markdown',label:'Markdown or other file',icon:'markdown'},{id:'terminal',label:'Terminal · desktop app',icon:'terminal',disabled:true,reason:'Terminal sessions are available in the desktop app.'}];
+ if(document.querySelector('[data-shell-nav="instant-messages"]'))choices.unshift({id:'instant-messages',label:'Instant Messages',icon:'chat'});
  async function create(entry,replaceID){
   const row={id:replaceID||crypto.randomUUID(),...(entry.listId?{listId:entry.listId}:{}),...(entry.recordID?entry.id==='reminder'?{reminderId:entry.recordID}:{scratchId:entry.recordID}:{}),type:entry.id==='browser'?'browser':entry.id==='reminder'?'reminder':entry.id==='scratch'?'scratch':'files',title:entry.id==='browser'?'New Tab':entry.id==='reminder'?'Reminders':entry.id==='scratch'?'Scratch':'Files',hostId:owner()};
+  if(entry.id==='instant-messages')Object.assign(row,{type:entry.id,title:entry.conversation?.title||'Instant Messages',conversation:entry.conversation});
   if(replaceID){views.get(replaceID)?.dispose?.();views.get(replaceID)?.host.remove();views.delete(replaceID);rows.splice(rows.findIndex(item=>item.id===replaceID),1,row);}
   else rows.push(row);
   save();await select(row.id);
@@ -87,8 +95,15 @@ export function featureResources(host,feature,{owner=()=>defaultMacStatus().host
  let disposed=false;const retained=localStorage.getItem(key+':selected');const observer=new MutationObserver(()=>{if(selected)master(false);});observer.observe(host,{childList:true,subtree:true});
  requestAnimationFrame(()=>{if(!disposed&&!navigationVersion&&!selected&&retained&&rows.some(row=>row.id===retained))void select(retained);});
  async function openRecord(type,id,listId){const prior=id&&rows.find(row=>row.type===type&&(type==='reminder'?row.reminderId:row.scratchId)===id&&(type==='reminder'||row.hostId===owner()));if(prior)return select(prior.id);return create({id:type,recordID:id,listId});}
- return {openRecord,choices,capturePreview:capture,preview:id=>previews.get(id),items:()=>rows.map(row=>({...row,icon:row.type==='browser'?'browser':row.type==='reminder'?'reminder':row.type==='files'?'folder':'markdown',resource:true,closable:true})),selected:()=>selected,select,
-  activateMaster(){navigationVersion++;releaseFiles();selected=null;save();master(true);listener?.();},subscribe:fn=>listener=fn,error,
+ async function openConversation(conversation, destination){
+  const prior=rows.find(row=>row.type==='instant-messages'&&row.conversation?.id===conversation.id);
+  if(prior) await select(prior.id);
+  else await create({id:'instant-messages',conversation:{id:conversation.id,type:conversation.type,title:conversation.title}});
+  const row=rows.find(item=>item.id===selected&&item.conversation?.id===conversation.id);
+  if(row && destination) await views.get(row.id)?.dispose?.openDestination(destination.parentId,destination.messageId);
+ }
+ return {openRecord,openConversation,choices,capturePreview:capture,preview:id=>previews.get(id),items:()=>rows.map(row=>({...row,icon:row.type==='browser'?'browser':row.type==='reminder'?'reminder':row.type==='files'?'folder':'markdown',resource:true,closable:true})),selected:()=>selected,select,
+  activateMaster(){navigationVersion++;releaseFiles();views.get(selected)?.dispose?.pause?.();selected=null;save();master(true);listener?.();},subscribe:fn=>listener=fn,error,
   create,
   async close(id){if(views.get(id)?.canClose&&!views.get(id).canClose())return;previews.forget(id);await views.get(id)?.dispose?.();views.get(id)?.host.remove();views.delete(id);rows=rows.filter(row=>row.id!==id);save();if(selected===id){selected=null;master(true);}save();listener?.();},destroy(){disposed=true;observer.disconnect();document.removeEventListener('proteus:capture-lookup-origin',lookupOrigin);window.removeEventListener('pagehide',clearPreviews);document.querySelector('form[action$="/logout"]')?.removeEventListener('submit',clearPreviews);previews.clear();for(const view of views.values())view.dispose?.();area.remove();}
  };

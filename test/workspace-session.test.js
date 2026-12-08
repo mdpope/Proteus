@@ -16,6 +16,16 @@ test('Reminders work tabs retain only account-bound references and remain in the
  assert.equal(normalizeSession({tabs:[{...tab,lifeBinding:undefined}]}).tabs.length,1);
  assert.equal(normalizeSession({tabs:[{...tab,reminderId:'invalid'}]}).tabs.length,1);
 });
+test('Instant Messages restores the project selection and Team conversation with stable draft keys',()=>{
+ const binding=JSON.stringify(['account','workspace','https://example.test']);
+ const tab={id:'instant-message-view:fixture',type:'instant-message',label:'Message yourself',parentId:'project',conversationId:'20000000-0000-4000-8000-000000000002',conversationType:'self',lifeBinding:binding,body:'PRIVATE',token:'SECRET'};
+ const saved=normalizeSession({page:'instant-messages',active:tab.id,selectedChildren:{project:tab.id},tabs:[{id:'project',type:'workspace',workspaceId:'workspace',projectId:'project'},tab],team:{active:tab.id,tabs:[tab]}});
+ assert.equal(saved.page,'instant-messages');assert.equal(saved.active,tab.id);assert.equal(saved.selectedChildren.project,tab.id);
+ assert.deepEqual(saved.tabs.find(row=>row.id===tab.id),{id:tab.id,type:tab.type,label:tab.label,parentId:tab.parentId,conversationId:tab.conversationId,conversationType:tab.conversationType,lifeBinding:binding});
+ assert.equal(saved.team.active,tab.id);assert.equal(saved.team.tabs[0].conversationId,tab.conversationId);assert.equal(saved.team.tabs[0].lifeBinding,binding);
+ assert.doesNotMatch(JSON.stringify(saved),/PRIVATE|SECRET/);
+ assert.equal(normalizeSession({tabs:[{...tab,parentId:undefined,lifeBinding:undefined}]}).tabs.length,1);
+});
 test('unavailable document descriptors survive window and Team checkpoints without source grants',()=>{
  const id='document:'+'a'.repeat(64),tab={id:'unavailable-view',type:'unavailable',contentTabId:id,unavailableReason:'Missing source',unavailableDescriptor:{id,type:'document',documentId:'a'.repeat(64),title:'Synthetic',file:'/private/source',content:'PRIVATE_CONTENT',approved:true}};
  const saved=normalizeSession({tabs:[tab],team:{active:tab.id,tabs:[tab]}});
@@ -37,7 +47,7 @@ test('workspace survives fresh store, saves mode0600 and preserves unreadable re
 test('feature master selection survives a new session reader beside retained browser tabs',()=>{
  const home=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-feature-session-'));
  try {
-  for(const page of ['reminders','scratchpad','life','omi','internet']){
+  for(const page of ['reminders','instant-messages','scratchpad','life','omi','internet']){
    new WorkspaceSession(home).save({active:'overview',page,tabs:[{id:'overview',type:'overview'},{id:'reference',type:'browser',url:'https://example.test/reference'}]});
    const restored=new WorkspaceSession(home).get();assert.equal(restored.page,page);assert.equal(restored.active,'overview');assert.equal(restored.tabs.find(tab=>tab.id==='reference').url,'https://example.test/reference');
   }

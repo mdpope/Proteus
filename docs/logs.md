@@ -32,7 +32,10 @@ First use imports retained legacy logs transactionally, with a migration marker 
 the import. `activity.legacy.json` preserves the original activity document for recovery. Existing
 notifications, preferences, unknown JSON fields and outbox records survive; the active JSON no
 longer duplicates the old log array. Failed initialization preserves the original and surfaces a
-Logs error. Legacy truncation cannot be reversed and imported entries explain that limitation.
+Logs error. If a legacy row lacks required fields, the import reports its position and rolls
+back without recording completion. A later startup can retry from a repaired copy while
+`activity.legacy.json` keeps the original. A duplicate ID preserves the first stored entry.
+Legacy truncation cannot be reversed and imported entries explain that limitation.
 
 Credential redaction applies before persistence, including error causes and structured diagnostic
 fields. Prompts, transcripts, authorization, cookies and credential fields are withheld. Only the

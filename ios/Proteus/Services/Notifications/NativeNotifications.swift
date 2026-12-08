@@ -59,6 +59,8 @@ import Security
         var destinationKind: String = ""
         var accountID: String = ""
         var resourceID: String = ""
+        var messageID: String = ""
+        var parentID: String = ""
         static func from(_ payload: [AnyHashable: Any]) -> Self {
             func field(_ key: String) -> String {
                 guard let value = payload[key] as? String, value.count <= 128,
@@ -67,14 +69,20 @@ import Security
             }
             let host = field("hostId")
             let notification = field("notificationId")
-            if let target = payload["destination"] as? [String: String] {
-                let kind = target["kind"] ?? "", account = target["accountId"] ?? ""
-                let resource = target[kind == "reminder" ? "reminderId" : "documentId"] ?? ""
-                let owner = target["hostId"] ?? host
+            if let target = payload["destination"] as? [String: Any] {
+                let kind = target["kind"] as? String ?? "", account = target["accountId"] as? String ?? ""
+                let resource = target[kind == "reminder" ? "reminderId" : "documentId"] as? String ?? ""
+                let owner = target["hostId"] as? String ?? host
+                if account.count == 64, account.allSatisfy({ $0.isHexDigit }) {
+                    let conversation=target["conversationId"] as? String ?? "",message=target["messageId"] as? String ?? "",parent=target["parentId"] as? String ?? "",friendship=target["friendshipId"] as? String ?? ""
+                    if kind == "instant-message",UUID(uuidString:conversation) != nil,UUID(uuidString:message) != nil,(parent.isEmpty || UUID(uuidString:parent) != nil) { return Self(hostID:"",chatID:"",scheduleID:"",type:field("type"),notificationID:notification,destinationKind:kind,accountID:account,resourceID:conversation,messageID:message,parentID:parent) }
+                    if kind == "im-invitation",!friendship.isEmpty,friendship.allSatisfy(\.isNumber) { return Self(hostID:"",chatID:"",scheduleID:"",type:field("type"),notificationID:notification,destinationKind:kind,accountID:account,resourceID:friendship) }
+                    if kind == "im-group-invitation",let invitation=target["inviteId"] as? String,UUID(uuidString:conversation) != nil,UUID(uuidString:invitation) != nil { return Self(hostID:"",chatID:"",scheduleID:"",type:field("type"),notificationID:notification,destinationKind:kind,accountID:account,resourceID:conversation,parentID:invitation) }
+                }
                 if ["reminder", "document"].contains(kind), account.count == 64, account.allSatisfy({ $0.isHexDigit }), UUID(uuidString: resource) != nil, kind == "reminder" || UUID(uuidString: owner) != nil {
                     return Self(hostID: owner, chatID: "", scheduleID: "", type: field("type"), notificationID: notification, destinationKind: kind, accountID: account, resourceID: resource)
                 }
-                if kind == "chat", account.count == 64, account.allSatisfy({ $0.isHexDigit }), UUID(uuidString: owner) != nil, let chat = target["chatId"], UUID(uuidString: chat) != nil {
+                if kind == "chat", account.count == 64, account.allSatisfy({ $0.isHexDigit }), UUID(uuidString: owner) != nil, let chat = target["chatId"] as? String, UUID(uuidString: chat) != nil {
                     return Self(hostID: owner, chatID: chat, scheduleID: "", type: field("type"), notificationID: notification, destinationKind: kind, accountID: account)
                 }
                 return Self(hostID: "", chatID: "", scheduleID: "", type: field("type"))
@@ -219,7 +227,7 @@ import Security
             // the same event. Whichever arrives first owns its foreground alert.
             // Legacy pushes without event time remain available in history/tap routing.
             // A transport arrival date is not the original event's creation time.
-            let account = (payload["destination"] as? [String: String])?["accountId"]
+            let account = (payload["destination"] as? [String: Any])?["accountId"] as? String
             guard account == nil || account == self.life?.credential?.accountID else { completionHandler([]); return }
             guard Self.shouldAlert(observed), self.claim(account ?? host, eventID) else { completionHandler([]); return }
             #if DEBUG

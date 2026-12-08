@@ -32,19 +32,25 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
     private var storageKey: String { "proteus.feature-tabs." + scope + (scopeOverride == nil ? "" : ":" + digest) }
     private var overviewGroup: String { (registersFeatureOverview ? "feature:" : "project-resource:") + namespace }
     private var browsers: [BrowserDescriptor] { shared.tabs(in: scope).filter { !$0.hidden } }
+    private func accessibilityIdentifier(for tab: NativeContentTab) -> String? {
+        if title == "Instant Messages", tab.kind == "instant-message" { return "im-conversation-tab-" + tab.id }
+        if title == "Team Tools", tab.kind == "browser" { return "browser-tab-select-" + tab.id }
+        if title == "Team Tools", tab.id == "Standup" { return "team-section-standup" }
+        return nil
+    }
     private var children: [NativeContentTab] {
-        let items = records + browsers.map { NativeContentTab(id: $0.id, title: shared.browserLabel($0), kind: "browser", hostID: $0.ownerHostId) } + documents.filter { $0["kind"].string != "reminder" || $0["accountID"].string == life.accountIdentity }.map { NativeContentTab(id: $0["tabID"].string, title: $0["title"].string, kind: $0["kind"].string.isEmpty ? "document" : $0["kind"].string, hostID: $0["hostID"].string) }
+        let items = records + browsers.map { NativeContentTab(id: $0.id, title: shared.browserLabel($0), kind: "browser", hostID: $0.ownerHostId) } + documents.filter { !["reminder","instant-message"].contains($0["kind"].string) || $0["accountID"].string == life.accountIdentity }.map { NativeContentTab(id: $0["tabID"].string, title: $0["title"].string, kind: $0["kind"].string.isEmpty ? "document" : $0["kind"].string, hostID: $0["hostID"].string) }
         return order.compactMap { id in items.first { $0.id == id } } + items.filter { !order.contains($0.id) }
     }
     var body: some View {
         VStack(spacing: 0) {
-            if !resourceError.isEmpty { Text(resourceError).font(.callout).foregroundStyle(.secondary).padding(8) }
+            if !resourceError.isEmpty { Text(resourceError).font(.callout).foregroundStyle(NativeTheme.muted).padding(8) }
             if areaActive {
             NativeFeatureStrip(sidebar: registersFeatureOverview, add: { addBrowser() }, addIdentifier: title == "Team Tools" ? "team-new-browser-tab" : "feature-new-tab-" + digest, addTitle: "Add \(title) tab", overviewTitle: "\(title) tab overview", ids: ["master"] + children.map(\.id), selection: selected, revealRevision: phoneChrome.tabRevealRevision(in: scope, selection: selected)) {
                     HStack(spacing: 0) {
-                        NativeFeatureTab(tabID: "master", title: title, symbol: symbol, identifier: title == "Team Tools" ? "team-section-overview" : nil, selected: selected == "master", action: { choose("master") }).id("master")
+                        NativeFeatureTab(tabID: "master", title: title, symbol: symbol, identifier: title == "Team Tools" ? "team-section-overview" : title == "Instant Messages" ? "im-master-tab" : nil, selected: selected == "master", action: { choose("master") }).id("master")
                         ForEach(children) { tab in
-                            NativeFeatureTab(tabID: tab.id, title: tab.title, symbol: tab.kind == "scratch" ? "note.text" : tab.kind == "reminder" ? "checklist" : NativeTabSymbol.name(kind: tab.kind), icon: tab.kind == "browser" ? shared.browserFavicon(tab.id) : nil, identifier: title == "Team Tools" ? tab.kind == "browser" ? "browser-tab-select-" + tab.id : tab.id == "Standup" ? "team-section-standup" : nil : nil, selected: selected == tab.id, action: { choose(tab.id) }, close: pinnedRecordIDs.contains(tab.id) ? nil : { close(tab.id) })
+                            NativeFeatureTab(tabID: tab.id, title: tab.title, symbol: tab.kind == "scratch" ? "note.text" : tab.kind == "reminder" ? "checklist" : NativeTabSymbol.name(kind: tab.kind), icon: tab.kind == "browser" ? shared.browserFavicon(tab.id) : nil, identifier: accessibilityIdentifier(for: tab), selected: selected == tab.id, action: { choose(tab.id) }, close: pinnedRecordIDs.contains(tab.id) ? nil : { close(tab.id) })
                                 .id(tab.id)
                                 .contextMenu {
                                     if tab.kind == "browser" {
@@ -65,9 +71,11 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
                 .accessibilityElement(children: .contain).accessibilityIdentifier(title.lowercased() + "-navigation-tabs")
             }
             if areaActive, let browser = browsers.first(where: { $0.id == selected }) {
-                TeamBrowserView(scope: scope, showTabs: false, tabID: browser.id, orderedBrowserIDs: children.filter { $0.kind == "browser" }.map(\.id), featureChrome: true, onBackToList: { choose("master") }, newTabOptions: [NativeNewTabAction(title: "Reminders", symbol: "checklist", run: addReminder), NativeNewTabAction(title: "Scratch", symbol: "note.text", replacesBlank: false, run: addScratch), NativeNewTabAction(title: "Workspace files", symbol: "folder", replacesBlank: false, run: openWorkspaceFiles), NativeNewTabAction(title: "Markdown or other file", symbol: "doc.text", replacesBlank: false, run: { files = true })])
+                TeamBrowserView(scope: scope, showTabs: false, tabID: browser.id, orderedBrowserIDs: children.filter { $0.kind == "browser" }.map(\.id), featureChrome: true, onBackToList: { choose("master") }, newTabOptions: (life.instantMessagesSettings["enabled"].bool && life.instantMessagesSettings["available"].bool ? [NativeNewTabAction(title:"Instant Messages",symbol:"bubble.left.and.bubble.right",run:addInstantMessage)] : []) + [NativeNewTabAction(title: "Reminders", symbol: "checklist", run: addReminder), NativeNewTabAction(title: "Scratch", symbol: "note.text", replacesBlank: false, run: addScratch), NativeNewTabAction(title: "Workspace files", symbol: "folder", replacesBlank: false, run: openWorkspaceFiles), NativeNewTabAction(title: "Markdown or other file", symbol: "doc.text", replacesBlank: false, run: { files = true })])
             } else if areaActive, let resource = documents.first(where: { $0["tabID"].string == selected }), resource["kind"].string == "reminder", resource["accountID"].string == life.accountIdentity {
                 LifeReminderWorkbenchView(workspace: reminderWorkspace(selected), selectedRecord: { row in updateResource(selected, title: row["title"].string) }).id(selected)
+            } else if areaActive, let resource = documents.first(where: { $0["tabID"].string == selected }), resource["kind"].string == "instant-message", resource["accountID"].string == life.accountIdentity {
+                if life.instantMessagesSettings["enabled"].bool && life.instantMessagesSettings["available"].bool { LifeInstantMessagesFeatureView(storageNamespace: scope + ":" + selected, restoredConversationID: resource["conversationId"].string).id(selected) } else { ContentUnavailableView("Instant Messages unavailable",systemImage:"bubble.left.and.bubble.right") }
             } else if areaActive, let resource = documents.first(where: { $0["tabID"].string == selected }), resource["kind"].string == "scratch" {
                 ScratchpadResourceTab(id: selected, reference: resource, changed: { row in updateReference(row) }).id(selected)
             } else if areaActive, let document = documents.first(where: { $0["tabID"].string == selected }), let remote = destinations.remote(for: document["hostID"].string) {
@@ -84,7 +92,7 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
             if !documents.contains(where: { $0["tabID"].string == id }) { documents.append(row) }
             selected = id; save()
         })
-        .sheet(isPresented: $files) { NavigationStack {
+        .nativeSheet(isPresented: $files) { NavigationStack {
             if let remote = destinations.selected {
                 NativeFeatureFilePicker { reference in openFile(reference); files = false }.environment(remote)
             } else { ContentUnavailableView("Connect a computer", systemImage: "network") }
@@ -134,6 +142,11 @@ struct NativeFeatureWorkspace<Master: View, Detail: View>: View {
         let id = "reminder:" + UUID().uuidString
         documents.append(.object(["tabID": .string(id), "kind": .string("reminder"), "title": .string("Reminders"), "accountID": .string(life.accountIdentity)]))
         selected = id; save()
+    }
+    private func addInstantMessage() {
+        guard life.instantMessagesSettings["enabled"].bool,life.instantMessagesSettings["available"].bool else { resourceError="Enable Instant Messages in Life settings first.";return }
+        let id="instant-message:"+UUID().uuidString
+        documents.append(.object(["tabID":.string(id),"kind":.string("instant-message"),"title":.string("Instant Messages"),"accountID":.string(life.accountIdentity)]));selected=id;save()
     }
     private func addScratch() {
         if title == "Scratchpad", let addRecord { addRecord(); return }
@@ -218,13 +231,12 @@ struct NativeCurrentFeatureTab: View {
     let symbol: String
 
     var body: some View {
-        Label(title, systemImage: symbol)
+        Label { Text(title).foregroundStyle(NativeTheme.tabTitle) } icon: { NativeTabSymbol.image(symbol) }
             .font(.subheadline.weight(.medium))
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 12)
             .frame(height: 44)
-            .foregroundStyle(NativeTheme.accent)
             .background(NativeTheme.surface)
             .overlay(alignment: .bottom) { Rectangle().fill(NativeTheme.accent).frame(height: 2) }
             .accessibilityElement(children: .combine)
@@ -259,6 +271,7 @@ struct NativeStandaloneResourceTab: View {
     @EnvironmentObject private var destinations: DestinationStore
     @EnvironmentObject private var chrome: NativePhoneChrome
     @Environment(\.nativeOpenFileLocation) private var openLocation
+    @Environment(\.nativeOpenWorkspaceFile) private var openWorkspaceFile
     let tab: NativeContentTab
     let changed: (JSON) -> Void
     let select: () -> Void
@@ -268,16 +281,24 @@ struct NativeStandaloneResourceTab: View {
                 if tab.resource?["accountID"].string == life.accountIdentity {
                     LifeReminderWorkbenchView(workspace: reminders, selectedRecord: { row in var value = (tab.resource ?? .null).object; value["title"] = row["title"]; changed(.object(value)) })
                 } else { ContentUnavailableView("Life account changed", systemImage: "person.crop.circle", description: Text("Sign in to the Life account that owns this reminder tab.")) }
+            } else if tab.kind == "instant-message" {
+                if tab.resource?["accountID"].string == life.accountIdentity,life.instantMessagesSettings["enabled"].bool,life.instantMessagesSettings["available"].bool {
+                    LifeInstantMessagesFeatureView(storageNamespace: "root:" + tab.id, restoredConversationID: tab.resource?["conversationId"].string ?? "")
+                } else { ContentUnavailableView("Life account changed",systemImage:"person.crop.circle",description:Text("Sign in to the account that owns this conversation.")) }
             } else if tab.kind == "scratch" {
                 ScratchpadResourceTab(id: tab.id, reference: tab.resource ?? .null, changed: changed)
             } else if let host = tab.hostID, let remote = destinations.remote(for: host) {
-                NativeFileBrowser(workspaceID: tab.resource?["workspaceId"].string ?? "", initialLocation: tab.resource?["rootId"] == .null ? nil : tab.resource, onOpenLocation: { openLocation?($0, host) }, onFolderChanged: { location in
-                    let updated = JSON.object((tab.resource ?? .null).object.merging(location.object) { _, new in new })
-                    if updated != tab.resource { changed(updated) }
-                }).environment(remote)
+                let document = tab.resource?["kind"].string == "workspace-file"
+                let location = !document && !(tab.resource?["rootId"].string ?? "").isEmpty
+                NativeFileBrowser(workspaceID: tab.resource?["workspaceId"].string ?? "", initialFile: document ? tab.resource : nil,
+                    initialLocation: location ? tab.resource : nil, onOpenFile: { openWorkspaceFile?($0, host) },
+                    onOpenLocation: { openLocation?($0, host) }, onFolderChanged: { location in
+                        let updated = JSON.object((tab.resource ?? .null).object.merging(location.object) { _, new in new })
+                        if updated != tab.resource { changed(updated) }
+                    }, memoryScope: tab.id).environment(remote)
             } else { ContentUnavailableView("Reconnect its computer", systemImage: "network") }
         }.onAppear {
-            chrome.register(NativePhoneTab(id: "resource:" + tab.id, title: tab.title, symbol: NativeTabSymbol.name(kind: tab.kind), detail: "App tab", preview: nil, select: select))
+            chrome.register(NativePhoneTab(id: "resource:" + tab.id, title: tab.title, symbol: NativeTabSymbol.name(kind: tab.iconKind), detail: "App tab", preview: nil, select: select))
         }
     }
     private var reminders: LifeReminderWorkspace {

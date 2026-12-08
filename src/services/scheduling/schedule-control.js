@@ -17,13 +17,19 @@ const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof v
 const digest=value=>createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
 const pick=(value,keys)=>Object.fromEntries(keys.filter(key=>value[key]!==undefined).map(key=>[key,value[key]]));
 const editable=['name','cron','timezone','provider','model','reasoningMode','reasoningEffort','contextTier','serviceTier','prompt','misfire','autoRefreshSources','contextSelection','workspaceSources','executionPermissions','managedConnections','managedConnectionWorkspaceId','notifications'];
+const pausedCreationFields=['name','cron','timezone','provider','model','reasoningMode','reasoningEffort','contextTier','serviceTier','prompt','misfire'];
 
 // This tool owns schedule/test intents only. Native services and their takeover
 // gates remain with their existing owners. No operation resolves tool approvals.
 export class ScheduleControl {
  constructor(service){this.service=service;this.root=path.join(service.home,'schedule-tests');this.file=path.join(this.root,'operations.json');this.records=readJSON(this.file,{version:1,operations:[]});if(this.records.version!==1||!Array.isArray(this.records.operations))throw Error('Invalid schedule test receipts; original data preserved.');this.accessFile=path.join(this.root,'access.json');this.access=readJSON(this.accessFile,{version:1,grants:[]});if(this.access.version!==1||!Array.isArray(this.access.grants)||this.access.grants.some(grant=>!scheduleAccessScope(grant.scope)))throw Error('Invalid schedule access store; original preserved.');this.inflight=new Map();this.locks=new Set();}
  host(args){const host=this.service.chatControl.localId();if(args.hostId!==host)throw Error('Choose this owning computer from computers. Schedule control does not fall back to another host.');return host;}
- permitted(actor,hostId,action,id){if(actor==='operator')return true;const contextId=this.service.chatControl.context(actor);return this.access.grants.some(grant=>grant.actor===actor&&grant.contextId===contextId&&grant.scope.hostId===hostId&&grant.scope.actions.includes(action)&&grant.scope.scheduleIds.includes(id));}
+ permitted(actor,hostId,action,id){
+  if(actor==='operator')return true;
+  const contextId=this.service.chatControl.context(actor);
+  const granted=this.access.grants.some(grant=>grant.actor===actor&&grant.contextId===contextId&&grant.scope.hostId===hostId&&grant.scope.actions.includes(action)&&grant.scope.scheduleIds.includes(id));
+  return granted||action==='schedule-read'&&this.records.operations.some(row=>row.action==='create-paused'&&row.acceptedAt&&row.actor===actor&&row.contextId===contextId&&row.hostId===hostId&&row.scheduleId===id);
+ }
  check(actor,args,action,id=args.scheduleId){this.host(args);this.service.chatControl.assertCaller();if(!this.permitted(actor,args.hostId,action,id))throw Error('Schedule access is not authorized for this exact scope. Use request-access.');}
  async requestAccess(actor,args){
   if(actor==='operator')throw Error('The trusted owner already controls its schedules.');
@@ -46,6 +52,60 @@ export class ScheduleControl {
      if(args.changes.executionPermissions?.mode==='autopilot')throw Error('This tool cannot introduce blanket automatic permissions. Use constrained tools/action rules.');
  }
  save(){atomicJSON(this.file,this.records);}
+ async createPaused(actor,args,turn){
+  const {engine,chatControl,context,settings,remote}=this.service;
+  const {operationId,changes}=args;
+  if(!uuid.test(operationId||'')||!changes||Array.isArray(changes)||typeof changes!=='object'||Object.keys(changes).some(key=>!pausedCreationFields.includes(key)))throw Error('Use a stable UUID operationId and supported paused schedule fields.');
+  if(typeof changes.name!=='string'||!changes.name.trim()||changes.name.trim().length>200)throw Error('Choose a schedule name of 1–200 characters.');
+  const run=actor==='operator'?null:engine.getRun(actor);
+  if(run&&(run.trigger!=='chat'||run.delegation||run.archivedAt))throw Error('Creating a paused schedule requires an ordinary nondelegated chat on the owner.');
+  const contextId=run?chatControl.context(actor):null;
+  const key=actor+':'+operationId.toLowerCase(),signature=digest({hostId:args.hostId,contextId,changes});
+  const draft=id=>{
+   const defaults=settings.get(),workspace=context.scope(),provider=changes.provider??defaults.provider;
+   if(provider==='local-process')throw Error('Native services keep their existing owner controls.');
+   const schedule=validateSchedule({schemaVersion:1,id,enabled:false,cron:'0 9 * * 1-5',timezone:defaults.timezone,
+    prompt:'Review this workspace and ask for feedback.',misfire:'skip',model:provider===defaults.provider?defaults.model:'',...pick(changes,pausedCreationFields),name:changes.name.trim(),provider,
+    workspace:{cwd:workspace.cwd,additionalDirectories:workspace.additionalDirectories},mcpServers:{},executionPermissions:{mode:'ask'}});
+   return {schedule,workspace};
+  };
+  const pending=this.inflight.get(key);
+  if(pending){if(pending.signature!==signature)throw Error('operationId is in flight with different arguments.');return pending.promise;}
+  const prior=this.records.operations.find(row=>row.key===key);
+  if(prior){
+   if(prior.action!=='create-paused'||prior.signature!==signature)throw Error('operationId belongs to a different request.');
+   if(!prior.approvedAt)throw Error('The paused schedule creation did not reach an approved decision.');
+   let schedule;
+   try{schedule=engine.schedules.get(prior.scheduleId);}catch(error){
+    if(error.code!=='ENOENT'||prior.acceptedAt)throw error;
+    const proposed=draft(prior.scheduleId);
+    if(revision(proposed.schedule)!==prior.resultRevision||revision(proposed.workspace)!==prior.workspaceRevision)throw Error('The approved paused schedule draft changed. Review a new creation request.');
+    schedule=engine.schedules.save(proposed.schedule,null);
+   }
+   if(!prior.acceptedAt){
+    if(revision(schedule)!==prior.resultRevision)throw Error('The paused schedule creation outcome is uncertain.');
+    prior.acceptedAt=new Date().toISOString();this.save();engine.emit('change');
+   }
+   return {created:true,replayed:true,operationId,...this.view(schedule)};
+  }
+  const promise=(async()=>{
+   const id='paused-'+randomUUID(),{schedule,workspace}=draft(id);
+   const workspaceRevision=revision(workspace);
+   if(run){
+    const question=`Create the paused schedule “${schedule.name}” on ${remote.info().label} in “${workspace.name}”? This also lets this chat read that schedule.`;
+    const proposed=pick(schedule,['id',...pausedCreationFields,'workspace']);
+    const answer=await engine.ask(run,{type:'permission',question,details:{kind:'schedule-create',toolName:'proteus_schedules',managedApprovalRequired:true,intention:question,args:{action:'create-paused',operationId,...proposed}}},turn.controller.signal);
+    if(answer!=='approve')throw Error('Paused schedule creation was denied.');
+    chatControl.assertCaller();
+    if(chatControl.context(actor)!==contextId||revision(context.scope())!==workspaceRevision)throw Error('The originating context or schedule workspace changed during approval.');
+   }
+   const receipt={key,signature,action:'create-paused',actor,contextId,hostId:args.hostId,scheduleId:id,workspaceRevision,resultRevision:revision(schedule),approvedAt:new Date().toISOString()};
+   this.records.operations.push(receipt);this.save();
+   const saved=engine.schedules.save(schedule,null);receipt.acceptedAt=new Date().toISOString();this.save();engine.emit('change');
+   return {created:true,replayed:false,operationId,...this.view(saved)};
+  })();
+  this.inflight.set(key,{signature,promise});try{return await promise;}finally{this.inflight.delete(key);}
+ }
  async resetAccess(actor,args,turn){
   const engine=this.service.engine;
   if(actor==='operator')throw Error('Reset saved access from the schedule editor or request it from an active chat on this owner.');
@@ -178,6 +238,7 @@ export class ScheduleControl {
    if(args.action==='computers')return {computers:[{hostId:control.localId(),label:this.service.remote.info().label,local:true}]};
    this.host(args);
    if(args.action==='request-access')return this.requestAccess(actor,args);
+   if(args.action==='create-paused')return this.createPaused(actor,args,turn);
    if(args.action==='list'){
     const rows=this.service.engine.schedules.list().filter(schedule=>this.permitted(actor,args.hostId,'schedule-read',schedule.id)).map(schedule=>pick(this.view(schedule),['id','name','enabled','provider','model','reasoningEffort','cron','timezone','revision','error'])).sort((a,b)=>a.id.localeCompare(b.id)),snapshot=digest(rows);
     let offset=0;if(args.cursor){let cursor;try{cursor=JSON.parse(Buffer.from(args.cursor,'base64url').toString());}catch{throw Error('Invalid schedule cursor.');}if(cursor.snapshot!==snapshot||!Number.isSafeInteger(cursor.offset)||cursor.offset<0)throw Error('Schedule inventory changed. Restart paging.');offset=cursor.offset;}

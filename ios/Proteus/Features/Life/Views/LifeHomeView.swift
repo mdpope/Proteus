@@ -29,7 +29,7 @@ struct LifeHomeView: View {
             }
             ForEach(destinations.destinations) { computer in
                 Section(computer.label) {
-                    if let error = errors[computer.id] { Text(error).foregroundStyle(.secondary) }
+                    if let error = errors[computer.id] { Text(error).foregroundStyle(NativeTheme.muted) }
                     if pending[computer.id] != nil {
                         Text("Check the previous command in Home Assistant before starting a different command.").font(.callout)
                         Button("I checked the device; allow a new command") { pending.removeValue(forKey: computer.id) }.disabled(busy)
@@ -43,7 +43,7 @@ struct LifeHomeView: View {
                         ForEach(value["entities"].array.filter { search.isEmpty || ($0["name"].string + " " + $0["id"].string).localizedCaseInsensitiveContains(search) }, id: \.self) { entity in
                             VStack(alignment: .leading) {
                                 Text(entity["name"].string).font(.headline)
-                                Text(entity["state"].string).foregroundStyle(.secondary)
+                                Text(entity["state"].string).foregroundStyle(NativeTheme.muted)
                                 HStack {
                                     ForEach(["turn_on", "turn_off"], id: \.self) { service in
                                         if value["services"].array.contains(where: { $0["domain"] == entity["domain"] && $0["service"].string == service }) {
@@ -58,7 +58,7 @@ struct LifeHomeView: View {
                 }
             }
         }
-            .sheet(isPresented: $showService) { serviceEditor }
+            .nativeSheet(isPresented: $showService) { serviceEditor }
             .task(id: life.accountIdentity) { values = [:]; errors = [:]; pending = [:]; await load() }
             .onDisappear { generation = UUID(); values = [:]; errors = [:] }
     }
@@ -92,7 +92,7 @@ struct LifeHomeView: View {
                     }
                     TextField("Target entity IDs, separated by commas", text: $targetIDs).textInputAutocapitalization(.never).autocorrectionDisabled()
                     if let service = values[serviceHost]?["services"].array.first(where: { $0["domain"].string + "." + $0["service"].string == selectedService }) {
-                        Text(service["description"].string).foregroundStyle(.secondary)
+                        Text(service["description"].string).foregroundStyle(NativeTheme.muted)
                         ForEach(service["fields"].array, id: \.self) { field in
                             Text(field["name"].string + (field["required"].bool ? " (required): " : ": ") + field["description"].string).font(.caption)
                         }

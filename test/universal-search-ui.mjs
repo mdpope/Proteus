@@ -31,6 +31,8 @@ try {
     searchFixture.openTab({id:info.id,type:'browser',info,parentId,customTitle:'Demo browser for search',label:'Demo browser for search'});
     return info.id;
   },{origin:fixture.origin,parentId:fixture.parentId});
+  await page.evaluate(()=>searchFixture.openTab(searchFixture.state.tabs.find(tab=>tab.id==='overview')));
+  await page.locator('#browser-area').waitFor({state:'detached'});
   await page.keyboard.press('Meta+p');
   const overlay=page.getByRole('dialog',{name:'Search Proteus'});
   const box=overlay.getByRole('combobox');
@@ -45,6 +47,7 @@ try {
     const active=searchFixture.state.tabs.find(tab=>tab.id===searchFixture.state.tab);
     return active?.id===parentId||active?.parentId===parentId;
   },fixture.parentId);
+  await page.evaluate(()=>searchFixture.openTab(searchFixture.state.tabs.find(tab=>tab.id==='overview')));
   await page.keyboard.press('Meta+p');
   await box.fill('studio');
   const browserResult=overlay.getByRole('option').filter({hasText:'Demo browser for search'});
@@ -106,22 +109,38 @@ try {
   const sendBrowserShortcut=async()=>{
     return app.evaluate(({app},id)=>{
       const tab=process.mainModule.require(app.getAppPath()+'/desktop/main.cjs').getBrowser().get(id);
-      if(!tab?.view?.webContents || tab.view.webContents.isLoading())return false;
+      if(!tab?.view?.webContents || !tab.view.getVisible() || tab.view.webContents.isLoading())return false;
       tab.view.webContents.focus();
       tab.view.webContents.sendInputEvent({type:'keyDown',keyCode:'P',modifiers:['meta']});
       return true;
     },browserId);
   };
+  const popup=app.waitForEvent('window');
   let sent=false;
   for(let attempt=0;attempt<50&&!sent;attempt++){
     sent=await sendBrowserShortcut();
     if(!sent)await new Promise(resolve=>setTimeout(resolve,100));
   }
   assert.ok(sent,'The synthetic embedded browser loaded');
-  await overlay.waitFor();
-  await page.keyboard.press('Escape');
+  const nativeSearch=await popup;
+  const nativeDialog=nativeSearch.getByRole('dialog',{name:'Search Proteus'});
+  await nativeDialog.waitFor();
+  assert.equal(await nativeDialog.getByRole('combobox').evaluate(input=>document.activeElement===input),true);
+  const overlayState=()=>app.evaluate(({app,BrowserWindow},id)=>{
+    const main=process.mainModule.require(app.getAppPath()+'/desktop/main.cjs');
+    const browser=main.getBrowser(),tab=browser.get(id),popup=BrowserWindow.getAllWindows().find(window=>window.getParentWindow());
+    return {active:browser.active,visible:tab.view.getVisible(),popup:!!popup};
+  },browserId);
+  assert.deepEqual(await overlayState(),{active:browserId,visible:true,popup:true});
+  await nativeDialog.getByRole('combobox').fill('studio');
+  await nativeDialog.getByRole('group',{name:'Projects'}).waitFor();
+  const nativeClosed=nativeSearch.waitForEvent('close');
+  await nativeSearch.keyboard.press('Escape');
+  await nativeClosed;
+  assert.deepEqual(await overlayState(),{active:browserId,visible:true,popup:false});
   assert.deepEqual(errors,[]);
   if(process.env.PROTEUS_SEARCH_SCREENSHOT){
+    await page.evaluate(()=>searchFixture.openTab(searchFixture.state.tabs.find(tab=>tab.id==='overview')));
     await page.keyboard.press('Meta+p');await box.fill('studio');await browserResult.waitFor();
     await page.waitForFunction(()=>!document.querySelector('.universal-search-status').textContent.startsWith('Searching'));
     await page.screenshot({path:process.env.PROTEUS_SEARCH_SCREENSHOT});

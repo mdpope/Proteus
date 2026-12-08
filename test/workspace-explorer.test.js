@@ -2,6 +2,12 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {WorkspaceExplorer} from '../src/services/workspaces/workspace-explorer.js';
 import {privateTemporaryDirectory} from '../src/shared/private-paths.cjs';
 function fixture(t){const home=privateTemporaryDirectory(path.join(os.tmpdir(),'explorer-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));const a=path.join(home,'a'),b=path.join(home,'b');fs.mkdirSync(a);fs.mkdirSync(b);let config={workspaces:[{id:'a',cwd:a},{id:'b',cwd:b}]};const explorer=new WorkspaceExplorer(()=>config);return {a,b,explorer,rootId:explorer.roots({workspaceId:'a'}).roots[0].id,remove:()=>config={workspaces:[]}};}
+test('attachment copies read bounded chunks of the selected version and recheck access',async t=>{
+ const f=fixture(t),data=Buffer.alloc(192*1024+17,42);fs.writeFileSync(path.join(f.a,'sample.bin'),data);
+ const {entries}=await f.explorer.browse({workspaceId:'a',rootId:f.rootId});const row=entries.find(item=>item.name==='sample.bin'),args={workspaceId:'a',rootId:f.rootId,file:row.path,identity:row.identity};let checks=0;
+ const first=await f.explorer.readCopy(args,{authorize:()=>checks++}),last=await f.explorer.readCopy({...args,offset:first.nextOffset});assert.equal(first.done,false);assert.equal(last.done,true);assert.deepEqual(Buffer.concat([Buffer.from(first.base64,'base64'),Buffer.from(last.base64,'base64')]),data);assert.equal(checks,2);
+ fs.writeFileSync(path.join(f.a,'sample.bin'),'changed');await assert.rejects(f.explorer.readCopy(args),/changed/);f.remove();await assert.rejects(f.explorer.readCopy(args),/workspace/);
+});
 test('a document opened through an aliased root keeps its configured grant and relative path', t=>{
  const home=privateTemporaryDirectory(path.join(os.tmpdir(),'explorer-alias-'));
  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));

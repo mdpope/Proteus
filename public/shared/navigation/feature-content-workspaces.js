@@ -7,12 +7,12 @@ export function createFeatureContentWorkspaces(ui){
  const groups=new FeatureTabGroups(saved),views=new Map(),listeners=new Map();
  const active={...saved.active};
  // Reminders/Scratchpad are page features; the Life features own the content tabs of their section.
- const features=['reminders','scratchpad','life-home','life-nutrition','life-garage'];
- const titles={reminders:'Reminders',scratchpad:'Scratchpad','life-home':'Smart Home','life-nutrition':'Nutrition','life-garage':'Garage'};
+ const features=['reminders','instant-messages','scratchpad','life-home','life-nutrition','life-garage'];
+ const titles={reminders:'Reminders','instant-messages':'Instant Messages',scratchpad:'Scratchpad','life-home':'Smart Home','life-nutrition':'Nutrition','life-garage':'Garage'};
  const lifeSection=feature=>feature.startsWith('life-')?feature.slice(5):null;
- const binding=feature=>feature==='reminders'?'reminders_'+(ui.account()||'signedout'):feature==='scratchpad'?'scratchpad':'life_'+lifeSection(feature)+'_'+(ui.account()||'signedout');
+ const binding=feature=>['reminders','instant-messages'].includes(feature)?feature+'_'+(ui.account()||'signedout'):feature==='scratchpad'?'scratchpad':'life_'+lifeSection(feature)+'_'+(ui.account()||'signedout');
  // The feature whose master page is showing (Life sections share the 'life' page).
- const masterFeature=()=>ui.selected()!=='overview'?null:['reminders','scratchpad'].includes(ui.page())?ui.page():ui.page()==='life'&&['home','nutrition','garage'].includes(ui.section?.())?'life-'+ui.section():null;
+ const masterFeature=()=>ui.selected()!=='overview'?null:['reminders','instant-messages','scratchpad'].includes(ui.page())?ui.page():ui.page()==='life'&&['home','nutrition','garage'].includes(ui.section?.())?'life-'+ui.section():null;
  const save=()=>{const snapshot=groups.snapshot(ui.tabs());snapshot.active=Object.fromEntries(Object.entries(active).filter(([binding,id])=>id===null||snapshot.groups[binding]?.ids.includes(id)));localStorage.setItem(key,JSON.stringify(snapshot));};
  const owner=id=>features.find(feature=>groups.contains(binding(feature),id));
  function adapter(feature){return {

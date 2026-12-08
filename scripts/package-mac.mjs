@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createDesktopSnapshot, createProvenance, verifyDesktopMetadata, fileDigest as digest, desktopPackageIgnore } from './desktop-build.mjs';
 import { prepareScreenshotShare, screenshotShareInputs, isShareSubcode } from './package-screenshot-share.mjs';
+import { assignExecutableUUIDs, readExecutableUUIDs } from './mac-executable-uuid.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const electronVersion=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8')).devDependencies.electron;
 const gitHead=execFileSync('git',['rev-parse','--short=12','HEAD'],{cwd:root,encoding:'utf8'}).trim();
@@ -50,7 +51,7 @@ for (const size of [16, 32, 128, 256, 512]) for (const scale of [1, 2]) {
 const icon = path.join(output.directory, 'Proteus.icns');
 execFileSync('iconutil', ['-c', 'icns', iconset, '-o', icon]);
 await import('./build-terminal.mjs');
-const buildInputPaths=['package.json','package-lock.json','scripts/package-mac.mjs','scripts/mac-distribution.mjs','scripts/apple-session.py','scripts/desktop-build.mjs','scripts/desktop-package-output.mjs','scripts/build-cache-lock.mjs','scripts/build-terminal.mjs','scripts/prepare-pty.mjs','scripts/prepare-extensions.mjs','ios/Proteus/Assets.xcassets/AppIcon.appiconset/AppIcon.png',...screenshotShareInputs,...contactInputs];
+const buildInputPaths=['package.json','package-lock.json','scripts/package-mac.mjs','scripts/mac-distribution.mjs','scripts/apple-session.py','scripts/desktop-build.mjs','scripts/desktop-package-output.mjs','scripts/build-cache-lock.mjs','scripts/build-terminal.mjs','scripts/prepare-pty.mjs','scripts/prepare-extensions.mjs','scripts/mac-executable-uuid.mjs','ios/Proteus/Assets.xcassets/AppIcon.appiconset/AppIcon.png',...screenshotShareInputs,...contactInputs];
 const {runtimeFiles,buildInputs,verifySource,verifyCopied}=createDesktopSnapshot(root,buildInputPaths);
 const dirty=Boolean(execFileSync('git',['status','--porcelain','--',...Object.keys(runtimeFiles),...buildInputPaths],{cwd:root,encoding:'utf8'}).trim());
 const sourceIdentity=createProvenance({runtimeFiles,buildInputs,gitHead,dirty,appBundleId});
@@ -77,6 +78,9 @@ const bundles = await packager({ dir: root, out: output.directory, overwrite: tr
     preparePty(buildPath);
     prepareExtensions(buildPath);
     prepareScrollContact(path.resolve(buildPath,'../../Frameworks/ProteusScrollContact.node'), arch);
+    // Proteus-specific Mach-O UUIDs keep macOS local network privacy from confusing it with
+    // other Electron apps. Rewritten before any signature; the signer re-signs these files.
+    assignExecutableUUIDs(path.resolve(buildPath,'../..'),{identity:appBundleId});
     if(includeScreenshotShare)screenshotShare=prepareScreenshotShare({bundle:path.resolve(buildPath,'../../..'),root,arch,identity:signingIdentity,appBundleId,version:metadata.version,directory:output.directory});
   }],
   // Keep runtime files and dependencies; never ship tests, worktrees or local configuration.
@@ -92,6 +96,8 @@ for (const directory of bundles) {
   // successful receipt or rotate a verified cache generation for that output.
   if(distribution){const {hardenMacPackage}=await import('./mac-distribution.mjs');await hardenMacPackage(bundle,signingIdentity);}
   if(!unsigned)execFileSync('codesign', ['--verify', '--deep', '--strict', bundle], {stdio:'pipe'});
+  const stockUUID=readExecutableUUIDs(path.join(root,'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'))[0];
+  if(readExecutableUUIDs(path.join(bundle,'Contents/MacOS',appName)).includes(stockUUID))throw new Error('The packaged executable still shares the stock Electron Mach-O UUID.');
   verifySource();verifyCopied(path.join(bundle,'Contents/Resources/app'));
   const sourceMetadata=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
   verifyDesktopMetadata(path.join(bundle,'Contents/Resources/app'),{...sourceMetadata,...(desktopPreview?{desktopPreview:true}:{})},provenance);

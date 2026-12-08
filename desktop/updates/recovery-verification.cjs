@@ -5,6 +5,7 @@ const knownErrors=[
  [/^A saved (workspaces|projects|windows) identity/, 'navigation-preservation'],
  [/^Project defaults or chat membership changed/, 'project-preservation'],
  [/^A pre-restart chat, event history or effective configuration changed/, 'chat-preservation'],
+ [/^The saved Claude (authentication mode changed|setup token item is missing)/, 'claude-setup-token-preservation'],
  [/^The restored app window is not ready/, 'window-not-ready'],
  [/^Recovery dispatch is not behind its idle barrier/, 'barrier-inactive'],
  [/^This recovery request does not match/, 'owner-binding'],

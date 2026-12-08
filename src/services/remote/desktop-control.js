@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import {spawn} from 'node:child_process';
+import {spawn,execFile} from 'node:child_process';
 import {randomUUID,createHash} from 'node:crypto';
 import {modelToolResult} from '../../shared/tool-results.js';
 
@@ -85,12 +85,29 @@ function windowInventory(result){
  if(!value||value.truncated===true||value.partial===true||value.refusal||value.code||value.status&&value.status!=='ok')return null;
  return value.windows.every(window=>Number.isSafeInteger(window.pid)&&window.pid>0&&Number.isSafeInteger(window.window_id)&&window.window_id>0)?value.windows:null;
 }
+const cuaCommand=(file,args)=>new Promise(resolve=>{
+ execFile(file,args,{timeout:10000,windowsHide:true,env:{...process.env,CUA_DRIVER_RS_TELEMETRY_ENABLED:'0'}},(error,stdout)=>resolve(error?null:String(stdout)));
+});
+/**
+ * Stops the macOS Cua Driver daemon once Proteus is done with it, so it does not stay
+ * resident between uses. The daemon is shared: another tool may hold a live session, so
+ * it only stops when the daemon reports none. Cua's MCP proxy relaunches it through
+ * LaunchServices on the next request, keeping the driver's own privacy permissions.
+ */
+export async function releaseCuaDaemon(file,{run=cuaCommand}={}){
+ let sessions;try{sessions=JSON.parse(await run(file,['sessions','--json'])||'null');}catch{return 'unknown';}
+ if(!Number.isSafeInteger(sessions?.count))return 'unknown';
+ if(sessions.count>0)return 'in-use';
+ const pid=/\bpid:\s*(\d+)/.exec(await run(file,['status'])||'')?.[1];
+ if(!pid)return 'not-running';
+ return await run(file,['stop','--expected-pid',pid])===null?'unknown':'stopped';
+}
 export class DesktopControl {
- constructor({platform=process.platform,locate=desktopExecutable,connect=async(command,args)=>new DesktopMCPClient(command,args).connect(),now=Date.now,idleMs=120000,active=()=>true}={}){
-  Object.assign(this,{platform,locate,connect,now,idleMs,active});this.clients=new Map();this.cuaSessions=new Set();this.observations=new Map();this.failure=new Map();this.serial=Promise.resolve();this.epoch=0;this.sessionNonce=randomUUID().slice(0,8);this.lastUsed=now();
+ constructor({platform=process.platform,locate=desktopExecutable,connect=async(command,args)=>new DesktopMCPClient(command,args).connect(),now=Date.now,idleMs=120000,active=()=>true,release=releaseCuaDaemon}={}){
+  Object.assign(this,{platform,locate,connect,now,idleMs,active,release});this.clients=new Map();this.cuaSessions=new Set();this.observations=new Map();this.failure=new Map();this.serial=Promise.resolve();this.epoch=0;this.sessionNonce=randomUUID().slice(0,8);this.lastUsed=now();
   this.timer=setInterval(()=>{if(this.clients.size&&this.now()-this.lastUsed>this.idleMs)void this.stop();},10000);this.timer.unref?.();
  }
- status(){return {setupSteps:desktopSetupSteps(this.platform),verification:this.lastVerification||null,platform:this.platform,primary:'cua',backup:this.platform==='darwin'?'peekaboo':null,backends:['cua',...(this.platform==='darwin'?['peekaboo']:[])].map(id=>({id,installed:!!this.locate(id),running:this.clients.has(id),setup:id==='cua'?'https://cua.ai/docs/cua-driver/quickstart':'https://github.com/openclaw/Peekaboo'})),permissionIssue:this.permissionFailure||null,uncertainTarget:this.uncertain||null,lastProbe:this.lastProbe||null,lease:this.lease?{owner:this.lease.owner,backend:this.lease.backend,pid:this.lease.pid,windowId:this.lease.windowId,uncertain:!!this.lease.uncertain}:null};}
+ status(){return {setupSteps:desktopSetupSteps(this.platform),verification:this.lastVerification||null,platform:this.platform,primary:'cua',backup:this.platform==='darwin'?'peekaboo':null,backends:['cua',...(this.platform==='darwin'?['peekaboo']:[])].map(id=>({id,installed:!!this.locate(id),running:this.clients.has(id),setup:id==='cua'?'https://cua.ai/docs/cua-driver/quickstart':'https://github.com/openclaw/Peekaboo'})),permissionIssue:this.permissionFailure||null,daemonRelease:this.daemonRelease||null,uncertainTarget:this.uncertain||null,lastProbe:this.lastProbe||null,lease:this.lease?{owner:this.lease.owner,backend:this.lease.backend,pid:this.lease.pid,windowId:this.lease.windowId,uncertain:!!this.lease.uncertain}:null};}
  async client(backend){
   if(!['cua','peekaboo'].includes(backend)||backend==='peekaboo'&&this.platform!=='darwin')throw Error('This desktop backend is unavailable on this platform.');
   if(this.clients.has(backend))return this.clients.get(backend);
@@ -134,10 +151,14 @@ export class DesktopControl {
   if(['path','screenshot_out_file','output_path','additional_arguments','webkit_inspector_port','urls'].some(key=>args[key]!==undefined))throw Error('Use embedded observations and the bounded native-app tools. File exports and launch arguments use their existing authorized tools.');
   if(tool.name==='app'&&!['list','launch'].includes(args.action))throw Error('Use app list or launch. Other app lifecycle actions require the observed window.');
   const launching=tool.name==='launch_app'||tool.name==='app'&&args.action==='launch';
-  const discovery=['list_apps','list_windows','check_permissions','get_accessibility_tree','permissions','get_agent_cursor_state'].includes(tool.name)||tool.name==='app'&&args.action==='list'||tool.name==='window'&&args.action==='list';
+  const discovery=['list_apps','list_windows','check_permissions','permissions','get_agent_cursor_state'].includes(tool.name)||tool.name==='app'&&args.action==='list'||tool.name==='window'&&args.action==='list';
   const pid=Number(args.pid??args.target?.pid),windowId=args.window_id??args.windowId??args.target?.window_id;
   if(!discovery&&!launching&&(!Number.isSafeInteger(pid)||pid<1||!Number.isSafeInteger(windowId)||windowId<1))throw Error('Choose an exact process and window from fresh discovery.');
   if(args.target&&(args.target.pid!==pid||args.target.window_id!==windowId))throw Error('The nested input target differs from the observed window.');
+  const protect=async()=>{
+   if(owner!=='operator'&&!discovery&&!launching&&await this.protectedContent?.(pid))throw Error('Use the browser history tool for explicit approval of browsing records.');
+  };
+  await protect();
   if(launching&&!(args.bundle_id||args.bundleId||args.name))throw Error('Choose one exact app from discovery.');
   if(launching&&(args.all||args.force))throw Error('Launch one exact app.');
   if(!discovery&&!launching&&this.lease?.pid&&(this.lease.pid!==pid||this.lease.windowId!==windowId))throw Error('Stop this lease before selecting another app/window.');
@@ -161,6 +182,7 @@ export class DesktopControl {
   try{
    const result=await (await this.client(backend)).request('tools/call',{name:tool.name,arguments:args});
    if(epoch!==this.epoch||!this.active(owner))throw Error('Desktop control was revoked while the operation was in flight. Observe before any retry.');
+   await protect();
    const checked=deniedPermission(result);
    if(observe&&backend==='cua'&&!checked.denied&&!/permission|denied|not authorized|TCC/i.test(checked.text)&&missingCuaWindow(result,pid,windowId)&&(!this.uncertain||this.uncertain.backend===backend)){
     const inventory=await (await this.client(backend)).request('tools/call',{name:'list_windows',arguments:{pid,...(args.session?{session:args.session}:{})}});
@@ -230,7 +252,10 @@ export class DesktopControl {
   this.epoch++;this.observations.clear();this.lease=null;
   this.stopping=(async()=>{
    if(this.clients.has('cua')){let timer;await Promise.race([Promise.all([...this.cuaSessions].map(session=>this.clients.get('cua').request('tools/call',{name:'end_session',arguments:{session}}).catch(()=>{}))),new Promise(resolve=>{timer=setTimeout(resolve,1500);})]);clearTimeout(timer);}
-   for(const client of this.clients.values())client.close();this.clients.clear();this.cuaSessions.clear();this.sessionNonce=randomUUID().slice(0,8);return this.status();
+   const usedCua=this.clients.has('cua');
+   for(const client of this.clients.values())client.close();this.clients.clear();this.cuaSessions.clear();this.sessionNonce=randomUUID().slice(0,8);
+   if(usedCua&&this.platform==='darwin'){const file=this.locate('cua');if(file)this.daemonRelease={at:new Date(this.now()).toISOString(),outcome:await this.release(file).catch(()=>'unknown')};}
+   return this.status();
   })();try{return await this.stopping;}finally{this.stopping=null;}
  }
 

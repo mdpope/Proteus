@@ -26,6 +26,15 @@ try{
   await wa.session.cookies.set({url,name:'session',value:'synthetic-default',httpOnly:true});await wb.session.cookies.set({url,name:'session',value:'synthetic-research',httpOnly:true});
   await wa.executeJavaScript("localStorage.setItem('profile','default')");await wb.executeJavaScript("localStorage.setItem('profile','research')");
   const privateStores=wa.session!==wb.session;
+  await wa.loadURL(new URL('/original',url).href);
+  await wa.executeJavaScript("document.body.append(Object.assign(document.createElement('input'),{value:'unsent profile draft'}))");
+  const historyBefore=wa.navigationHistory.getAllEntries();
+  const opened=await browser.command({action:'open-tab-in-profile',id:a.id,profileId:b.profileId});
+  const openedView=browser.get(opened.id).view.webContents;
+  const profileOpen={sameURL:opened.url===wa.getURL(),isolated:openedView.session===wb.session,cleanHistory:!opened.canGoBack,
+    originalRetained:JSON.stringify(wa.navigationHistory.getAllEntries())===JSON.stringify(historyBefore)&&
+      await wa.executeJavaScript("document.querySelector('input').value")==='unsent profile draft'};
+  await browser.close(opened.id);
   await browser.unload(b.id);await browser.reload(b.id);
   const restored=await browser.get(b.id).view.webContents.executeJavaScript("localStorage.getItem('profile')");
   browser.get(b.id).view.webContents.executeJavaScript("window.open('/popup')");await new Promise(resolve=>setTimeout(resolve,500));
@@ -34,10 +43,10 @@ try{
   await service.browserProfiles.handle({action:'enable',enabled:true});browser.reconcileProfiles();
   const host=browser.extensions.profiles.get(b.profileId);host.rows.push({id:'a'.repeat(32),name:'Synthetic credential extension',enabled:true});
   let protectedShare=false;await browser.command({action:'share',id:b.id,shared:true});host.rows.pop();
-  return {privateStores,restored,popupProfile,locked,hidden,protectedShare};
+  return {privateStores,restored,popupProfile,locked,hidden,protectedShare,profileOpen};
  },url);
  console.log('Profile rehearsal: first-session checks complete');
- assert.deepEqual(first,{privateStores:true,restored:'research',popupProfile:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',locked:true,hidden:true,protectedShare:false});
+ assert.deepEqual(first,{privateStores:true,restored:'research',popupProfile:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',locked:true,hidden:true,protectedShare:false,profileOpen:{sameURL:true,isolated:true,cleanHistory:true,originalRetained:true}});
  console.log('Profile rehearsal: closing before restart');
  await app.close();app=null;
  console.log('Profile rehearsal: closed');

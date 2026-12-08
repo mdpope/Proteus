@@ -26,6 +26,7 @@ class NativeClientController extends Controller
             'clientId' => (string) $client->id,
             'authorizationEndpoint' => $origin.'/oauth/authorize', 'tokenEndpoint' => $origin.'/oauth/token',
             'redirectUri' => $redirect, 'scopes' => ['brain:read', 'brain:write'],
+            'relayScope' => 'relay:use',
             'apiBase' => $origin.'/api/v1/life', 'appApiBase' => $origin.'/api/v1/app', 'appScopes' => ['app:read', 'app:write'],
         ] : ['enabled' => false, 'protocol' => 1, 'message' => 'Native Life sign-in is not configured on this website.'])->header('Cache-Control', 'no-store');
     }

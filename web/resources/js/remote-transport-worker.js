@@ -1,12 +1,13 @@
 import {BrowserRemoteClient} from '../../../src/services/remote/remote-client.js';
 import {createStateProjection,projectSyncResult} from './remote-state.js';
+import {websiteRelayGrant} from './relay-grant.js';
 let client;
 const projectState = createStateProjection();
 self.onmessage = async ({data}) => {
     const {id, action, args} = data;
     try {
         if (action === 'connect') {
-            client = new BrowserRemoteClient(args.host, args.options);
+            client = new BrowserRemoteClient(args.host, {...args.options,relayGrant:binding=>websiteRelayGrant(args.options.account,binding)});
             for (const type of ['status','stage','change','failure','rejected','revoked','recovery-blocked']) {
                 client.addEventListener(type, event => {
                     const state = type === 'change' && event.detail?.event === 'state';

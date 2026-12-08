@@ -78,6 +78,19 @@ entries and active references first; preserve verified additions intact outside 
 with a durable relocation intent/result and verify the original package again. Never exclude
 unknown entries, modify runtime files or change an old journal to make reconciliation pass.
 
+## Explicit cleanup of older rollback copies on Mac
+
+Use the local `scripts/update-maintenance.mjs` with the bound home, browser home and app, plus one
+`--retire-abandoned-recovery JOB_UUID` per reviewed rollback. The preview checks the running
+rollback package and rereads its owner status. It verifies both registered generations and the
+current rollback copy in full. Only unregistered, inactive rollback copies older than the latest
+registered generation are eligible. An attempt that failed to stop its candidate before rollback
+must have failed health verification and be older than both registered generations. Apply the
+unchanged preview with `--apply --plan-digest`.
+
+This cleanup retains the existing journals and recovery policy. Its separate intent keeps the old
+receipt and hashes before deletion. An interrupted operation keeps that intent for inspection.
+
 ## Acceptance
 
 Disposable tests cover exact receipt binding, refusal of stale health/revisions, changed packages

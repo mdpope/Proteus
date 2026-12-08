@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 func nativeDraftHasText(_ text: String) -> Bool {
     let whitespace = CharacterSet.whitespacesAndNewlines
@@ -9,6 +10,7 @@ func nativeDraftHasText(_ text: String) -> Bool {
 /// A plain-text editor with native Return, selection, and scrolling behavior.
 final class NativeReplyTextView: UITextView {
     var windowHeightChanged: ((CGFloat) -> Void)?
+    var pasteAttachments: (([NSItemProvider]) -> Void)?
     private var lastWindowHeight: CGFloat = 0
     private var lastBoundsHeight: CGFloat = 0
     private var lastContentHeight: CGFloat = 0
@@ -80,7 +82,13 @@ final class NativeReplyTextView: UITextView {
     }
 
     override func paste(_ sender: Any?) {
-        if let value = UIPasteboard.general.string { insertText(value) } else { super.paste(sender) }
+        let clipboard = UIPasteboard.general
+        if clipboard.hasStrings, let value = clipboard.string { insertText(value); return }
+        if let pasteAttachments {
+            let providers = clipboard.itemProviders.filter(NativeAttachmentPaste.supports)
+            if !providers.isEmpty { pasteAttachments(providers); return }
+        }
+        super.paste(sender)
     }
 
     override func layoutSubviews() {
@@ -125,6 +133,7 @@ struct NativeGrowingReplyEditor: UIViewRepresentable {
     var accessibilityName: String? = nil
     var selection: Binding<NSRange?>? = nil
     var attachLargeText: ((String) -> Bool)? = nil
+    var pasteAttachments: (([NSItemProvider]) -> Void)? = nil
     @Environment(\.isEnabled) private var isEnabled
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -156,7 +165,14 @@ struct NativeGrowingReplyEditor: UIViewRepresentable {
         view.placeholder.text = placeholder; view.placeholder.font = view.font; view.placeholder.isHidden = !draft.isEmpty
         view.accessibilityLabel = accessibilityName ?? placeholder; view.accessibilityIdentifier = accessibilityID
         view.windowHeightChanged = windowHeightChanged
+        view.pasteAttachments = pasteAttachments
         let coordinator = context.coordinator
+        if (view.pasteDelegate != nil) != (pasteAttachments != nil) {
+            view.pasteDelegate = pasteAttachments == nil ? nil : coordinator
+            view.pasteConfiguration = pasteAttachments == nil ? nil : UIPasteConfiguration(acceptableTypeIdentifiers: [
+                UTType.plainText.identifier, UTType.image.identifier, UTType.fileURL.identifier,
+            ])
+        }
         let focusChanged = coordinator.requestedFocus != isFocused
         coordinator.requestedFocus = isFocused
         guard view.isEditable != isEnabled || focusChanged && isEnabled && isFocused != view.isFirstResponder else { return }
@@ -181,7 +197,7 @@ struct NativeGrowingReplyEditor: UIViewRepresentable {
         return CGSize(width: width, height: min(max(minimumHeight, height), max(minimumHeight, maximumHeight)))
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UITextPasteDelegate {
         var parent: NativeGrowingReplyEditor
         var requestedFocus: Bool?
         private var applyingDraft = false
@@ -209,6 +225,16 @@ struct NativeGrowingReplyEditor: UIViewRepresentable {
         }
         func textViewDidBeginEditing(_ textView: UITextView) { reportFocus(true, for: textView) }
         func textViewDidEndEditing(_ textView: UITextView) { reportFocus(false, for: textView) }
+
+        func textPasteConfigurationSupporting(_ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting,
+                                             transform item: any UITextPasteItem) {
+            if let paste = parent.pasteAttachments, NativeAttachmentPaste.supports(item.itemProvider) {
+                paste([item.itemProvider])
+                item.setNoResult()
+            } else {
+                item.setDefaultResult()
+            }
+        }
 
         private func reportFocus(_ focused: Bool, for textView: UITextView) {
             guard parent.isFocused != focused else { return }

@@ -30,15 +30,17 @@ function inspectPackage(bundle,{platform=process.platform,requireProtocol=true,e
  if(!/^[a-f0-9]{64}$/.test(provenance.sourceFingerprint||'')||provenance.buildRevision!==metadata.buildRevision)throw Error('The candidate has no valid source identity.');
  validateProvenance(provenance);
  for(const [relative,hash]of Object.entries(provenance.runtimeFiles||{})){if(path.isAbsolute(relative)||relative.split('/').includes('..')||fileDigest(path.join(root,relative))!==hash)throw Error('The packaged source changed: '+relative);}
- let signing={kind:'sha256',identifier:'proteus'};
+ let signing={kind:'sha256',identifier:'proteus'},designatedRequirement;
  if(platform==='darwin'){
   execFileSync('/usr/bin/codesign',['--verify','--deep','--strict',bundle],{stdio:'pipe'});
   // codesign writes its display data to stderr; use spawnSync to retain it.
-  const result=require('node:child_process').spawnSync('/usr/bin/codesign',['-d','--verbose=4',bundle],{encoding:'utf8'});
+  const result=require('node:child_process').spawnSync('/usr/bin/codesign',['-d','-r-','--verbose=4',bundle],{encoding:'utf8'});
   if(result.error)throw result.error;if(result.status!==0)throw Error('The application signing identity could not be read.');
-  const details=result.stderr||result.stdout;
+  const details=result.stderr+'\n'+result.stdout;
   const identifier=details.match(/^Identifier=(.+)$/m)?.[1],team=details.match(/^TeamIdentifier=(.+)$/m)?.[1];
   if(!/^[a-zA-Z0-9][a-zA-Z0-9.-]{1,199}$/.test(identifier||'')||!team||team==='not set'||provenance.appBundleId&&provenance.appBundleId!==identifier)throw Error('Supervised Mac updates require a verified, matching non-ad-hoc application identity.');
+  designatedRequirement=details.match(/^designated => (.+)$/m)?.[1];
+  if(!designatedRequirement)throw Error('The Mac application’s designated signing requirement could not be read.');
   signing={kind:'apple',identifier,team};
  }
  let installer;
@@ -50,9 +52,15 @@ function inspectPackage(bundle,{platform=process.platform,requireProtocol=true,e
  // Hash the payload once; both identities must describe the same observation.
  const rows=treeRows(bundle),full=summarize(rows),excludedRoot=platform==='win32'?require('./windows-installation.cjs').installationFiles:[];
  const manifest=platform==='win32'?summarize(rows.filter(([name])=>name.includes('/')||!excludedRoot.includes(name))):full;
- return {bundle,executable,version:metadata.version,buildRevision:metadata.buildRevision,sourceFingerprint:provenance.sourceFingerprint,signing,...manifest,bytes:full.bytes,installationHash:full.hash,...(entries?{entries:rows}:{}),...(installer?{installer}:{}),...(provenance.platform?{platform:provenance.platform,arch:provenance.arch}:{})};
+ return {bundle,executable,version:metadata.version,buildRevision:metadata.buildRevision,sourceFingerprint:provenance.sourceFingerprint,signing,...(designatedRequirement?{designatedRequirement}:{}),...manifest,bytes:full.bytes,installationHash:full.hash,...(entries?{entries:rows}:{}),...(installer?{installer}:{}),...(provenance.platform?{platform:provenance.platform,arch:provenance.arch}:{})};
 }
-function compatible(current,candidate){if(JSON.stringify(current.signing)!==JSON.stringify(candidate.signing))throw Error('The update must preserve this installation’s signing identity.');if(current.sourceFingerprint===candidate.sourceFingerprint)throw Error('This source is already installed.');}
+function compatible(current,candidate){
+ if(JSON.stringify(current.signing)!==JSON.stringify(candidate.signing))throw Error('The update must preserve this installation’s signing identity.');
+ if(current.signing.kind==='apple'&&(!current.designatedRequirement||current.designatedRequirement!==candidate.designatedRequirement)){
+  throw Error('The Mac update must preserve the installed application’s designated signing requirement to retain macOS permissions.');
+ }
+ if(current.sourceFingerprint===candidate.sourceFingerprint)throw Error('This source is already installed.');
+}
 const excluded=['runner.lock','connection.json','SingletonLock','SingletonCookie','SingletonSocket'];
 function copyTree(source,target){fs.cpSync(source,target,{recursive:true,dereference:false,verbatimSymlinks:true,preserveTimestamps:true,filter:file=>!excluded.includes(path.basename(file))});}
 function spaceBudget(requests,{stat=fs.statSync,statfs=fs.statfsSync,exists=fs.existsSync,reserve=256*1024*1024}={}){

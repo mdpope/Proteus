@@ -346,6 +346,7 @@ export function createTabSynchronizer({scopes,readLocal,apply,acknowledge=async(
     };
     record.busy=work().catch(error=>{
       record.lastFailure=String(error.message||error).replace(/https?:\/\/\S+/gi,'[URL]').replace(/\s+/g,' ').slice(0,240);
+      record.lastIssue=error.tabSyncIssue||null;
       if(error.code==='JOURNAL_BUSY'||/Remote command history is busy/i.test(error.message)){
         const owner=hostKey(scope),old=backoff.get(owner),attempt=(old?.attempt||0)+1;
         const delay=Math.min(60_000,Math.max(1000*2**Math.min(attempt-1,6),error.details?.retryAfterMs||0));
@@ -442,6 +443,14 @@ export function createTabSynchronizer({scopes,readLocal,apply,acknowledge=async(
   function forgetKey(id){records.delete(id);for(const cacheKey of navigationCache.keys())if(cacheKey.startsWith(id+':'))navigationCache.delete(cacheKey);}
   const readOwner=async scope=>hydrate(scope,await request(scope,'get',{historyLimit:200}));
   const decideConflict=conflictDecisions({key,records,storage:pendingStorage,snapshot,readOwner,request,apply});
+  async function unavailableScope(scope,record){
+    const pending=record?.pending||[],issue=record?.lastIssue,ids=[...new Set([...pending.map(op=>op.tabId||op.tab?.id||op.id),issue?.id].filter(Boolean))];
+    let local=[];try{local=await snapshot(scope);}catch{}
+    const failure=record?.lastFailure||'';
+    const reason=/Browser tab is closed or unavailable|Browser tab is closed/i.test(failure)?'browser-view-unavailable':/isDestroyed/i.test(failure)?'browser-view-destroyed':'synchronization-incomplete';
+    return {scope:scope.scope,scopeId:scope.id,scopeName:scopeLabel(scope),reason,
+      tabs:ids.map(id=>({id,title:local.find(tab=>tab.id===id)?.title||null,operations:[...new Set([...pending.filter(op=>(op.tabId||op.tab?.id||op.id)===id).map(op=>op.action),...(issue?.id===id?[issue.operation]:[])])]}))};
+  }
   async function reviewConflicts(){
     const conflicts=[],unavailable=[];
     for(const scope of scopes().filter(value=>!value.hostId)){
@@ -451,11 +460,19 @@ export function createTabSynchronizer({scopes,readLocal,apply,acknowledge=async(
         if(record?.conflict){
           const item=await inspectNavigationConflict(scope,record,await snapshot(scope),await readOwner(scope));
           conflicts.push(item.review);
-        }else if(!record||record.pending||record.retry||record.request)unavailable.push({scope:scope.scope,scopeId:scope.id});
-      }catch{unavailable.push({scope:scope.scope,scopeId:scope.id});}
+        }else if(!record||record.pending||record.retry||record.request)unavailable.push(await unavailableScope(scope,record));
+      }catch{unavailable.push(await unavailableScope(scope,records.get(key(scope))));}
     }
     if(!conflicts.length&&!unavailable.length)try{await settle();}catch{unavailable.push({reason:'checkpoint-incomplete'});}
     return {conflicts,unavailable};
   }
-  return {sync,checkpoint,settle,resolve,close,reopen,reviewConflicts,decideConflict,hasConflict:scope=>records.get(key(scope))?.conflict===true,forget(scope){forgetKey(key(scope));},forgetHost(hostId){backoff.delete(hostId);for(const id of records.keys())if(JSON.parse(id)[0]===hostId)forgetKey(id);},async all(){const groups=new Map();for(const scope of scopes()){const owner=hostKey(scope);if(!groups.has(owner))groups.set(owner,[]);groups.get(owner).push(scope);}await Promise.all([...groups.values()].map(async group=>{for(const scope of group)await sync(scope);}));}};
+  async function retrySync(scope){
+    if(!scopes().some(item=>!item.hostId&&key(item)===key(scope)))throw Error('The selected tab scope is no longer open.');
+    const record=records.get(key(scope));if(record?.conflict)throw Error('Review the navigation conflict before retrying.');
+    // Do not replace any durable request or pending intent. A retry uses the
+    // existing receipt identity and preserves the owner's conflict checks.
+    if(record?.retry)record.retry.until=0;
+    backoff.delete(hostKey(scope));await sync(scope);return reviewConflicts();
+  }
+  return {sync,checkpoint,settle,resolve,close,reopen,reviewConflicts,retrySync,decideConflict,hasConflict:scope=>records.get(key(scope))?.conflict===true,forget(scope){forgetKey(key(scope));},forgetHost(hostId){backoff.delete(hostId);for(const id of records.keys())if(JSON.parse(id)[0]===hostId)forgetKey(id);},async all(){const groups=new Map();for(const scope of scopes()){const owner=hostKey(scope);if(!groups.has(owner))groups.set(owner,[]);groups.get(owner).push(scope);}await Promise.all([...groups.values()].map(async group=>{for(const scope of group)await sync(scope);}));}};
 }

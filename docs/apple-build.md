@@ -39,6 +39,13 @@ the actual management UI. A normal cold restart then reauthenticated to the real
 the same saved selection; the earlier missing cache is not described as restored. Physical
 deployment remains a separate acceptance gate.
 
+For the live Remote Desktop test, sign in interactively with Life and shared app access in the
+normal iPad simulator app. Set `PROTEUS_LIVE_SIMULATOR_BUNDLE` to that installed bundle ID and
+`PROTEUS_LIVE_REMOTE_DESKTOP_NAME` to the exact shared computer. Run
+`ProteusUITests/NativeRemoteDesktopUITests/testLiveIPadRemoteDesktopStartsWithOneConnect`
+through `apple-build.mjs test`. The test selects the computer once and checks connected viewer
+controls. It leaves the session open for visual and input checks.
+
 ## October 30 shared simulator retention
 
 Use the existing shared compatible iPhone/iPad simulator pool for Proteus and Mnemosyne.

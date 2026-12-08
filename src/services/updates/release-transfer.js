@@ -145,6 +145,18 @@ export async function prepareTransfer(root, pinValue, { peer, direction, file })
   }
   return state({ dir: final, pin, direction });
 }
+
+// Receive tickets are prepared by the local owner, in its existing private
+// transfer store. A pairing name is only a convenience when it is unique.
+export async function prepareOwnerReceive(store, devices, { peerId, peerName, pin }) {
+  if (!!peerId === !!peerName) throw Error('Choose one paired computer by ID or exact name.');
+  const matches = devices.filter(device => !device.scope && (peerId ? device.id === peerId : device.name === peerName));
+  if (matches.length !== 1) throw Error('Choose one uniquely matched paired computer.');
+  const device = matches[0];
+  if (device.releaseAccess !== true) throw Error('Enable release package transfers for this pairing in Connections.');
+  const result = await prepareTransfer(store.root, pin, { peer: device.id, direction: 'receive' });
+  return { ...result, peer: { id: device.id, name: device.name } };
+}
 export class ReleaseTransfers {
   constructor(root, { wait = delay } = {}) {
     this.root = root;

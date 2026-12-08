@@ -122,7 +122,7 @@ struct ChatsView: View {
             NativeList {
                 if store.stateValue("runs").array.isEmpty { ContentUnavailableView("Ready for your next idea", systemImage: "bubble.left.and.bubble.right", description: Text("Start a chat using \(store.displayName)’s workspace and tools.")) }
                 ForEach(store.stateValue("runs").array.filter { query.isEmpty || $0["title"].string.localizedCaseInsensitiveContains(query) }, id: \.self) { run in
-                    NavigationLink(value: run["id"].string) { VStack(alignment: .leading, spacing: 6) { Text(run["title"].string).font(.headline); Text(statusLabel(run["status"].string)).font(.caption).foregroundStyle(run["status"].string == "awaiting_input" ? Color.orange : Color.secondary) } }.padding(.vertical, 5)
+                    NavigationLink(value: run["id"].string) { VStack(alignment: .leading, spacing: 6) { Text(run["title"].string).font(.headline); Text(statusLabel(run["status"].string)).font(.caption).foregroundStyle(run["status"].string == "awaiting_input" ? Color.orange : NativeTheme.muted) } }.padding(.vertical, 5)
                 }
                 if store.stateValue("runs").array.count < store.stateValue("runCount").int { Button("Load older chats") { Task { await store.loadMoreRuns() } }.disabled(!store.connected) }
             }.background(NativeTheme.background).navigationTitle("Chats").searchable(text: $query)
@@ -130,7 +130,7 @@ struct ChatsView: View {
                 .refreshable { await store.refresh() }
                 .toolbar { Button("New chat", systemImage: "square.and.pencil") { if let openSetup { openSetup(NativeChatSetup(hostID: store.connection?.hostId ?? "")) } else { newChat = true } }.disabled(!store.connected).accessibilityIdentifier("new-chat") }
                 .navigationDestination(for: String.self) { ChatView(id: $0) }
-                .sheet(isPresented: $newChat) { NewChatView { id in newChat = false; path.append(id) } }
+                .nativeSheet(isPresented: $newChat) { NewChatView { id in newChat = false; path.append(id) } }
         }
     }
 }
@@ -304,7 +304,7 @@ struct NewChatView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16).padding(.vertical, 8)
-            .background(.regularMaterial)
+            .background(NativeTheme.rail)
         }
     }
 
@@ -402,7 +402,8 @@ struct NewChatView: View {
                 minimumHeight: 136, maximumHeight: 260, focusChanged: { promptFocused = $0 },
                 accessibilityID: "chat-prompt",
                 selection: Binding(get: { promptDraft.selection }, set: { promptDraft.selection = $0 }),
-                attachLargeText: { addAttachment(Data($0.utf8), name: "Pasted text.txt", mediaType: "text/plain") })
+                attachLargeText: { addAttachment(Data($0.utf8), name: "Pasted text.txt", mediaType: "text/plain") },
+                pasteAttachments: attachmentsEnabled ? pasteAttachment : nil)
                 .background(NativePalette.shared.color("input"), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(NativeTheme.line).allowsHitTesting(false))
         }
@@ -415,7 +416,7 @@ struct NewChatView: View {
                     promptField
                     if !internet && providerChoices.isEmpty {
                         Text("No providers are shown. Open Engine Room on \(store.displayName) to show a provider.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(NativeTheme.muted)
                     } else if !internet {
                         ComposerModelPicker(model: $model, effort: $effort, contextTier: $contextTier, serviceTier: $serviceTier,
                             provider: provider, catalogOverride: providerChoice?.catalog(store.providerStatuses[provider] ?? .null),
@@ -433,7 +434,7 @@ struct NewChatView: View {
                         NativeReferenceDraft(items: $workspaceReferences)
                     }
                     HStack {
-                    Menu {
+                    NativeStableMenu(key: attachmentsEnabled) {
                         Button("Choose files", systemImage: "folder") { promptFocused = false; filePicker = true }
                         Button("Choose photos", systemImage: "photo") { promptFocused = false; photoPicker = true }
                     } label: { Label("Attach files or photos", systemImage: "paperclip").font(.subheadline) }
@@ -444,7 +445,7 @@ struct NewChatView: View {
                         .accessibilityIdentifier("new-chat-paste").disabled(!attachmentsEnabled)
                     }
                     if !attachmentsEnabled {
-                        Text(supportedAttachmentTypes.isEmpty ? "Choose a provider that accepts attachments." : "Update the connected computer to attach files.").font(.caption).foregroundStyle(.secondary)
+                        Text(supportedAttachmentTypes.isEmpty ? "Choose a provider that accepts attachments." : "Update the connected computer to attach files.").font(.caption).foregroundStyle(NativeTheme.muted)
                     }
                     if !attachments.isEmpty {
                         DisclosureGroup("Selected files") {
@@ -473,7 +474,7 @@ struct NewChatView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(startProgress.label).font(.caption.weight(.semibold))
                             ProgressView(value: startProgress.fraction).tint(NativeTheme.accent)
-                            Text("You can switch apps; keep Proteus open if this takes longer than a moment.").font(.caption2).foregroundStyle(.secondary)
+                            Text("You can switch apps; keep Proteus open if this takes longer than a moment.").font(.caption2).foregroundStyle(NativeTheme.muted)
                         }.accessibilityElement(children: .combine).accessibilityIdentifier("chat-start-upload-progress")
                     }
                 }
@@ -514,7 +515,7 @@ struct NewChatView: View {
             .onChange(of: contextRecoveryMessage) { _, message in
                 if !message.isEmpty { AccessibilityNotification.Announcement(message).post() }
             }
-            .sheet(isPresented: $showSources) {
+            .nativeSheet(isPresented: $showSources) {
                 NavigationStack {
                     NativeForm {
                         if !contextRecoveryMessage.isEmpty { Section { Text(contextRecoveryMessage).font(.footnote) } }
@@ -525,10 +526,10 @@ struct NewChatView: View {
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSources = false } } }
                 }
             }
-            .sheet(isPresented: $photoPicker) { NativePhotoSelection(limit: NativeAttachmentBudget.maxFiles - attachments.count) { results in photoPicker = false; if !results.isEmpty { Task { await importPhotos(results) } } } }
+            .nativeSheet(isPresented: $photoPicker) { NativePhotoSelection(limit: NativeAttachmentBudget.maxFiles - attachments.count) { results in photoPicker = false; if !results.isEmpty { Task { await importPhotos(results) } } } }
             .fileImporter(isPresented: $filePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in if case .success(let urls) = result { for url in urls { if !importFile(url) { break } } } else if case .failure(let error) = result { store.error = error.localizedDescription } }
             .nativeAttachmentViewer(item: $previewAttachment) { item in AttachmentPreview(attachment: item, siblings: attachments) { previewAttachment = nil } }
-            .sheet(isPresented: $confirmAttachmentStart) { AttachmentSendReview(attachments: attachments, providerName: providerName, hostName: store.displayName, references: workspaceReferences) { confirmAttachmentStart = false; start() } }
+            .nativeSheet(isPresented: $confirmAttachmentStart) { AttachmentSendReview(attachments: attachments, providerName: providerName, hostName: store.displayName, references: workspaceReferences) { confirmAttachmentStart = false; start() } }
         }
         .nativeEditorSurface()
     }
@@ -752,8 +753,8 @@ struct NativeChatTabActions<Extra: View>: ViewModifier {
                 Button("Delete chat", systemImage: "trash", role: .destructive) { confirmDelete = true }.disabled(chatHasPendingWork(run))
             }
         }
-        .sheet(isPresented: $rename) { NativeChatRenameView(run: run).environment(store) }
-        .sheet(isPresented: $move) { NativeChatWorkspaceMoveView(chatID: chatID).environment(store) }
+        .nativeSheet(isPresented: $rename) { NativeChatRenameView(run: run).environment(store) }
+        .nativeSheet(isPresented: $move) { NativeChatWorkspaceMoveView(chatID: chatID).environment(store) }
         .confirmationDialog("Delete this chat?", isPresented: $confirmDelete) {
             Button("Delete chat", role: .destructive) { Task { do { try await store.deleteChat(chatID) } catch { store.error = error.localizedDescription } } }
             Button("Cancel", role: .cancel) {}
@@ -1148,7 +1149,8 @@ struct ChatView: View {
                 if !embedded { await shared.refreshContentTabs(scope: chatBrowserScope, remote: store, kind: "chat", id: id) }
                 guard !Task.isCancelled else { return }
                 await shared.refreshPreviews(scope: resourceScope, remote: store, chatID: id)
-                try? await Task.sleep(for: .seconds(2))
+                // The owner pushes tab changes; this loop is a bounded backstop, not the update path.
+                try? await Task.sleep(for: .seconds(store.connected ? 6 : 2))
             }
         }
         .task(id: "\(id):\(store.connected):\(scenePhase):\(phoneAreaActive):\(run["status"].string)") {
@@ -1181,10 +1183,10 @@ struct ChatView: View {
                 documents = restoredDocumentTabs()
                 if selectedChild != "chat" && selectedChild != "live" && !shared.tabs(in: chatBrowserScope).contains(where: { $0.id == selectedChild }) && !documents.contains(where: { $0.id == selectedChild }) { selectedChild = "chat" }
             }
-            .sheet(isPresented: $photoPicker) { NativePhotoSelection(limit: NativeAttachmentBudget.maxFiles - attachments.count) { results in photoPicker = false; if !results.isEmpty { Task { await importPhotos(results) } } } }
+            .nativeSheet(isPresented: $photoPicker) { NativePhotoSelection(limit: NativeAttachmentBudget.maxFiles - attachments.count) { results in photoPicker = false; if !results.isEmpty { Task { await importPhotos(results) } } } }
             .fileImporter(isPresented: $filePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in if case .success(let urls) = result { for url in urls { if !importFile(url) { break } } } else if case .failure(let error) = result { store.error = error.localizedDescription } }
             .nativeAttachmentViewer(item: $previewAttachment) { attachment in AttachmentPreview(attachment: attachment, siblings: attachments) { previewAttachment = nil } }
-            .sheet(isPresented: $confirmAttachmentSend) { AttachmentSendReview(attachments: attachments, providerName: providerName, hostName: store.displayName, references: attachmentSendMode == "answer" ? [] : workspaceReferences) {
+            .nativeSheet(isPresented: $confirmAttachmentSend) { AttachmentSendReview(attachments: attachments, providerName: providerName, hostName: store.displayName, references: attachmentSendMode == "answer" ? [] : workspaceReferences) {
                 confirmAttachmentSend = false
                 if attachments.isEmpty { sendReferences() } else { Task { await sendAttachments() } }
             } }
@@ -1193,9 +1195,9 @@ struct ChatView: View {
                 Button("Save") { if let childID = renameChildID { if shared.tabs(in: chatBrowserScope).contains(where: { $0.id == childID }) { shared.renameBrowser(childID, title: renameChildTitle) } else { shared.renameDocument(childID, title: renameChildTitle, in: chatBrowserScope) } }; renameChildID = nil }
                 Button("Cancel", role: .cancel) { renameChildID = nil }
             }
-            .sheet(isPresented: $showRename) { NativeChatRenameView(run: run).environment(store) }
-            .sheet(isPresented: $showMoveWorkspace) { NativeChatWorkspaceMoveView(chatID: id).environment(store) }
-            .sheet(isPresented: $showQueuedEdit) { NativeQueuedEditView(runID: id, message: queuedEdit).environment(store) }
+            .nativeSheet(isPresented: $showRename) { NativeChatRenameView(run: run).environment(store) }
+            .nativeSheet(isPresented: $showMoveWorkspace) { NativeChatWorkspaceMoveView(chatID: id).environment(store) }
+            .nativeSheet(isPresented: $showQueuedEdit) { NativeQueuedEditView(runID: id, message: queuedEdit).environment(store) }
             .confirmationDialog("Delete this chat?", isPresented: $confirmDelete) {
                 Button("Delete chat", role: .destructive) { Task { await deleteChat() } }
                 Button("Cancel", role: .cancel) {}
@@ -1211,7 +1213,7 @@ struct ChatView: View {
                     attachmentFailure = ""
                 }
             }
-            .sheet(isPresented: $reorderTabs) { NativeTabReorderSheet(items: shared.orderedChatChildren(in: chatBrowserScope, documentIDs: documents.map(\.id)).map { child in (id: child, title: shared.tabs(in: chatBrowserScope).first { $0.id == child }?.title ?? documents.first { $0.id == child }?.title ?? "Tab") }) { ids in shared.reorderChatChildren(ids, in: chatBrowserScope, documentIDs: documents.map(\.id)) } }
+            .nativeSheet(isPresented: $reorderTabs) { NativeTabReorderSheet(items: shared.orderedChatChildren(in: chatBrowserScope, documentIDs: documents.map(\.id)).map { child in (id: child, title: shared.tabs(in: chatBrowserScope).first { $0.id == child }?.title ?? documents.first { $0.id == child }?.title ?? "Tab") }) { ids in shared.reorderChatChildren(ids, in: chatBrowserScope, documentIDs: documents.map(\.id)) } }
             .task(id: id + ":" + contentRefreshIdentity) {
                 guard scenePhase == .active, !NativePhonePreview.enabled || phoneAreaActive else {
                     await store.hideChat(id, token: chatWatchToken); return
@@ -1262,7 +1264,7 @@ struct ChatView: View {
             HStack(spacing: 8) {
                 modeLink("Chat", mode: "chat", identifier: "chat-mode-conversation")
                 if store.stateValue("capabilities").array.contains(.string("browser.live.v1")) {
-                    Text("|").foregroundStyle(.secondary)
+                    Text("|").foregroundStyle(NativeTheme.muted)
                     modeLink("Live browser", mode: "live", identifier: "chat-live-browser")
                 }
             }.font(.caption).padding(.horizontal, 8)
@@ -1285,7 +1287,7 @@ struct ChatView: View {
                        NativeChatTimestamp.date(lastMessage?["at"].string ?? "").map { "Last message " + nativeTimestamp($0) } ?? "",
                        provider, nextModel.isEmpty ? run["schedule"]["model"].string : nextModel].filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 0) {
-            Text((trail.isEmpty ? store.displayName : trail) + " · " + String(id.prefix(8))).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text((trail.isEmpty ? store.displayName : trail) + " · " + String(id.prefix(8))).font(.caption).foregroundStyle(NativeTheme.muted).lineLimit(1)
             HStack(spacing: 4) {
                 if sizeClass != .regular && !NativePhonePreview.enabled && !embedded {
                     Button("Back to Chats", systemImage: "chevron.left", action: returnToChats).labelStyle(.iconOnly).accessibilityIdentifier("chat-back")
@@ -1296,18 +1298,18 @@ struct ChatView: View {
                         selectedAgent = selectedAgent == nil ? first["id"].string : nil
                     }.font(.caption).lineLimit(1).padding(.horizontal, 6).frame(minHeight: 44).accessibilityIdentifier("chat-agents")
                 }
-                if !run["status"].string.isEmpty { Text(run["status"].string.replacingOccurrences(of: "_", with: " ").capitalized).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                if !run["status"].string.isEmpty { Text(run["status"].string.replacingOccurrences(of: "_", with: " ").capitalized).font(.caption2).foregroundStyle(NativeTheme.muted).lineLimit(1) }
                 chatActions
             }
             HStack(spacing: 8) {
-                Text(details).font(.caption).foregroundStyle(.secondary).lineLimit(1).accessibilityLabel(details)
+                Text(details).font(.caption).foregroundStyle(NativeTheme.muted).lineLimit(1).accessibilityLabel(details)
                 Spacer(minLength: 0)
                 NativeDraftSyncBadge(sync: replyDraft.sharedText).fixedSize()
             }
         }.buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 5).background(NativeTheme.background)
     }
     private var chatActions: some View {
-            Menu {
+            NativeStableMenu(key: "\(lifecycleEnabled)|\(run["chatType"].string)|\(run["subagents"].array.count)|\(selectedAgent ?? "")|\(chatHasPendingWork(run))|\(run["updatedAt"].string)|\(store.connection?.hostId ?? "")|\(store.stateValue("capabilities").array.contains(.string("chat.rename.v1")))") {
                 if NativePhonePreview.enabled && !run["subagents"].array.isEmpty {
                     Button(selectedAgent == nil ? "Agents (\(run["subagents"].array.count))" : "Parent conversation", systemImage: "person.2") { selectedAgent = selectedAgent == nil ? run["subagents"].array.first?["id"].string : nil }.accessibilityIdentifier("chat-agents")
                 }
@@ -1350,8 +1352,8 @@ struct ChatView: View {
         let history = ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if run["status"].string == "queued" { Text(run["queueReason"].string.isEmpty ? "Preparing this chat…" : run["queueReason"].string).font(.caption).foregroundStyle(.secondary) }
-                if !store.connected { Label("Offline · cached history", systemImage: "icloud.slash").font(.caption).foregroundStyle(.secondary) }
+                if run["status"].string == "queued" { Text(run["queueReason"].string.isEmpty ? "Preparing this chat…" : run["queueReason"].string).font(.caption).foregroundStyle(NativeTheme.muted) }
+                if !store.connected { Label("Offline · cached history", systemImage: "icloud.slash").font(.caption).foregroundStyle(NativeTheme.muted) }
                 if hasEarlierMessages {
                     HStack { if loadingEarlier { ProgressView().controlSize(.small) }; if earlierError { Button("Retry earlier messages") { loadEarlier() }.disabled(loadingEarlier || !store.connected).accessibilityIdentifier("load-earlier-messages") } }.font(.subheadline)
                 }
@@ -1425,10 +1427,10 @@ struct ChatView: View {
                         Text(NativeChatLink.attributed(pending["question"].string))
                         if pending["details"] != .null { PermissionRequestSummary(request: pending["details"]); DisclosureGroup("Request details") { Text(pending["details"].pretty).font(.caption.monospaced()).textSelection(.enabled) } }
                         if pending["type"].string == "permission" {
-                            Text("Allow once applies to this request on \(store.displayName). Remembered permissions keep the scope you select.").font(.caption).foregroundStyle(.secondary)
+                            Text("Allow once applies to this request on \(store.displayName). Remembered permissions keep the scope you select.").font(.caption).foregroundStyle(NativeTheme.muted)
                             CompactPermissionActions(pending: pending, answer: answer)
                             if pending["details"]["kind"].string != "folder-access" { PendingChatApprovalView(run: run) }
-                            if !pending["permissionReason"].string.isEmpty { Text(pending["permissionReason"].string).font(.caption).foregroundStyle(.secondary) }
+                            if !pending["permissionReason"].string.isEmpty { Text(pending["permissionReason"].string).font(.caption).foregroundStyle(NativeTheme.muted) }
                         } else if pending["type"].string == "question" {
                             ForEach(pending["choices"].array, id: \.self) { choice in
                                 Button(choice.string.isEmpty ? choice["label"].string : choice.string) {
@@ -1443,13 +1445,13 @@ struct ChatView: View {
                         Text(stallMessage(now: timeline.date)).font(.caption).foregroundStyle(.orange)
                     }
                 }
-                HStack { if run["status"].string == "running" { ProgressView().controlSize(.small) }; Text(statusLabel(run["status"].string)).font(.subheadline).foregroundStyle(.secondary); Spacer() }.accessibilityIdentifier("chat-bottom-status")
+                HStack { if run["status"].string == "running" { ProgressView().controlSize(.small) }; Text(statusLabel(run["status"].string)).font(.subheadline).foregroundStyle(NativeTheme.muted); Spacer() }.accessibilityIdentifier("chat-bottom-status")
                 DisclosureGroup("Chat details & loaded context") {
                     VStack(alignment: .leading, spacing: 16) {
                         ChatDetailSection("Activity", icon: "chart.bar") { NativeChatUsageView(run: run) }
                         ChatDetailSection("Loaded context", icon: "text.book.closed") {
                         DisclosureGroup("Proteus core guidance · Required") { Text(run["appCapabilities"]["core"]["text"].string.isEmpty ? "Core guidance is loaded on the next model turn independently of workspace source selections." : run["appCapabilities"]["core"]["text"].string).font(.caption).textSelection(.enabled) }
-                        if !run["appCapabilities"]["tools"].array.isEmpty { DisclosureGroup("App tools · registered and on demand") { ForEach(run["appCapabilities"]["tools"].array, id: \.self) { tool in Text(tool["name"].string + " · " + (tool["enabledBySelection"].bool ? tool["loading"].string : "Excluded by selected agent scope")).font(.caption) }; Text(run["appCapabilities"]["permissionNote"].string).font(.caption).foregroundStyle(.secondary) } }
+                        if !run["appCapabilities"]["tools"].array.isEmpty { DisclosureGroup("App tools · registered and on demand") { ForEach(run["appCapabilities"]["tools"].array, id: \.self) { tool in Text(tool["name"].string + " · " + (tool["enabledBySelection"].bool ? tool["loading"].string : "Excluded by selected agent scope")).font(.caption) }; Text(run["appCapabilities"]["permissionNote"].string).font(.caption).foregroundStyle(NativeTheme.muted) } }
                         ForEach(run["context"]["entries"].array, id: \.self) { entry in ChatDetailRow(entry["kind"].string, value: entry["name"].string) }
                         }
                         if lifecycleEnabled {
@@ -1645,8 +1647,8 @@ struct ChatView: View {
                 if awayFromLatest && !followLatest {
                     Button { jumpToLatest(proxy) } label: {
                         Image(systemName: "arrow.down").font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
-                            .frame(width: 36, height: 36).background(.regularMaterial, in: Circle())
-                            .overlay(Circle().stroke(Color.secondary.opacity(0.25), lineWidth: 0.5)).contentShape(Circle())
+                            .frame(width: 36, height: 36).background(NativeTheme.surface, in: Circle())
+                            .overlay(Circle().stroke(NativeTheme.line, lineWidth: 0.5)).contentShape(Circle())
                     }.buttonStyle(.plain).padding(.bottom, 10).transition(.opacity)
                     .accessibilityLabel("Scroll to latest message").accessibilityIdentifier("chat-jump-latest")
                 }
@@ -1805,7 +1807,8 @@ struct ChatView: View {
             maximumHeight: composerCardHeightLimit - composerEditorChromeHeight, focusChanged: { composerHasFocus = $0 },
             windowHeightChanged: { composerWindowHeight = $0 },
             selection: Binding(get: { replyDraft.selection }, set: { replyDraft.selection = $0 }),
-            attachLargeText: { addAttachment(Data($0.utf8), name: "Pasted text.txt", mediaType: "text/plain") })
+            attachLargeText: { addAttachment(Data($0.utf8), name: "Pasted text.txt", mediaType: "text/plain") },
+            pasteAttachments: attachmentsEnabled ? pasteAttachment : nil)
             .id(replyDraft.key)
     }
     private var hasDraftAttachments: Bool { !attachments.isEmpty || !missingAttachments.isEmpty }
@@ -1820,6 +1823,10 @@ struct ChatView: View {
             .animation(NativePhonePreview.enabled && !reduceMotion ? .easeInOut(duration: 0.24) : nil, value: composerExpanded)
     }
     private var showsComposerActions: Bool { !NativePhonePreview.enabled || composerExpanded }
+    private var composerBottomPadding: CGFloat {
+        if UIDevice.current.userInterfaceIdiom == .pad { return 16 }
+        return NativePhonePreview.enabled && !composerHasFocus ? -10 : 0
+    }
     @ViewBuilder private var composerAttachmentSection: some View {
         composerAttachmentContent
     }
@@ -1829,8 +1836,8 @@ struct ChatView: View {
                         HStack(spacing: 5) {
                             Button { previewAttachment = item } label: { if let image = item.image { Image(uiImage: image).resizable().scaledToFill().frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 6)) } else { Label(item.name, systemImage: "doc").lineLimit(1) } }.accessibilityLabel("Preview " + item.name)
                             Button { removeAttachment(item.id) } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel("Remove " + item.name).disabled(busy)
-                        }.padding(5).background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-                    } } }.scrollIndicators(.hidden).frame(height: NativeDesignPreview.enabled ? 64 : nil)
+                        }.padding(5).background(NativeTheme.control, in: RoundedRectangle(cornerRadius: 8))
+                    } } }.scrollIndicators(.hidden).frame(height: 64).clipped().contentShape(Rectangle())
         }
     }
     private func modeLink(_ title: String, mode: String, identifier: String) -> some View {
@@ -1849,7 +1856,7 @@ struct ChatView: View {
                 ConnectionStatus().accessibilityIdentifier("chat-composer-connection-status")
                 if !NativePhonePreview.enabled && store.stateValue("capabilities").array.contains(.string("browser.live.v1")) {
                     modeLink("Chat", mode: "chat", identifier: "chat-mode-conversation")
-                    Text("|").foregroundStyle(.secondary)
+                    Text("|").foregroundStyle(NativeTheme.muted)
                     modeLink("Live browser", mode: "live", identifier: "chat-live-browser")
                 }
             }.contentShape(Rectangle()).nativeAdjacentTabSwipe().font(.caption).buttonStyle(.plain)
@@ -1878,7 +1885,7 @@ struct ChatView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(uploadProgress.label).font(.caption.weight(.semibold))
                     ProgressView(value: uploadProgress.fraction).tint(NativeTheme.accent)
-                    Text("You can switch apps; keep Proteus open if this takes longer than a moment.").font(.caption2).foregroundStyle(.secondary)
+                    Text("You can switch apps; keep Proteus open if this takes longer than a moment.").font(.caption2).foregroundStyle(NativeTheme.muted)
                 }.padding(.horizontal, 12).padding(.vertical, 8).accessibilityElement(children: .combine).accessibilityIdentifier("chat-attachment-upload-progress")
             }
                 if showsComposerActions && !attachments.isEmpty { composerAttachmentSection }
@@ -1894,7 +1901,7 @@ struct ChatView: View {
                 if showsComposerActions {
                 HStack(spacing: 8) {
                     if attachmentsEnabled || NativeDesignPreview.enabled || store.stateValue("capabilities").array.contains(.string("chat.file-references.v1")) {
-                        Menu {
+                        NativeStableMenu(key: "\(attachmentsEnabled)|\(store.stateValue("capabilities").array.contains(.string("chat.file-references.v1")))|\(store.connection?.hostId ?? "")") {
                             if store.stateValue("capabilities").array.contains(.string("chat.file-references.v1")) {
                                 Button("Paste workspace reference", systemImage: "doc.on.clipboard") {
                                     let owner = store.connection?.hostId
@@ -1920,9 +1927,10 @@ struct ChatView: View {
                     }
                     Button { submitReply() } label: {
                         Image(systemName: "arrow.up").font(.system(size: 23, weight: .semibold)).frame(width: 44, height: 44)
-                            .background(cannotSend ? Color(white: 0.25) : NativeTheme.accent, in: Circle())
+                            .background(cannotSend ? NativeTheme.control : NativeTheme.accent, in: Circle())
                             .overlay(alignment: .bottomTrailing) { if active && pending["type"].string != "question" { Image(systemName: "clock").font(.system(size: 12)).background(NativeTheme.accent, in: Circle()) } }
-                    }.buttonStyle(.plain).foregroundStyle(cannotSend ? Color(white: 0.82) : Color(red: 0.08, green: 0.16, blue: 0.07))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(cannotSend ? NativeTheme.muted : Color(red: 0.08, green: 0.16, blue: 0.07))
                         .disabled(cannotSend || (!attachments.isEmpty && !attachmentsEnabled)).accessibilityLabel(pending["type"].string == "question" && !inlinePendingQuestion ? "Send feedback" : active ? "Queue message" : "Send message").accessibilityIdentifier("send-message")
                     if ["running", "awaiting_input"].contains(run["status"].string) {
                         stopButton
@@ -1931,12 +1939,13 @@ struct ChatView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerActionsHeight = $0 }
                 }
             }.padding(NativePhonePreview.enabled && !composerExpanded ? 4 : 12).background {
-                RoundedRectangle(cornerRadius: 16).fill(Color.secondary.opacity(0.1))
+                RoundedRectangle(cornerRadius: 16).fill(NativeTheme.input)
                     .onTapGesture { composerExpanded = true; composerHasFocus = true }
             }
                 .accessibilityElement(children: .contain).accessibilityIdentifier("reply-composer-card")
 
-        }.padding(.horizontal).padding(.vertical, 4).padding(.bottom, NativePhonePreview.enabled && !composerHasFocus ? -10 : 0).background((NativePhonePreview.enabled ? NativeTheme.rail : NativePalette.shared.color("composer")).ignoresSafeArea(edges: .bottom))
+        }.padding(.horizontal).padding(.vertical, 4).padding(.bottom, composerBottomPadding).background((NativePhonePreview.enabled ? NativeTheme.rail : NativePalette.shared.color("composer")).ignoresSafeArea(edges: .bottom))
+            .accessibilityElement(children: .contain).accessibilityIdentifier("chat-composer-footer")
     }
     private var stopButton: some View {
         Button(role: .destructive) { act("chat.cancel", [:]) } label: {
@@ -2115,7 +2124,10 @@ struct ChatView: View {
         } catch { store.error = error.localizedDescription; return false }
     }
     private func pasteAttachment() {
-        NativeAttachmentPaste.read { result in
+        pasteAttachment(UIPasteboard.general.itemProviders)
+    }
+    private func pasteAttachment(_ providers: [NSItemProvider]) {
+        NativeAttachmentPaste.load(providers: providers) { result in
             switch result {
             case .success(.file(let url)): _ = importFile(url)
             case .success(.image(let data)): _ = addAttachment(data, name: "Pasted image.png", mediaType: "image/png")
@@ -2337,7 +2349,7 @@ private struct ChatDocumentReader: View {
     var body: some View {
         if document.mediaType == "text/html", let content = document.content {
             SafeArtifactPreview(content: content, title: document.title, version: document.version, hostName: store.displayName, assetDataURLs: document.assetDataURLs, connected: store.connected, filePath: document.displayPath, metadata: fileMetadata("HTML"), browse: openLocation == nil ? nil : browse) {
-                if !document.version.isEmpty { Text("Version \(document.version) · Last read \(document.readAt.isEmpty ? "this session" : document.readAt)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                if !document.version.isEmpty { Text("Version \(document.version) · Last read \(document.readAt.isEmpty ? "this session" : document.readAt)").font(.caption).foregroundStyle(NativeTheme.muted).textSelection(.enabled) }
                 linkedDocuments
             }
             .padding(.horizontal, 12).padding(.bottom, 8).background(NativeTheme.background)
@@ -2356,7 +2368,7 @@ private struct ChatDocumentReader: View {
                     Button(link["title"].string.isEmpty ? link["source"].string : link["title"].string) { openRelativeDocument(link["source"].string) }
                         .disabled(document.requestID.isEmpty || !store.connected)
                 }
-                Text("Each linked document needs its own approval on \(store.displayName).").font(.caption).foregroundStyle(.secondary)
+                Text("Each linked document needs its own approval on \(store.displayName).").font(.caption).foregroundStyle(NativeTheme.muted)
             }
         }
     }
@@ -2372,7 +2384,7 @@ private struct ChatDocumentReader: View {
                     DisclosureGroup("Document version") {
                         Text(document.version).textSelection(.enabled)
                         if let readAt = NativeChatTimestamp.date(document.readAt) { Text("Last read " + nativeTimestamp(readAt)) }
-                    }.font(.caption).foregroundStyle(.secondary)
+                    }.font(.caption).foregroundStyle(NativeTheme.muted)
                 }
                 if let content = document.content {
                     if !store.connected { Text("Offline · showing the version read earlier in this session.").font(.caption).foregroundStyle(.orange) }
@@ -2438,7 +2450,7 @@ private struct SafeArtifactPreview<Details: View>: View {
             if let previewError { Text(previewError).font(.caption).foregroundStyle(.orange) }
             IsolatedArtifactWebView(content: htmlWithApprovedAssets(content, assetDataURLs: assetDataURLs), scriptsEnabled: interactive, error: $previewError, findRequest: findRequest)
                 .id(contextID).frame(maxWidth: .infinity, maxHeight: .infinity).clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.3)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(NativeTheme.line))
         }.onChange(of: version) { _, _ in interactive = false; contextID = UUID() }
             .onDisappear { interactive = false; contextID = UUID() }
     }
@@ -2516,12 +2528,12 @@ private struct NativeChatRecoveryControls: View {
     let recover: (String) -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(!state.incompatibleAgents.isEmpty ? state.incompatibleAgents.joined(separator: ", ") + (state.incompatibleAgents.count == 1 ? " is" : " are") + " not compatible with this provider. Turn off for this chat and send your original request again." : state.queuedCount > 0 ? "\(state.queuedCount) queued message\(state.queuedCount == 1 ? " is" : "s are") waiting. Continue this chat; the queue will run after it finishes." : "Continue this chat from where it left off.").font(.caption).foregroundStyle(.secondary)
+            Text(!state.incompatibleAgents.isEmpty ? state.incompatibleAgents.joined(separator: ", ") + (state.incompatibleAgents.count == 1 ? " is" : " are") + " not compatible with this provider. Turn off for this chat and send your original request again." : state.queuedCount > 0 ? "\(state.queuedCount) queued message\(state.queuedCount == 1 ? " is" : "s are") waiting. Continue this chat; the queue will run after it finishes." : "Continue this chat from where it left off.").font(.caption).foregroundStyle(NativeTheme.muted)
             ViewThatFits(in: .horizontal) { actions; VStack(alignment: .leading, spacing: 8) { buttons } }
             if state.retry != .null {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let next = ProviderAllowance.date(state.retry["nextAttemptAt"].string)
-                    Text(next.map { "Next retry in \(max(0, Int(ceil($0.timeIntervalSince(context.date)))))s" } ?? "Retrying…").font(.caption).foregroundStyle(.secondary)
+                    Text(next.map { "Next retry in \(max(0, Int(ceil($0.timeIntervalSince(context.date)))))s" } ?? "Retrying…").font(.caption).foregroundStyle(NativeTheme.muted)
                 }
             }
         }.padding(12).disabled(disabled).accessibilityElement(children: .contain).accessibilityIdentifier("chat-recovery-controls")
@@ -2573,7 +2585,7 @@ struct ChatActivityGroupView: View {
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             if expanded { VStack(alignment: .leading, spacing: 8) {
-                if !hostName.isEmpty { Text("On \(hostName)").font(.caption).foregroundStyle(.secondary) }
+                if !hostName.isEmpty { Text("On \(hostName)").font(.caption).foregroundStyle(NativeTheme.muted) }
                 ForEach(Array(events.enumerated()), id: \.offset) { offset, event in
                     if event["data"]["tool"] != .null { ToolActivityView(tool: event["data"]["tool"]) }
                     else if event["data"]["permission"] != .null { ChatPermissionActivityView(event: event) }
@@ -2598,8 +2610,8 @@ struct ChatPermissionActivityView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label((permission["automatic"].bool ? "Automatically approved · " : "Permission " + permission["decision"].string + " · ") + permission["intention"].string, systemImage: "checkmark.shield").font(.caption)
             if !callID.isEmpty { Text("Tool call · " + callID).font(.caption2.monospaced()).textSelection(.enabled) }
-            if !permission["reason"].string.isEmpty { Text(permission["reason"].string).font(.caption).foregroundStyle(.secondary) }
-            if let date = ProviderAllowance.date(event["timestamp"].string.isEmpty ? event["at"].string : event["timestamp"].string) { Text(nativeTimestamp(date, timezone: timeZone.identifier)).font(.caption2).foregroundStyle(.secondary) }
+            if !permission["reason"].string.isEmpty { Text(permission["reason"].string).font(.caption).foregroundStyle(NativeTheme.muted) }
+            if let date = ProviderAllowance.date(event["timestamp"].string.isEmpty ? event["at"].string : event["timestamp"].string) { Text(nativeTimestamp(date, timezone: timeZone.identifier)).font(.caption2).foregroundStyle(NativeTheme.muted) }
             if !permission["request"].string.isEmpty {
                 DisclosureGroup("Original approval request") { Text(permission["request"].string).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6) }
                     .font(.caption).accessibilityIdentifier("approval-request-" + callID)
@@ -2636,7 +2648,7 @@ struct MessageView: View {
     var rendersMarkdown = true
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack { Text(role.uppercased()).font(.caption2.weight(.bold)); Spacer(); if role != "user" && turn != .null { RuntimeTimerView(turns:[turn]) }; if let date = ProviderAllowance.date(timestamp) { Text(nativeTimestamp(date, timezone: timeZone.identifier)).font(.caption2).accessibilityIdentifier("message-timestamp") } }.foregroundStyle(.secondary)
+            HStack { Text(role.uppercased()).font(.caption2.weight(.bold)); Spacer(); if role != "user" && turn != .null { RuntimeTimerView(turns:[turn]) }; if let date = ProviderAllowance.date(timestamp) { Text(nativeTimestamp(date, timezone: timeZone.identifier)).font(.caption2).accessibilityIdentifier("message-timestamp") } }.foregroundStyle(NativeTheme.muted)
             ZStack(alignment: .topLeading) {
                 if rendersMarkdown && renderVisibility.isVisible {
                     // Keep WebKit drawable during its first measurement. The native
@@ -2654,7 +2666,7 @@ struct MessageView: View {
                     HStack(spacing: 6) {
                         Label(item["name"].string + " · " + ByteCountFormatter.string(fromByteCount: Int64(item["size"].int), countStyle: .file), systemImage: item["mediaType"].string.hasPrefix("image/") ? "photo" : "doc")
                         if viewable { if loadingAttachment == item["sha256"].string { ProgressView().controlSize(.mini) } else { Text("Open").foregroundStyle(NativeTheme.accent) } }
-                    }.font(.caption).padding(6).background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                    }.font(.caption).padding(6).background(NativeTheme.control, in: RoundedRectangle(cornerRadius: 6))
                 }.buttonStyle(.plain).disabled(!viewable || loadingAttachment != nil).accessibilityLabel(viewable ? "Open " + item["name"].string : item["name"].string)
             }
             ForEach(Array(workspaceReferences.enumerated()), id: \.offset) { index, reference in
@@ -2670,7 +2682,7 @@ struct MessageView: View {
         .onAppear { renderVisibility.bind(renderViewport) }
         .onChange(of: renderVisibility.isVisible) { _, visible in if !visible { markdownReady = false } }
         .onDisappear { renderVisibility.detach(); markdownReady = false }
-        .sheet(isPresented: Binding(get: { referencePreview != nil }, set: { if !$0 { referencePreview = nil } })) {
+        .nativeSheet(isPresented: Binding(get: { referencePreview != nil }, set: { if !$0 { referencePreview = nil } })) {
             if let referencePreview, workspaceReferences.indices.contains(referencePreview) { NativeWorkspaceReferenceViewer(chatID: runID, item: workspaceReferences[referencePreview]).environment(store) }
         }
         .nativeAttachmentViewer(isPresented: Binding(get: { attachmentPreviewIndex != nil }, set: { if !$0 { attachmentPreviewIndex = nil } })) { if let index = attachmentPreviewIndex { NativeStoredAttachmentViewer(chatID: runID, items: sentAttachments, index: index).environment(store) } }
@@ -2698,7 +2710,7 @@ struct AttachmentSendReview: View {
                     ForEach(attachments) { item in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.name).lineLimit(2)
-                            Text(ByteCountFormatter.string(fromByteCount: Int64(item.bytes.count), countStyle: .file)).font(.caption).foregroundStyle(.secondary)
+                            Text(ByteCountFormatter.string(fromByteCount: Int64(item.bytes.count), countStyle: .file)).font(.caption).foregroundStyle(NativeTheme.muted)
                         }
                     }
                 }
@@ -2898,7 +2910,7 @@ struct AttachmentPreview: View {
                 }
             }.background(NativeTheme.background).navigationTitle(current.name).navigationBarTitleDisplayMode(.inline)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    HStack { Text(current.name).lineLimit(1); Spacer(); Text([current.createdAt.map { "Created " + $0 }, current.modifiedAt.map { "Modified " + $0 }, ByteCountFormatter.string(fromByteCount: Int64(current.bytes.count), countStyle: .file)].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }.padding(12)
+                    HStack { Text(current.name).lineLimit(1); Spacer(); Text([current.createdAt.map { "Created " + $0 }, current.modifiedAt.map { "Modified " + $0 }, ByteCountFormatter.string(fromByteCount: Int64(current.bytes.count), countStyle: .file)].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(NativeTheme.muted) }.padding(12)
                 }
                 .simultaneousGesture(DragGesture(minimumDistance: 80).onEnded { value in if abs(value.translation.width) > abs(value.translation.height) * 2 { step(value.translation.width < 0 ? 1 : -1) } }, including: image == nil ? .all : .none)
                 .toolbar { ToolbarItemGroup(placement: .topBarLeading) {
@@ -2999,8 +3011,8 @@ struct MessageActionBar: View {
                 .accessibilityLabel(speaking ? "Stop reading aloud" : "Read aloud").accessibilityIdentifier("read-aloud")
                 .accessibilityHint(speaking ? "Stops this message." : "Reads this completed message using the device voice.")
             if copied { Text("Copied").font(.caption).accessibilityHidden(true) }
-            if speech.failedMessageID == messageID { Text(speech.error ?? "Read aloud is unavailable.").font(.caption).foregroundStyle(.secondary) }
-        }.buttonStyle(.borderless).foregroundStyle(.secondary)
+            if speech.failedMessageID == messageID { Text(speech.error ?? "Read aloud is unavailable.").font(.caption).foregroundStyle(NativeTheme.muted) }
+        }.buttonStyle(.borderless).foregroundStyle(NativeTheme.muted)
         if speaking {
             HStack(spacing: 10) {
                 Button { speech.togglePause() } label: { Image(systemName: speech.isPaused ? "play.fill" : "pause.fill").frame(width: 36, height: 36).contentShape(Rectangle()) }
@@ -3010,7 +3022,7 @@ struct MessageActionBar: View {
                     if !editing { speech.seek(to: position) }
                 }.accessibilityLabel("Reading position").accessibilityValue("\(Int(position * 100)) percent").accessibilityIdentifier("reading-position")
                 Text("\(Int(position * 100))%").font(.caption.monospacedDigit()).frame(minWidth: 35).accessibilityHidden(true)
-            }.buttonStyle(.borderless).foregroundStyle(.secondary)
+            }.buttonStyle(.borderless).foregroundStyle(NativeTheme.muted)
         }
         }.onChange(of: speech.progress) { _, value in if !scrubbing { position = value } }
             .onChange(of: speaking) { _, _ in position = speech.progress; scrubbing = false }
@@ -3252,11 +3264,25 @@ struct LiveBrowserView: View {
     @State private var showingInstruction = false
     @FocusState private var instructionFocused: Bool
     private var pending: JSON { store.chats[chatID]?["pending"] ?? .null }
+    private var selectedTabTitle: String {
+        tabs.first(where: { $0["id"].string == selected })?["title"].string ?? "Follow agent"
+    }
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
                 Button("Chat", systemImage: "chevron.left", action: showChat).accessibilityIdentifier("live-browser-return")
-                Picker("Desktop tab", selection: $selected) { Text("Follow agent").tag(""); ForEach(tabs, id: \.self) { tab in Text(tab["title"].string).tag(tab["id"].string) } }
+                Menu {
+                    Picker("Desktop tab", selection: $selected) {
+                        Text("Follow agent").tag("")
+                        ForEach(tabs, id: \.self) { tab in Text(tab["title"].string).tag(tab["id"].string) }
+                    }
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        Label(selectedTabTitle, systemImage: "chevron.up.chevron.down")
+                            .lineLimit(1).fixedSize(horizontal: true, vertical: true)
+                        Image(systemName: "rectangle.on.rectangle")
+                    }.frame(minWidth: 32, minHeight: 40)
+                }.accessibilityLabel("Desktop tab, \(selectedTabTitle)").accessibilityIdentifier("live-browser-tab-picker")
                 Spacer(minLength: 0)
                 Button { frozen = false; point = nil } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Refresh live browser")
                 Button(frozen ? "Resume live frame" : "Freeze", systemImage: frozen ? "play.fill" : "pause.fill") { frozen.toggle() }.labelStyle(.iconOnly)
@@ -3283,7 +3309,7 @@ struct LiveBrowserView: View {
                             .overlay { if let point { Image(systemName: "scope").font(.title).foregroundStyle(NativeTheme.accent).position(x: point.x * geometry.size.width, y: point.y * geometry.size.height) } }
                             .onTapGesture { location in point = CGPoint(x: max(0,min(1,location.x / geometry.size.width)), y: max(0,min(1,location.y / geometry.size.height))); frozen = true; status = "Frozen reference · refresh if the page changes" }
                         }.frame(width: image.size.width * scale, height: image.size.height * scale)
-                            .frame(minWidth: viewport.size.width, minHeight: viewport.size.height)
+                            .frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
                     }.scrollBounceBehavior(.basedOnSize)
                 } else { ContentUnavailableView("Desktop browser", systemImage: "rectangle.on.rectangle", description: Text(status)) }
             }.background(NativeTheme.surface)
@@ -3391,7 +3417,7 @@ struct NativeRunFilesView: View {
     }
     var body: some View {
         DisclosureGroup("Run files & folders") {
-            Text("Paths on " + hostName).font(.caption).foregroundStyle(.secondary)
+            Text("Paths on " + hostName).font(.caption).foregroundStyle(NativeTheme.muted)
             ForEach(Array(Self.paths(run).enumerated()), id: \.offset) { _, item in
                 if !item.1.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -3415,7 +3441,7 @@ private struct NativeSubagentConversation: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Menu {
+                NativeStableMenu(key: summaries.map { $0["id"].string + name($0) }.joined(separator: "|") + "|" + selected) {
                     ForEach(summaries, id: \.self) { summary in
                         Button { selected = summary["id"].string } label: {
                             if selected == summary["id"].string { Label(name(summary), systemImage: "checkmark") }
@@ -3426,7 +3452,7 @@ private struct NativeSubagentConversation: View {
                     HStack(spacing: 6) { Text(name(agent)).font(.headline).lineLimit(1); Image(systemName: "chevron.up.chevron.down").font(.caption) }
                         .frame(minHeight: 44).contentShape(Rectangle())
                 }.accessibilityIdentifier("agent-transcript-picker")
-                Text(statusLabel(agent["status"].string)).font(.caption).foregroundStyle(.secondary)
+                Text(statusLabel(agent["status"].string)).font(.caption).foregroundStyle(NativeTheme.muted)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
@@ -3480,9 +3506,9 @@ private struct NativeSubagentTranscriptView: View {
                 if let error { Text(error).font(.caption).foregroundStyle(.orange).padding(.horizontal, 12) }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        if transcript.truncated { Text("Some earlier details are outside the retained agent journal.").font(.caption).foregroundStyle(.secondary) }
+                        if transcript.truncated { Text("Some earlier details are outside the retained agent journal.").font(.caption).foregroundStyle(NativeTheme.muted) }
                         if !transcript.loaded && error == nil { ProgressView().accessibilityLabel("Loading agent conversation") }
-                        if transcript.loaded && rows.isEmpty { Text("This provider has not exposed a transcript.").foregroundStyle(.secondary) }
+                        if transcript.loaded && rows.isEmpty { Text("This provider has not exposed a transcript.").foregroundStyle(NativeTheme.muted) }
                         ForEach(rows.dropFirst(first)) { row in
                             transcriptRow(row).id(row.id)
                         }

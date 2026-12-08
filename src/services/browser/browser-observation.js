@@ -6,6 +6,7 @@ export function browserObservation(value){
  if(!value||typeof value!=='object')return value;
  const result={};
  for(const [key,item] of Object.entries(value)){
+  if(key==='history')continue;
   if(key==='favicon'&&typeof item==='string'&&item.startsWith('data:')){
    result.faviconRef='sha256:'+createHash('sha256').update(item).digest('hex');
   }else result[key]=browserObservation(item);

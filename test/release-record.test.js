@@ -22,6 +22,13 @@ test('a named release reserves one patch version and prevents parallel or change
  assert.throws(()=>openRelease(root,{...request,id:'../escape'}),/Supply a stable/);
  const metadata=JSON.parse(fs.readFileSync(path.join(root,'package.json')));metadata.version='1.2.9';fs.writeFileSync(path.join(root,'package.json'),JSON.stringify(metadata));
  assert.throws(()=>openRelease(root,request),/versions differ/);
+ metadata.version=record.version;fs.writeFileSync(path.join(root,'package.json'),JSON.stringify(metadata));
+ const releaseFile=path.join(root,'docs/releases',record.id,'release.json');
+ record.status='rollout';fs.writeFileSync(releaseFile,JSON.stringify(record));
+ assert.throws(()=>openRelease(root,{...request,id:'next'}),/frozen source commit/);
+ record.sourceCommit='a'.repeat(40);fs.writeFileSync(releaseFile,JSON.stringify(record));
+ assert.equal(openRelease(root,{...request,id:'next'}).version,'1.2.5');
+ assert.deepEqual(JSON.parse(fs.readFileSync(releaseFile)),record);
 });
 
 test('release labels use a short date without timezone shifts or guessed dates',()=>{

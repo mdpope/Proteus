@@ -1,3 +1,42 @@
+## Dec 6 — Instant Messages, iPad keyboard, and Remote Desktop
+
+- Instant Messages opens conversations in tabs. The Conversations button returns to the list and retains the conversation draft.
+- The conversation uses the active Proteus palette and aligns messages from the signed-in account on the right.
+- An iPad floating keyboard leaves the composer at the window bottom. A docked keyboard still moves the composer above the keys.
+- Remote Desktop loads the viewer supported by the compact Proteus controls on iPhone and iPad. Viewer readiness and live picture delivery are checked separately.
+- The Remote Desktop keyboard types into the focused control on the host. Remote Desktop options offers Trackpad mode and lists monitors when the host supports switching.
+- Two fingers scroll vertically at any zoom level and still pinch to zoom. Three fingers pan the picture. In Trackpad mode, a zoomed picture follows the pointer until it reaches an edge.
+- In Trackpad mode, hold and move to drag from the pointer. The pointer is black with a white outline.
+- New Tab, iPhone drawer tabs and iPad tab strips use green tab symbols and white labels in the default palette.
+- In iPhone landscape, tab controls extend to the sides. Browser and chat content keep the system’s safe side insets.
+- Workspace and project New Tab menus include Workspace files, Remote Desktop, Markdown, Scratch and Reminders alongside browser, terminal and chat tabs. The drawer uses the selected and inactive icon colors consistently.
+- Workspace Files uses a compact iPhone toolbar, wraps long file names, and opens the selected file in its own tab. The folder picker can switch to other workspaces already shared with the phone.
+
+## Dec 6 — iPhone browser history, zoom, and scrolling
+
+- Back, Forward, and the navigation history sheet fall back to the live WebKit history when a tab has no matching saved step. The project stays open while the tab can still go back.
+- New tabs start at 100%. Page scale adjustments stay with the tab, including after reopening it.
+- Browser updates combine overlapping WebKit notifications, defer automatic page archives, and avoid an extra SwiftUI scroll gesture over the webpage.
+- Opening a project fills missing browser previews from a paired desktop that has enabled sharing. Locally captured previews can stay visible after switching tabs and unloading the page.
+
+## Dec 5 — iPad window layout, photo paste, and Live Browser
+
+- The iPad sidebar and chat composer fill the bottom of the window. The composer controls leave room for the window gesture, and a docked keyboard still keeps them above the keys.
+- Pasting an image or file from the system keyboard stages it as a chat attachment for review.
+- The Live Browser tab selector fits on one toolbar row, and the captured page starts at the top of the viewer.
+
+## Dec 5 — iPhone and iPad workspace folders and stable menus
+
+- Workspace Configuration adds and removes working folders, and New workspace creates one. Folders come only from the computer's source library, or a folder inside a registered one. Chat "Trust a folder" uses the same picker. Registration stays on the computer; each workspace or chat still sets its own access. Projects use their workspace's folders.
+- `NativeStableMenu` rebuilds a menu's rows only when its key changes. The chat composer attachment menu, chat actions, model picker, agent picker, question attachments, file browser, Life attachments and computer picker use it.
+- Not yet checked on a device: chat folder picker, New workspace, and whether the attachment menu still flashes while a chat streams.
+
+## Dec 5 — iPhone and iPad palette and browser menu
+
+- Secondary text, sheets, lists, forms, bars and composer surfaces use the active Proteus palette.
+- The browser More menu and shared tab actions keep their state while background activity updates the app.
+- Chat, shell and Team Tools poll less often and pause polling when the app leaves the foreground. Off-screen browser pages suspend media, and the default for ordinary loaded browser tabs is four.
+
 ## Nov 27 — iPhone and iPad
 
 - Workspace names open Projects. Project names restore the last open project tab or open its overview. Expansion controls work independently.

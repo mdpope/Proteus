@@ -13,6 +13,7 @@ struct LifeCredential: Codable {
     var accountID: String
     var workspaceID: String
     var appAuthorized: Bool? = nil
+    var relayOnly: Bool? = nil
 }
 
 enum LifeKeychain {
@@ -38,9 +39,10 @@ struct LifeOAuthAttempt {
     let verifier:String
     init(state:String = RemoteCrypto.random(),verifier:String = RemoteCrypto.random()){self.state=state;self.verifier=verifier}
     var challenge:String{Data(SHA256.hash(data:Data(verifier.utf8))).base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")}
-    func authorization(origin:String,clientID:String, sharedApp:Bool=false)throws->URL{
+    func authorization(origin:String,clientID:String, sharedApp:Bool=false, relayOnly:Bool=false)throws->URL{
         guard var url=URLComponents(string:origin+"/oauth/authorize") else{throw RemoteError(message:"Invalid Life website.")}
-        url.queryItems=[URLQueryItem(name:"response_type",value:"code"),URLQueryItem(name:"client_id",value:clientID),URLQueryItem(name:"redirect_uri",value:Self.callback),URLQueryItem(name:"scope",value:sharedApp ? "brain:read brain:write app:read app:write" : "brain:read brain:write"),URLQueryItem(name:"state",value:state),URLQueryItem(name:"code_challenge",value:challenge),URLQueryItem(name:"code_challenge_method",value:"S256")]
+        let scope = relayOnly ? "relay:use" : sharedApp ? "brain:read brain:write app:read app:write" : "brain:read brain:write"
+        url.queryItems=[URLQueryItem(name:"response_type",value:"code"),URLQueryItem(name:"client_id",value:clientID),URLQueryItem(name:"redirect_uri",value:Self.callback),URLQueryItem(name:"scope",value:scope),URLQueryItem(name:"state",value:state),URLQueryItem(name:"code_challenge",value:challenge),URLQueryItem(name:"code_challenge_method",value:"S256")]
         guard let value=url.url else{throw RemoteError(message:"Invalid Life sign-in URL.")};return value
     }
     func code(from callback:URL)throws->String{
@@ -59,13 +61,25 @@ struct LifeOAuthAttempt {
 private final class LifeRedirectGuard:NSObject,URLSessionTaskDelegate,@unchecked Sendable{
     func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void){completionHandler(nil)}
 }
-struct LifeHTTPError:Error{let status:Int;let message:String}
+struct LifeHTTPError: Error {
+    let status: Int
+    let message: String
+    let retryAfter: Int?
+
+    init(status: Int, message: String, retryAfter: Int? = nil) {
+        self.status = status
+        self.message = message
+        self.retryAfter = retryAfter
+    }
+}
 
 /// Life belongs to the authenticated website account, never the currently selected computer.
 /// Health records and form drafts stay in memory; only OAuth credentials are persisted in Keychain.
 @MainActor final class LifeStore:NSObject,ObservableObject,ASWebAuthenticationPresentationContextProviding{
     let reminderWorkspace = LifeReminderWorkspace()
     @Published private(set) var reminderRecents: [JSON] = []
+    @Published private(set) var instantMessagesSettings: JSON = .null
+    private var instantDeliveryEpoch=UUID()
     private let reminderReplica = LifeReminderReplica()
     private var reminderSyncTask: Task<Void, Error>?
     private var reminderLastSync: Date?
@@ -85,9 +99,15 @@ struct LifeHTTPError:Error{let status:Int;let message:String}
     private var closing=false
     private var snapshots:[String:JSON]=[:]
     var accountIdentity:String{credential.map{$0.origin+"|"+$0.accountID+"|"+$0.workspaceID} ?? "signed-out"}
-    var website:String{credential?.origin ?? "https://proteus.example"}
+    var signedInAccountID: String { credential?.accountID ?? "" }
+    var website:String?{credential?.origin}
+    func websiteURL(path: String) -> URL? {
+        guard let website else { return nil }
+        return URL(string: website + path)
+    }
     var signedIn:Bool{credential != nil}
-    var readOnly:Bool{profile["readOnly"].bool || !connected}
+    var hasSharedAppAccess:Bool{credential?.appAuthorized == true}
+    var readOnly:Bool{credential?.relayOnly == true || profile["readOnly"].bool || !connected}
     var capabilities:[String]{profile["capabilities"].array.map(\.string)}
     init(keychainService:String=LifeKeychain.service,session:URLSession?=nil){
         self.keychainService=keychainService;credential=LifeKeychain.load(service:keychainService)
@@ -100,15 +120,20 @@ struct LifeHTTPError:Error{let status:Int;let message:String}
         super.init()
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--synthetic-life") {
-            credential=LifeCredential(origin:"https://synthetic-life.invalid",clientID:"synthetic",accessToken:"synthetic",refreshToken:"synthetic",expiresAt:Date().addingTimeInterval(3600),accountID:"synthetic-life-account",workspaceID:"1",appAuthorized:ProcessInfo.processInfo.arguments.contains("--synthetic-browser-profiles"))
+            credential=LifeCredential(origin:"https://synthetic-life.invalid",clientID:"synthetic",accessToken:"synthetic",refreshToken:"synthetic",expiresAt:Date().addingTimeInterval(3600),accountID:"synthetic-life-account",workspaceID:"1",appAuthorized:ProcessInfo.processInfo.arguments.contains("--synthetic-browser-profiles") || ProcessInfo.processInfo.arguments.contains("--synthetic-im") || ProcessInfo.processInfo.arguments.contains("--synthetic-remote-desktop"))
             profile = .object(LifeUITestProtocol.identity);connected=true
+            #if targetEnvironment(simulator)
+            if Bundle.main.bundleIdentifier == "org.proteusapp.proteus.mobile-tests",ProcessInfo.processInfo.arguments.contains("--synthetic-im-reset") {
+                for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix("proteus.im.") && key.contains("https://synthetic-life.invalid|synthetic-life-account|1") { UserDefaults.standard.removeObject(forKey:key) }
+            }
+            #endif
         }
         #endif
     }
     func presentationAnchor(for session:ASWebAuthenticationSession)->ASPresentationAnchor{
         UIApplication.shared.connectedScenes.compactMap{$0 as? UIWindowScene}.flatMap(\.windows).first(where: \.isKeyWindow) ?? ASPresentationAnchor()
     }
-    private func clearRecords(){reminderSyncTask?.cancel();reminderSyncTask=nil;reminderLastSync=nil;reminderRecents=[];reminderWorkspace.clear();profile = .null;snapshots.removeAll();connected=false;dataRevision += 1}
+    private func clearRecords(){reminderSyncTask?.cancel();reminderSyncTask=nil;reminderLastSync=nil;reminderRecents=[];reminderWorkspace.clear();instantMessagesSettings = .null;profile = .null;snapshots.removeAll();connected=false;dataRevision += 1}
     private func clearCredentials(){let oldAccount=accountIdentity;Task { try? await reminderReplica.clear(oldAccount) };reminderSyncTask?.cancel();reminderSyncTask=nil;reminderLastSync=nil;reminderSyncedAccount="";generation=UUID();refreshTask?.cancel();refreshTask=nil;credential=nil;LifeKeychain.clear(service:keychainService);clearRecords()}
     func restore()async{
         guard credential != nil else{return}
@@ -122,14 +147,15 @@ struct LifeHTTPError:Error{let status:Int;let message:String}
             }
         }
     }
-    func signIn(website:String, sharedApp:Bool=false)async{
+    func signIn(website:String, sharedApp:Bool=false, relayOnly:Bool=false)async{
         guard !busy else{return};busy=true;defer{busy=false};error=nil;notice=nil
         do{
             let origin=try LifeOAuthAttempt.origin(website)
             let discovery=try await raw(origin:origin,path:"/api/v1/native-config")
             guard discovery["enabled"].bool,discovery["protocol"].int==1,discovery["issuer"].string==origin,discovery["redirectUri"].string==LifeOAuthAttempt.callback,!discovery["clientId"].string.isEmpty else{throw RemoteError(message:"Native Life sign-in is not configured on this website.")}
+            if relayOnly && discovery["relayScope"].string != "relay:use" { throw RemoteError(message:"Private relay sign-in is not configured on this website.") }
             let attempt=LifeOAuthAttempt(),clientID=discovery["clientId"].string
-            let url=try attempt.authorization(origin:origin,clientID:clientID,sharedApp:sharedApp)
+            let url=try attempt.authorization(origin:origin,clientID:clientID,sharedApp:sharedApp,relayOnly:relayOnly)
             let callback:URL=try await withCheckedThrowingContinuation{continuation in
                 let authentication=ASWebAuthenticationSession(url:url,callbackURLScheme:"proteus"){url,error in
                     if let url{continuation.resume(returning:url)}else{continuation.resume(throwing:RemoteError(message:error == nil ? "Life sign-in did not complete." : "Life sign-in was cancelled or could not finish."))}
@@ -142,10 +168,10 @@ struct LifeHTTPError:Error{let status:Int;let message:String}
             let token=try await raw(origin:origin,path:"/oauth/token",method:"POST",form:["grant_type":"authorization_code","client_id":clientID,"redirect_uri":LifeOAuthAttempt.callback,"code_verifier":attempt.verifier,"code":code])
             guard !token["access_token"].string.isEmpty,!token["refresh_token"].string.isEmpty,token["token_type"].string.lowercased()=="bearer",token["expires_in"].int>0 else{throw RemoteError(message:"Website returned an incomplete sign-in.")}
             // Verify identity before showing any account records or saving credentials.
-            let identity=try await raw(origin:origin,path:"/api/v1/life",bearer:token["access_token"].string)
+            let identity=try await raw(origin:origin,path:relayOnly ? "/api/v1/relay-account" : "/api/v1/life",bearer:token["access_token"].string)
             guard !identity["accountId"].string.isEmpty,!identity["workspaceId"].string.isEmpty else{throw RemoteError(message:"Website returned no Life account identity.")}
-            if sharedApp, let current=credential, current.origin != origin || current.accountID != identity["accountId"].string || current.workspaceID != identity["workspaceId"].string { throw RemoteError(message:"Use the same website account to add Team access. The existing Life session was preserved.") }
-            let next=LifeCredential(origin:origin,clientID:clientID,accessToken:token["access_token"].string,refreshToken:token["refresh_token"].string,expiresAt:Date().addingTimeInterval(Double(token["expires_in"].int)),accountID:identity["accountId"].string,workspaceID:identity["workspaceId"].string,appAuthorized:sharedApp)
+            if let current=credential, current.origin != origin || current.accountID != identity["accountId"].string || current.workspaceID != identity["workspaceId"].string { throw RemoteError(message:"Sign out before switching to a different website account.") }
+            let next=LifeCredential(origin:origin,clientID:clientID,accessToken:token["access_token"].string,refreshToken:token["refresh_token"].string,expiresAt:Date().addingTimeInterval(Double(token["expires_in"].int)),accountID:identity["accountId"].string,workspaceID:identity["workspaceId"].string,appAuthorized:sharedApp,relayOnly:relayOnly)
             try LifeKeychain.save(next,service:keychainService);generation=UUID();refreshTask?.cancel();refreshTask=nil;clearRecords();credential=next;profile=identity;connected=true
         }catch{authSession=nil;self.error=display(error)}
     }
@@ -188,6 +214,23 @@ struct LifeHTTPError:Error{let status:Int;let message:String}
             catch let second as LifeHTTPError where second.status==401{if expected==generation,credential?.accessToken==next.accessToken{clearCredentials();throw RemoteError(message:"Life session was revoked. Sign in again.")};throw RemoteError(message:"Life session refreshed while this request was in flight. Please retry.")}
         }
     }
+    func relayGrant(relay: String, host: String, channel: UUID) async throws -> String {
+        guard signedIn else { throw RemoteError(message: "Sign in to your website account to use the private relay.") }
+        var query = URLComponents()
+        query.queryItems = [
+            URLQueryItem(name: "relay", value: relay),
+            URLQueryItem(name: "role", value: "client"),
+            URLQueryItem(name: "host", value: host),
+            URLQueryItem(name: "channel", value: channel.uuidString.lowercased())
+        ]
+        guard let queryString = query.string else { throw RemoteError(message: "Invalid relay address.") }
+        let value = try await authorized(path: "/api/v1/relay-grant" + queryString)
+        let ticket = value["ticket"].string
+        guard ticket.range(of: #"\A[A-Za-z0-9_-]{1,900}\.[A-Za-z0-9_-]{86}\z"#, options: .regularExpression) != nil else {
+            throw RemoteError(message: "The website did not authorize this relay connection.")
+        }
+        return ticket
+    }
     func appRequest(_ path:String="", method:String="GET", body:JSON?=nil, collections:[String]?=nil)async throws->JSON {
         guard credential?.appAuthorized == true else { throw RemoteError(message:"Connect shared Team tools in Account & Security. Existing Life access does not grant shared app access.") }
         guard path.isEmpty || (path.hasPrefix("/") && !path.contains("..") && !path.contains("?")) else { throw RemoteError(message:"Invalid app endpoint.") }
@@ -203,8 +246,49 @@ struct LifeHTTPError:Error{let status:Int;let message:String}
         if path.isEmpty { try verifyAccount(result) }
         return result
     }
+    func refreshInstantMessagesSettings() async {
+        let account = accountIdentity
+        guard signedIn else { instantMessagesSettings = .null; return }
+        do { let value = try await appRequest("/im/settings"); if account == accountIdentity { instantMessagesSettings = value } }
+        catch { if account == accountIdentity { instantMessagesSettings = .null } }
+    }
+    func setInstantMessagesEnabled(_ enabled: Bool) async throws {
+        let account = accountIdentity
+        let value = try await appRequest("/im/settings", method:"PUT", body:.object(["enabled":.bool(enabled)]))
+        guard account == accountIdentity else { throw RemoteError(message:"Life account changed.") }
+        instantMessagesSettings = value
+    }
+    func setInstantMessageAvailability(_ availability: String) async throws {
+        guard ["automatic", "available", "away", "offline"].contains(availability) else { throw RemoteError(message:"Invalid availability.") }
+        let account = accountIdentity
+        let value = try await appRequest("/im/settings", method:"PUT", body:.object(["availability":.string(availability)]))
+        guard account == accountIdentity else { throw RemoteError(message:"Life account changed.") }
+        instantMessagesSettings = value
+    }
+    func instantMessageHistory(conversationID:String,parentID:String?) async throws -> JSON {
+        guard credential?.appAuthorized == true,UUID(uuidString:conversationID) != nil,parentID == nil || UUID(uuidString:parentID!) != nil else { throw RemoteError(message:"Invalid conversation or Life access.") }
+        let path="/api/v1/app/im/conversations/"+conversationID+"/messages"+(parentID.map { "?parentId="+$0 } ?? "")
+        return try await authorized(path:path)
+    }
+    func beginInstantDelivery()->UUID { instantDeliveryEpoch=UUID();return instantDeliveryEpoch }
+    func isInstantDeliveryCurrent(_ epoch:UUID,account:String)->Bool { instantDeliveryEpoch==epoch && accountIdentity==account }
+    func instantMessageEvents(after:String) async throws -> JSON { guard !after.isEmpty,after.allSatisfy(\.isNumber),credential?.appAuthorized == true else { throw RemoteError(message:"Invalid messaging cursor or Life access.") };return try await authorized(path:"/api/v1/app/im/events?after="+after) }
+    func instantMessageMembership(_ action:String,conversationID:String,accountID:String?=nil,inviteID:String?=nil,enable:Bool=false) async throws -> Bool {
+        guard ["accept","leave","invite","remove-member"].contains(action),UUID(uuidString:conversationID) != nil,action != "accept" || (inviteID.flatMap(UUID.init(uuidString:)) != nil),action != "remove-member" || (accountID?.count == 64 && accountID?.allSatisfy(\.isHexDigit) == true) else { throw RemoteError(message:"Invalid group operation.") }
+        let key="proteus.im.operation|"+accountIdentity+"|"+action+"|"+conversationID+"|"+(accountID ?? "")+"|"+(inviteID ?? "")+"|"+String(enable)
+        let existing=UserDefaults.standard.string(forKey:key),operationID=existing ?? UUID().uuidString
+        if existing != nil {
+            do { let receipt=try await appRequest("/im/operations/"+operationID);if receipt["applied"].bool { UserDefaults.standard.removeObject(forKey:key);return false } }
+            catch let failure as LifeHTTPError where failure.status == 404 { }
+        }
+        UserDefaults.standard.set(operationID,forKey:key)
+        var fields:[String:JSON]=["operationId":.string(operationID)];if let accountID { fields["accountId"] = .string(accountID) };if let inviteID { fields["inviteId"] = .string(inviteID) };if enable { fields["enable"] = .bool(true) }
+        let path=action == "remove-member" ? "/im/conversations/"+conversationID+"/members/"+accountID!+"/remove" : "/im/conversations/"+conversationID+"/"+action
+        _ = try await appRequest(path,method:"POST",body:.object(fields))
+        UserDefaults.standard.removeObject(forKey:key);return true
+    }
     func refreshProfile()async throws{
-        let value=try await authorized(path:"/api/v1/life")
+        let value=try await authorized(path:credential?.relayOnly == true ? "/api/v1/relay-account" : "/api/v1/life")
         guard let current=credential,value["accountId"].string==current.accountID,value["workspaceId"].string==current.workspaceID else{clearCredentials();throw RemoteError(message:"Life account or workspace changed. Sign in again to load its records.")}
         profile=value;connected=true
     }
@@ -272,7 +356,12 @@ struct LifeHTTPError:Error{let status:Int;let message:String}
         guard let response=response as? HTTPURLResponse else{throw RemoteError(message:"Website returned an invalid response.")}
         guard data.count<=30*1024*1024 else{throw RemoteError(message:"Website response is too large.")}
         let value=(try? JSONDecoder().decode(JSON.self,from:data)) ?? .null
-        guard (200...299).contains(response.statusCode) else{throw LifeHTTPError(status:response.statusCode,message:response.statusCode==403 ? "Your account does not allow this action." : value["message"].string.isEmpty ? "Website request failed (\(response.statusCode))." : String(value["message"].string.prefix(250)))}
+        guard (200...299).contains(response.statusCode) else {
+            let message = response.statusCode == 403 ? "Your account does not allow this action." :
+                value["message"].string.isEmpty ? "Website request failed (\(response.statusCode))." : String(value["message"].string.prefix(250))
+            let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
+            throw LifeHTTPError(status: response.statusCode, message: message, retryAfter: retryAfter)
+        }
         return value
     }
     func display(_ error:Error)->String{if let error=error as? LifeHTTPError{return error.message};if error is URLError{return "Life website is unreachable. Your account stays saved; reconnect before making changes."};return error.localizedDescription}

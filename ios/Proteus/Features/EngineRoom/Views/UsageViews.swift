@@ -48,16 +48,17 @@ struct ProviderUsageStrip: View {
                             let summary = ProviderAllowance(value: store.state["providerUsage"]["providers"][id])
                             Button { details = true } label: {
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(label).font(.caption).foregroundStyle(.secondary)
+                                    Text(label).font(.caption).foregroundStyle(NativeTheme.muted)
                                     AllowanceMeter(remaining: summary.remaining, unlimited: summary.unlimited, label: summary.label)
-                                    if !store.connected || summary.stale { Text("Last known").font(.caption2).foregroundStyle(.secondary) }
+                                    if !store.connected || summary.stale { Text("Last known").font(.caption2).foregroundStyle(NativeTheme.muted) }
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }.buttonStyle(.plain).accessibilityLabel(label + ": " + summary.label + " remaining").accessibilityIdentifier("usage-" + id)
                         }
                     }
                 }
             }.padding(.horizontal).padding(.vertical, 8).background(NativeTheme.surface).buttonStyle(.borderless)
-                .sheet(isPresented: $details) { NavigationStack { ProviderUsageDetails(store: store) } }
+                .accessibilityElement(children: .contain).accessibilityIdentifier("provider-usage-footer")
+                .nativeSheet(isPresented: $details) { NavigationStack { ProviderUsageDetails(store: store) } }
                 .task(id: store.connected) {
                     while store.connected && !Task.isCancelled {
                         await store.loadUsage()
@@ -90,30 +91,30 @@ struct ProviderUsageDetails: View {
     var store: RemoteStore
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        List {
+        NativeList {
             Section {
                 Text(store.displayName).font(.headline)
-                Text(store.connected ? "Account allowances reported by \(store.displayName)’s providers." : "\(store.displayName) is offline. Displaying its cached account allowances.").foregroundStyle(.secondary)
+                Text(store.connected ? "Account allowances reported by \(store.displayName)’s providers." : "\(store.displayName) is offline. Displaying its cached account allowances.").foregroundStyle(NativeTheme.muted)
                 if !store.state["providerUsage"]["error"].string.isEmpty { Text(store.state["providerUsage"]["error"].string).foregroundStyle(.orange) }
             }
             ForEach(ProviderAllowance.providers, id: \.0) { id, label in
                 let value = store.state["providerUsage"]["providers"][id]
                 let summary = ProviderAllowance(value: value)
                 Section(label) {
-                    if summary.windows.isEmpty { Text("Usage unavailable").foregroundStyle(.secondary) }
+                    if summary.windows.isEmpty { Text("Usage unavailable").foregroundStyle(NativeTheme.muted) }
                     ForEach(Array(summary.windows.enumerated()), id: \.offset) { _, window in
                         VStack(alignment: .leading, spacing: 8) {
                             Text(window["label"].string).font(.subheadline.bold())
                             let allowance = ProviderAllowance(value: .object(["windows": .array([window])]))
                             AllowanceMeter(remaining: allowance.remaining, unlimited: allowance.unlimited, label: allowance.label + (allowance.remaining != nil ? " remaining" : ""))
                             if let reset = ProviderAllowance.date(window["resetAt"].string) {
-                                Text(reset > Date() ? "Resets \(reset.formatted(date: .abbreviated, time: .shortened))" : "Reported reset has passed; refresh for current allowance.").font(.caption).foregroundStyle(.secondary)
-                            } else if !window["resetNote"].string.isEmpty { Text(window["resetNote"].string).font(.caption).foregroundStyle(.secondary) }
-                            else { Text("Next reset not reported").font(.caption).foregroundStyle(.secondary) }
+                                Text(reset > Date() ? "Resets \(reset.formatted(date: .abbreviated, time: .shortened))" : "Reported reset has passed; refresh for current allowance.").font(.caption).foregroundStyle(NativeTheme.muted)
+                            } else if !window["resetNote"].string.isEmpty { Text(window["resetNote"].string).font(.caption).foregroundStyle(NativeTheme.muted) }
+                            else { Text("Next reset not reported").font(.caption).foregroundStyle(NativeTheme.muted) }
                         }.padding(.vertical, 4)
                     }
-                    if let checked = ProviderAllowance.date(value["checkedAt"].string) { Text("Checked \(checked.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary) }
-                    if let observed = ProviderAllowance.date(value["observedAt"].string) { Text("Observed \(observed.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary) }
+                    if let checked = ProviderAllowance.date(value["checkedAt"].string) { Text("Checked \(checked.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(NativeTheme.muted) }
+                    if let observed = ProviderAllowance.date(value["observedAt"].string) { Text("Observed \(observed.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(NativeTheme.muted) }
                     if summary.stale || !store.connected { Text("Last known allowance; it may have changed.").font(.caption).foregroundStyle(.orange) }
                     if !value["error"].string.isEmpty { Text(value["error"].string).font(.caption).foregroundStyle(.orange) }
                 }

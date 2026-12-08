@@ -31,6 +31,18 @@ export class WorkspaceExplorer {
   return new WorkspaceFiles(()=>({workspaces:[workspace]}));
  }
  roots({workspaceId}={}){return this.files(workspaceId).roots();}
+ async readCopy({workspaceId,rootId,file,identity:expectedIdentity,offset=0}={}, {authorize}={}){
+  if(typeof expectedIdentity!=='string'||!Number.isSafeInteger(offset)||offset<0)throw Error('Choose a file version from the current folder.');
+  authorize?.();const files=this.files(workspaceId),target=files.resolve(rootId,file),handle=await fs.open(target.resolved,fsSync.constants.O_RDONLY|(fsSync.constants.O_NOFOLLOW||0));
+  try{
+   const before=await handle.stat();if(!before.isFile()||before.size>192*1024*100)throw Error('Choose a file no larger than 18.75 MiB.');
+   if(identity(before)!==expectedIdentity||offset>before.size)throw Error('The selected file changed. Choose it again.');
+   const bytes=Buffer.alloc(Math.min(192*1024,before.size-offset)),read=await handle.read(bytes,0,bytes.length,offset),after=await handle.stat();
+   authorize?.();const current=this.files(workspaceId).resolve(rootId,file);
+   if(read.bytesRead!==bytes.length||identity(after)!==expectedIdentity||current.resolved!==target.resolved||identity(await fs.stat(current.resolved))!==expectedIdentity)throw Error('The selected file changed while reading. Choose it again.');
+   return {name:path.basename(target.relative),mimeType:mime(target.relative),size:before.size,identity:expectedIdentity,offset,nextOffset:offset+bytes.length,done:offset+bytes.length===before.size,base64:bytes.toString('base64')};
+  }finally{await handle.close();}
+ }
  reference({workspaceId,file}={}){
   if(typeof file!=='string'||!path.isAbsolute(file))throw Error('Choose an owner file.');
   const {roots}=this.files(workspaceId).roots({includeCanonicalPaths:true});

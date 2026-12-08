@@ -5,7 +5,7 @@ const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const identity=file=>{const info=fs.statSync(file,{bigint:true});return [String(info.dev),String(info.ino)];};
 
-export function terminalAgentForTurn(store,engine,runId,{projectFor,available=()=>true}={}){
+export function terminalAgentForTurn(store,engine,runId,{projectFor,placementFor,openTab,available=()=>true}={}){
  const turn=engine.running.get(runId),signal=turn?.controller.signal;
  const inflight=new Map(),historyGrants=new Map();
  function active(){
@@ -19,7 +19,8 @@ export function terminalAgentForTurn(store,engine,runId,{projectFor,available=()
   if(!profile||!roots(run).some(root=>root.id===args.rootId))throw Error('Choose a profile and starting folder from options.');
   const {resolved}=store.workspaceFiles.resolve(args.rootId,args.directory||'',true);
   const executable=fs.realpathSync(profile.shell);
-  return {profileName:profile.name,cwd:resolved,shell:profile.shell,pin:hash([profiles.revision,resolved,identity(resolved),executable,identity(executable)])};
+  const placement=placementFor?.(run);
+  return {profileName:profile.name,cwd:resolved,shell:profile.shell,placement,pin:hash([profiles.revision,resolved,identity(resolved),executable,identity(executable),placement?.destination])};
  }
  function historyPlan(id){
   const saved=store.transcripts.entries.find(item=>item.id===id),old=store.history.get(id);
@@ -32,7 +33,7 @@ export function terminalAgentForTurn(store,engine,runId,{projectFor,available=()
  function plan(run,args){
   if(args.action==='create')return launchPlan(run,args);
   if(args.action==='request-history')return historyPlan(args.terminalId);
-  const session=store.find(args.terminalId);
+  const session=store.findShareable(args.terminalId);
   if(session.status!=='running')throw Error('Choose a running terminal from list.');
   return {name:session.profile.name,cwd:session.cwd,pin:hash([session.id,session.agentAccessRevision])};
  }
@@ -40,7 +41,10 @@ export function terminalAgentForTurn(store,engine,runId,{projectFor,available=()
   const name=target.name+(target.project?' in project '+target.project:'')+(target.cwd?' · '+target.cwd:'');
   if(args.action==='request-history')return `Allow this chat to read terminal output already captured for ${name}? This approval lasts for the current turn.`;
   if(args.action==='request-control')return `Allow this chat to read output and enter commands in ${name} for this turn? Commands use the shell’s OS permissions.`;
-  return `Start a terminal using ${target.profileName} (${target.shell}) in ${target.cwd} and let this chat control it for this turn? The shell uses normal OS permissions and skips the profile’s saved startup command.`;
+  const destination=target.placement;
+  const title=destination?.projectName||destination?.workspaceName;
+  const location=title?` in ${title}`:destination?' beside this chat':'';
+  return `Start a Proteus terminal tab${location} using ${target.profileName} (${target.shell}) in ${target.cwd} and let this chat control it for this turn? The shell uses normal OS permissions and skips the profile’s saved startup command.`;
  }
  return async args=>{
   const run=active();
@@ -70,7 +74,7 @@ export function terminalAgentForTurn(store,engine,runId,{projectFor,available=()
     if(status==='launching')status='uncertain';
    }
    const terminalId=receipt?.terminalId;
-   return {operationId:args.operationId,status,...(terminalId?{terminalId,active:receipt.action==='request-history'?historyGrants.has(terminalId):store.agentAccess.controlled(terminalId,runId,signal)}:{})};
+   return {operationId:args.operationId,status,...(terminalId?{terminalId,active:receipt.action==='request-history'?historyGrants.has(terminalId):store.agentAccess.controlled(terminalId,runId,signal)}:{}),...(receipt?.placement?{placement:receipt.placement}:{}),...(receipt?.placementUnverified?{placementUnverified:true}:{})};
   };
   if(args.action==='status')return summary(existing);
   if(args.action!=='create'&&!uuid.test(args.terminalId||''))throw Error('Use the exact terminal ID from list.');
@@ -91,13 +95,22 @@ export function terminalAgentForTurn(store,engine,runId,{projectFor,available=()
      const session=await store.create({profileId:args.profileId,rootId:args.rootId,directory:args.directory||'',resumeShell:true,authorize:recheck});
      receipt.terminalId=session.id;
      try{active();store.agentAccess.allowTurn(session.id,runId,signal);}catch(error){await store.close(session.id);throw error;}
+     if(openTab){
+      // Persist the live shell identity before requesting placement. An uncertain
+      // renderer response must never start another PTY or replay startup.
+      receipt.placementUnverified=true;engine.persist(run);
+      try{
+       receipt.placement=await openTab(session,run,target.placement);
+       receipt.placementUnverified=false;
+      }catch{/* The live shell stays available under the recorded terminal ID. */}
+     }
     }else{
      receipt.terminalId=args.terminalId;
      if(args.action==='request-history')historyGrants.set(args.terminalId,historyPlan(args.terminalId));
      else store.agentAccess.allowTurn(args.terminalId,runId,signal);
     }
     receipt.status='approved';engine.persist(run);
-    return {...summary(receipt),nextStep:args.action==='request-history'?'Use read-history with this terminal ID.':'Snapshot this terminal before entering input. The owner can find the session in Search Proteus.'};
+    return {...summary(receipt),nextStep:args.action==='request-history'?'Use read-history with this terminal ID.':receipt.placementUnverified?'The shell started and placement is unverified. Find the existing terminal ID in Search Proteus before entering input.':'Snapshot this terminal before entering input.'};
    }catch(error){receipt.status=receipt.status==='launching'?'uncertain':'interrupted';engine.persist(run);throw error;}
   })().finally(()=>inflight.delete(args.operationId));
   inflight.set(args.operationId,work);return work;

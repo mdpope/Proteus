@@ -36,10 +36,12 @@ export class AccountSession {
  cancel(){this.authAttempt++;this.pending=null;this.changed();}
  invalidate(){this.generation++;this.authAttempt++;for(const c of this.controllers)c.abort();this.controllers.clear();this.pending=null;this.profile=null;}
  clear(){this.invalidate();this.credential=null;this.vault?.clear();this.loaded=true;this.changed();}
- async raw(origin,endpoint,{method='GET',body,form,token,binary=false,download,timeout=this.timeout}={}){
+ async raw(origin,endpoint,{method='GET',body,form,token,desktopKey,binary=false,download,timeout=this.timeout}={}){
+  if(desktopKey!==undefined&&!/^\/api\/v1\/app\/remote-desktop\/devices(?:\/[a-f0-9-]{36}\/(?:sharing|agent))?$/i.test(endpoint))throw Error('Desktop credentials belong to the Remote Desktop enrollment endpoints.');
   const controller=new AbortController();this.controllers.add(controller);const timer=setTimeout(()=>controller.abort(),timeout);
   try{
    const headers={Accept:binary?'application/octet-stream':'application/json'};if(token)headers.Authorization='Bearer '+token;
+   if(desktopKey)headers['X-Proteus-Desktop-Key']=desktopKey;
    if(body!==undefined)headers['Content-Type']='application/json';if(form)headers['Content-Type']='application/x-www-form-urlencoded';
    const response=await this.fetch(origin+endpoint,{method,headers,body:form?new URLSearchParams(form):body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:controller.signal});
    if(download&&response.ok)return await download(response);
@@ -50,7 +52,7 @@ export class AccountSession {
    if(binary)return {bytes,headers:response.headers};if(!value||typeof value!=='object')throw new Error('Website returned an invalid Life response.');return value;
   }catch(e){if(e instanceof AccountHTTPError)throw e;if(e.name==='AbortError'||e.name==='TimeoutError')throw new Error('Life request timed out or the account changed.');if(e instanceof TypeError)throw new Error('Life website is unreachable. Reconnect before saving changes.');throw e;}finally{clearTimeout(timer);this.controllers.delete(controller);}
  }
- async begin(origin,{extend=false,withLife=false}={}){
+ async begin(origin,{extend=false,withLife=false,relayOnly=false}={}){
   if(this.closing)throw new Error('Life is closing.');this.load();this.vault.available();if(this.credential&&!extend)throw new Error('Sign out of the current Life account before changing accounts.');if(extend&&this.credential&&accountOrigin(origin)!==this.credential.origin)throw new Error('Keep the current website account when extending permissions.');
   const attempt=++this.authAttempt,epoch=this.generation;this.pending=null;
   origin=accountOrigin(origin);const discovery=await this.raw(origin,'/api/v1/native-config'+(this.client?'?client='+encodeURIComponent(this.client):''));
@@ -58,9 +60,10 @@ export class AccountSession {
   if(!discovery.enabled||discovery.protocol!==1||discovery.issuer!==origin||discovery.redirectUri!==this.callbackURL||!discovery.clientId||discovery.authorizationEndpoint!==origin+'/oauth/authorize'||discovery.tokenEndpoint!==origin+'/oauth/token'||(withLife&&discovery.apiBase!==origin+'/api/v1/life'))throw new Error('Native Life sign-in is not configured correctly on this website.');
   if(!this.openExternal)throw new Error('Open Life sign-in in the desktop app.');
   const verifier=randomBytes(48).toString('base64url'),state=randomBytes(32).toString('base64url'),challenge=createHash('sha256').update(verifier).digest('base64url');
-  const scopes = [...(withLife?['brain:read','brain:write']:[]), ...(discovery.appApiBase === origin+'/api/v1/app' && Array.isArray(discovery.appScopes) ? discovery.appScopes.filter(s => ['app:read','app:write'].includes(s)) : [])];
-  if(!withLife&&!scopes.includes('app:read'))throw new Error('Shared account sign-in is not configured on this website.');
-  const pending={origin,clientId:discovery.clientId,scopes,withLife,expectedAccountId:extend?this.credential?.accountId:null,verifier,state,expires:Date.now()+10*60*1000,generation:this.generation,attempt};this.pending=pending;this.error=null;this.notice=null;
+  if(relayOnly&&discovery.relayScope!=='relay:use')throw new Error('Private relay sign-in is not configured on this website.');
+  const scopes = relayOnly ? ['relay:use'] : [...(withLife?['brain:read','brain:write']:[]), ...(discovery.appApiBase === origin+'/api/v1/app' && Array.isArray(discovery.appScopes) ? discovery.appScopes.filter(s => ['app:read','app:write'].includes(s)) : [])];
+  if(!relayOnly&&!withLife&&!scopes.includes('app:read'))throw new Error('Shared account sign-in is not configured on this website.');
+  const pending={origin,clientId:discovery.clientId,scopes,withLife,relayOnly,expectedAccountId:extend?this.credential?.accountId:null,verifier,state,expires:Date.now()+10*60*1000,generation:this.generation,attempt};this.pending=pending;this.error=null;this.notice=null;
   const url=new URL(origin+'/oauth/authorize');url.search=new URLSearchParams({response_type:'code',client_id:discovery.clientId,redirect_uri:this.callbackURL,scope:scopes.join(' '),state,code_challenge:challenge,code_challenge_method:'S256'}).toString();
   try{await this.openExternal(url.href);}catch{if(this.pending===pending)this.pending=null;throw new Error('Could not open the preferred sign-in browser.');}if(attempt!==this.authAttempt||epoch!==this.generation||this.pending!==pending)throw new Error('Life sign-in was cancelled.');this.changed();
  }
@@ -73,7 +76,8 @@ export class AccountSession {
    if(q.has('error')||q.getAll('code').length!==1||!q.get('code'))throw new Error('Life sign-in was not authorized.');
    const token=await this.raw(pending.origin,'/oauth/token',{method:'POST',form:{grant_type:'authorization_code',client_id:pending.clientId,redirect_uri:this.callbackURL,code_verifier:pending.verifier,code:q.get('code')}});
    if(pending.generation!==this.generation||pending.attempt!==this.authAttempt||this.closing)throw new Error('Life sign-in was cancelled.');
-   const next=this.token(pending,token),profile=await this.raw(pending.origin,pending.withLife?'/api/v1/life':'/api/v1/app?view=bootstrap',{token:next.accessToken});
+   const endpoint=pending.relayOnly?'/api/v1/relay-account':pending.withLife?'/api/v1/life':'/api/v1/app?view=bootstrap';
+   const next=this.token(pending,token),profile=await this.raw(pending.origin,endpoint,{token:next.accessToken});
    if(pending.generation!==this.generation||pending.attempt!==this.authAttempt||this.closing)throw new Error('Life account changed during sign-in.');
    if(!/^[a-f0-9]{64}$/.test(profile.accountId)||!String(profile.workspaceId||''))throw new Error('Website returned no valid Life account identity.');
    if(pending.expectedAccountId&&pending.expectedAccountId!==profile.accountId)throw new Error('Authorize the same website account; your previous sign-in was preserved.');
@@ -93,9 +97,15 @@ export class AccountSession {
   const request=async credential=>{const value=await this.raw(credential.origin,endpoint,{...options,token:credential.accessToken});if(epoch!==this.generation||this.closing)throw new Error('Life account changed.');return value;};
   try{return await request(current);}catch(e){if(e.status!==401)throw e;if(epoch!==this.generation||this.closing)throw new Error('Life account changed.');await this.refreshToken(current.accessToken);if(epoch!==this.generation||this.closing)throw new Error('Life account changed.');const next=this.credential;try{return await request(next);}catch(second){if(second.status===401&&epoch===this.generation&&this.credential?.accessToken===next.accessToken)this.clear();throw second;}}
  }
+ async relayGrant(binding){
+  this.load();const identity=this.identity();
+  if(!identity||this.closing)throw Object.assign(new Error('Sign in to your website account in Engine Room → App Setup to use the private relay.'),{sessionInvalid:true});
+  const value=await this.authorized('/api/v1/relay-grant?'+new URLSearchParams(binding),{timeout:10000});
+  this.assertIdentity(identity);return value;
+ }
  verify(value){if(!this.credential||value.accountId!==this.credential.accountId||String(value.workspaceId)!==this.credential.workspaceId){this.clear();throw new Error('Life account or workspace changed. Sign in again before continuing.');}return value;}
  assertIdentity(expected){const actual=this.identity();if(!actual||!expected||expected.accountId!==actual.accountId||String(expected.workspaceId)!==actual.workspaceId||expected.origin!==actual.origin||expected.sessionId!==actual.sessionId)throw new Error('This Life view belongs to an earlier account session. Refresh before saving.');}
- async refresh(){try{this.profile=this.verify(await this.authorized('/api/v1/app?view=bootstrap'));this.error=null;}catch(e){this.error=e.message;this.changed();throw e;}this.changed();return this.profile;}
+ async refresh(){try{this.load();this.profile=this.verify(await this.authorized(this.credential?.relayOnly?'/api/v1/relay-account':'/api/v1/app?view=bootstrap'));this.error=null;}catch(e){this.error=e.message;this.changed();throw e;}this.changed();return this.profile;}
  async logout(){if(this.closing)throw new Error('Life is closing.');let unreadable=false;try{this.load();}catch{unreadable=true;}this.closing=true;this.cancel();try{if(this.refreshing)await this.refreshing.catch(()=>{});const current=this.credential;this.clear();if(unreadable)this.notice='Signed out locally. The protected session could not be read; website revocation could not be confirmed.';if(current)try{await this.raw(current.origin,'/api/v1/native-session',{method:'DELETE',token:current.accessToken});this.notice='Signed out. This website session was revoked.';}catch{this.notice='Signed out locally. Website revocation could not be confirmed; review website connections.';}}finally{this.closing=false;this.changed();}}
  close(){this.closing=true;this.invalidate();}
 }

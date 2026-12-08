@@ -191,10 +191,20 @@ async function supervise(file,{inspect=inspectPackage,request=ownerRequest,launc
    const health=await verify(job,identity);job=writeJob(file,{health});
   };
   if(job.phase==='verifying'){
-   try{await verifyOutcome(job.outcome==='rollback'?job.previous:candidate);}
+   try{
+    if(job.outcome==='updated'&&!job.dataMigration){
+     if(dataOwner(job.home,{alive}))throw Error('The profile was reopened before the migration checkpoint.');
+     const dataMigration=require('./data-migrations.cjs').applyDataMigrations(job);
+     job=writeJob(file,{dataMigration});
+    }
+    await verifyOutcome(job.outcome==='rollback'?job.previous:candidate);
+   }
    catch(error){if(job.outcome==='rollback')throw error;recordFailure(file,'verifying',error);await stopFailed();job=writeJob(file,{phase:'recovering',failedBuild:candidate.buildRevision,error:error.message,launchPid:null});}
   }
   if(job.phase==='recovering'){
+   if(dataOwner(job.home,{alive}))throw Error('Finish stopping the failed app before reversing data migrations.');
+   const reversed=require('./data-migrations.cjs').rollbackDataMigrations(job);
+   if(reversed)job=writeJob(file,{dataMigration:reversed});
    if(job.platform==='win32'){
     await installWindows(job,candidate,{inspect,rollback:true});job=writeJob(file,{phase:'verifying',outcome:'rollback',launchPid:null});await verifyOutcome(job.previous);
    }else{

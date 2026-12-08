@@ -78,11 +78,12 @@ final class NativeProjectionTests: XCTestCase {
 
     func testRootResourceRestorationRetainsPlacementAndSeparatesOwnersAndAccounts() throws {
         let reminder = NativeContentTab(id: "reminder", title: "Reminder", kind: "reminder", hostID: nil, resource: .object(["accountID": .string("account-a")]))
+        let message = NativeContentTab(id: "im", title: "Instant Messages", kind: "instant-message", hostID: nil, resource: .object(["accountID": .string("account-a")]))
         let scratch = NativeContentTab(id: "scratch", title: "Scratch", kind: "scratch", hostID: "owner", resource: .object(["hostID": .string("owner"), "scratchID": .string("note")]))
         let files = NativeContentTab(id: "files", title: "Files", kind: "files", hostID: "missing", resource: .object(["hostID": .string("missing")]))
-        let rows = try JSONDecoder().decode([NativeContentTab].self, from: JSONEncoder().encode([reminder,scratch,files]))
-        XCTAssertEqual(rows,[reminder,scratch,files])
-        XCTAssertEqual(NativeContentTabProjection.restored(rows, browserIDs: [], hosts: ["owner"], account: "account-a"), [reminder,scratch])
+        let rows = try JSONDecoder().decode([NativeContentTab].self, from: JSONEncoder().encode([reminder,message,scratch,files]))
+        XCTAssertEqual(rows,[reminder,message,scratch,files])
+        XCTAssertEqual(NativeContentTabProjection.restored(rows, browserIDs: [], hosts: ["owner"], account: "account-a"), [reminder,message,scratch])
         XCTAssertEqual(NativeContentTabProjection.restored(rows, browserIDs: [], hosts: ["owner"], account: "account-b"), [scratch])
     }
     @MainActor func testFeatureOverviewKeepsGroupsAndNeverReusesPrivatePreviews() {
@@ -217,6 +218,32 @@ final class NativeProjectionTests: XCTestCase {
         XCTAssertEqual(NativeBrowserMembership(tab), membership)
         tab.scope = "project"
         XCTAssertNotEqual(NativeBrowserMembership(tab), membership)
+    }
+    @MainActor func testBrowserMetadataSyncSkipsOwnerEquivalentChanges() {
+        let owner: JSON = .object([
+            "id": .string("tab"), "type": .string("browser"), "title": .string("Page"),
+            "url": .string("https://example.test/owner"), "history": .object(["revision": .number(3)]),
+            "openedAt": .string("2026-12-05T20:00:00.000Z"), "lastTouchedAt": .string("2026-12-05T20:15:00.000Z")
+        ])
+        var local = owner.object
+        local["url"] = .string("https://example.test/local")
+        local["history"] = nil
+        local["hidden"] = .bool(false)
+        local["persist"] = .bool(false)
+        local["lastTouchedAt"] = .string("2026-12-05T20:15:30.000Z")
+        func rebase(_ row: [String: JSON]) -> [JSON] {
+            let operation: JSON = .object(["action": .string("open"), "updateOnly": .bool(true), "tab": .object(row)])
+            return SharedAppStore.rebaseContentOperations([operation], snapshot: .object(["tabs": .array([owner])]))
+        }
+        XCTAssertTrue(rebase(local).isEmpty)
+        local["hidden"] = .bool(true)
+        local["lastTouchedAt"] = .string("2026-12-05T20:16:01.000Z")
+        let update = rebase(local).first?["tab"]
+        XCTAssertEqual(update?["hidden"], .bool(true))
+        XCTAssertEqual(update?["persist"], JSON.null)
+        XCTAssertEqual(update?["lastTouchedAt"], local["lastTouchedAt"])
+        XCTAssertEqual(update?["url"], owner["url"])
+        XCTAssertEqual(update?["history"], owner["history"])
     }
     func testMainBrowserReconciliationPreservesSlotsOriginsAndOtherResources() {
         let chat = NativeContentTab(id: "chat", title: "Draft", kind: "chat", hostID: "owner")
@@ -404,4 +431,25 @@ private final class ProjectionInvalidation: @unchecked Sendable {
     private var value = false
     var changed: Bool { lock.lock(); defer { lock.unlock() }; return value }
     func mark() { lock.lock(); value = true; lock.unlock() }
+}
+
+/// iOS adds folders to workspaces and chats only from the computer's registered source library.
+final class NativeLibraryFolderRuleTests: XCTestCase {
+    private let library = ["/Users/developer/Source/Proteus", "/Volumes/Data/Docs/"]
+    @MainActor func testRegisteredFoldersAndFoldersInsideThemAreAllowed() {
+        XCTAssertTrue(NativeLibraryFolders.permits("/Users/developer/Source/Proteus", in: library))
+        XCTAssertTrue(NativeLibraryFolders.permits("/Users/developer/Source/Proteus/docs/releases", in: library))
+        XCTAssertTrue(NativeLibraryFolders.permits("  /Users/developer/Source/Proteus/  ", in: library))
+        XCTAssertTrue(NativeLibraryFolders.permits("/Volumes/Data/Docs", in: library), "A trailing slash on the registered folder does not matter")
+        XCTAssertTrue(NativeLibraryFolders.permits("/Volumes/Data/Docs/Notes", in: library))
+    }
+    @MainActor func testOutsideSiblingRelativeAndEscapingPathsAreRefused() {
+        XCTAssertFalse(NativeLibraryFolders.permits("/etc", in: library))
+        XCTAssertFalse(NativeLibraryFolders.permits("/Users/developer/Source/ProteusWorkspace", in: library), "A sibling that shares a name prefix is not inside the folder")
+        XCTAssertFalse(NativeLibraryFolders.permits("/Users/developer/Source/Proteus/../../.ssh", in: library))
+        XCTAssertFalse(NativeLibraryFolders.permits("/Users/developer/Source/Proteus/./docs", in: library))
+        XCTAssertFalse(NativeLibraryFolders.permits("Source/Proteus", in: library))
+        XCTAssertFalse(NativeLibraryFolders.permits("", in: library))
+        XCTAssertFalse(NativeLibraryFolders.permits("/Users/developer/Source/Proteus", in: []), "An empty library permits nothing")
+    }
 }

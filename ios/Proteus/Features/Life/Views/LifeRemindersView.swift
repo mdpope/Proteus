@@ -135,12 +135,12 @@ private struct LifeReminderOverviewView: View {
             if value == .null { Section { ProgressView("Loading reminders…") }.listRowBackground(NativeTheme.surface) }
             else {
                 Section("Upcoming and next steps") {
-                    if value["items"].array.isEmpty { Text("No open reminders. Add one in All Items.").foregroundStyle(.secondary) }
+                    if value["items"].array.isEmpty { Text("No open reminders. Add one in All Items.").foregroundStyle(NativeTheme.muted) }
                     ForEach(Array(value["items"].array.prefix(8)), id: \.self) { row in
                         Button { open(row) } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(row["title"].string).foregroundStyle(.primary)
-                                Text(LifeReminderDate.display(row, zone: value["timeZone"].string)).font(.caption).foregroundStyle(.secondary)
+                                Text(LifeReminderDate.display(row, zone: value["timeZone"].string)).font(.caption).foregroundStyle(NativeTheme.muted)
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(.borderless).accessibilityLabel(row["title"].string)
                     }
@@ -152,7 +152,7 @@ private struct LifeReminderOverviewView: View {
         }.scrollContentBackground(.hidden).background(NativeTheme.background).refreshable { await load() }.task(id: life.accountIdentity + "|" + String(life.dataRevision)) { await load() }
     }
     private func stat(_ title: String, _ count: Int) -> some View {
-        Button { browse("") } label: { VStack(alignment: .leading, spacing: 8) { Text(title).font(.caption).foregroundStyle(.secondary); Text(String(count)).font(.title.bold()).foregroundStyle(NativeTheme.accent) }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 10)) }.buttonStyle(.plain)
+        Button { browse("") } label: { VStack(alignment: .leading, spacing: 8) { Text(title).font(.caption).foregroundStyle(NativeTheme.muted); Text(String(count)).font(.title.bold()).foregroundStyle(NativeTheme.accent) }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 10)) }.buttonStyle(.plain)
     }
     private func load() async {
         let account = life.accountIdentity
@@ -177,10 +177,13 @@ struct LifeRemindersList: View {
     var listTitleChanged: (String) -> Void = { _ in }
     @EnvironmentObject var life: LifeStore
     @State private var value: JSON = .null
+    @State private var resultFilter = ""
+    @State private var loadGeneration = 0
+    @State private var loadingMore = false
     private var listID: String { get { workspace.listID } nonmutating set { workspace.listID = newValue } }
     private var completed: String { get { workspace.completed } nonmutating set { workspace.completed = newValue } }
-    private var sort: String { get { workspace.sort } nonmutating set { workspace.sort = newValue } }
-    private var deleted: Bool { get { workspace.deleted } nonmutating set { workspace.deleted = newValue } }
+    private var sort: String { workspace.sort == "list" && listID.isEmpty ? "due" : workspace.sort }
+    private var direction: String { workspace.sort == "list" && listID.isEmpty ? "asc" : workspace.direction }
     private var page: Int { get { workspace.page } nonmutating set { workspace.page = newValue } }
     @State private var error = ""
     @State private var busy = false
@@ -205,7 +208,7 @@ struct LifeRemindersList: View {
             let itemsWidth = max(250, available * 0.46)
             HStack(alignment: .top, spacing: 0) {
                 if wide {
-                    ScrollView { VStack(alignment: .leading, spacing: 12) { Text("Lists").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 12); listsPanel }.padding(16) }.frame(width: railWidth).background(NativeTheme.rail)
+                    ScrollView { VStack(alignment: .leading, spacing: 12) { Text("Lists").font(.subheadline.weight(.semibold)).foregroundStyle(NativeTheme.muted).padding(.horizontal, 12); listsPanel }.padding(16) }.frame(width: railWidth).background(NativeTheme.rail)
                     Divider()
                 }
                 if split || detail == nil {
@@ -230,7 +233,22 @@ struct LifeRemindersList: View {
                             }
                             }
                             HStack {
-                            Picker("Sort", selection: $workspace.sort) { Text("Due date").tag("due"); Text("Date added").tag("created"); Text("List").tag("list"); Text("Title").tag("title") }.pickerStyle(.menu).fixedSize(horizontal: true, vertical: false).accessibilityIdentifier("reminder-sort")
+                            Picker("Sort", selection: Binding(get: { sort }, set: { next in
+                                workspace.sort = next
+                                workspace.direction = next == "created" ? "desc" : "asc"
+                            })) {
+                                Text("Due date").tag("due")
+                                Text("Date added").tag("created")
+                                if !listID.isEmpty { Text("List").tag("list") }
+                                Text("Title").tag("title")
+                            }.pickerStyle(.menu).fixedSize(horizontal: true, vertical: false).accessibilityIdentifier("reminder-sort")
+                            Picker("Direction", selection: Binding(get: { direction }, set: { next in
+                                if listID.isEmpty, workspace.sort == "list" { workspace.sort = "due" }
+                                workspace.direction = next
+                            })) {
+                                Text("Ascending").tag("asc")
+                                Text("Descending").tag("desc")
+                            }.pickerStyle(.menu).fixedSize(horizontal: true, vertical: false).accessibilityIdentifier("reminder-direction")
                             Spacer(minLength: 4)
                             Menu {
 
@@ -245,11 +263,23 @@ struct LifeRemindersList: View {
                         if !error.isEmpty { Text(error).foregroundStyle(.red); if let op = pending { Button("Retry save") { Task { await write(op.0, fields: op.1) } }.disabled(busy) } }
                         if value == .null { ProgressView("Loading reminders…").frame(maxWidth: .infinity) }
                         else if value["items"].array.isEmpty {
-                            VStack(spacing: 12) { Image(systemName: "checkmark.circle").font(.system(size: 36)).foregroundStyle(NativeTheme.accent); Text(workspace.statuses == ["completed"] ? "No completed reminders" : "A little room to breathe").font(.headline); Text("No reminders match this view. Change the list or Status filter to see other items.").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center) }.frame(maxWidth: .infinity).padding(.vertical, 40).padding(.horizontal, 16).background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                            VStack(spacing: 12) { Image(systemName: "checkmark.circle").font(.system(size: 36)).foregroundStyle(NativeTheme.accent); Text(workspace.statuses == ["completed"] ? "No completed reminders" : "A little room to breathe").font(.headline); Text("No reminders match this view. Change the list or Status filter to see other items.").font(.callout).foregroundStyle(NativeTheme.muted).multilineTextAlignment(.center) }.frame(maxWidth: .infinity).padding(.vertical, 40).padding(.horizontal, 16).background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 12))
                         } else {
-                            LazyVGrid(columns: [GridItem(.flexible(minimum: 0), spacing: 12)], spacing: 12) { ForEach(value["items"].array, id: \.self) { row in reminderCard(row) } }
+                            LazyVGrid(columns: [GridItem(.flexible(minimum: 0), spacing: 12)], spacing: 12) {
+                                ForEach(value["items"].array, id: \.self) { row in reminderCard(row) }
+                                if page * 100 < value["total"].int {
+                                    Group {
+                                        if loadingMore { ProgressView("Loading reminders…") }
+                                        else if !error.isEmpty { Button("Retry loading reminders") { Task { await loadMore() } }.buttonStyle(.bordered) }
+                                        else { Color.clear.frame(height: 24).accessibilityHidden(true) }
+                                    }
+                                    .id(resultFilter + "|" + String(page))
+                                    .onAppear {
+                                        if error.isEmpty { Task { await loadMore() } }
+                                    }
+                                }
+                            }
                         }
-                        HStack { Button("Previous") { page -= 1 }.disabled(page <= 1); Spacer(); Text("Page \(page)").font(.caption).foregroundStyle(.secondary); Spacer(); Button("Next") { page += 1 }.disabled(page * 100 >= value["total"].int) }.buttonStyle(.bordered)
                     }.frame(width: split ? max(0, itemsWidth - 24) : max(0, geometry.size.width - 32), alignment: .leading).padding(split ? 12 : 16)
                 }.frame(width: split ? itemsWidth : nil, alignment: .leading).clipped().refreshable { await load() }
                 }
@@ -266,7 +296,7 @@ struct LifeRemindersList: View {
                 }
             }
         }.background(NativeTheme.background).navigationTitle(NativeDesignPreview.enabled ? "" : "Reminders")
-        .task(id: "\(life.accountIdentity)|\(life.dataRevision)|\(listID)|\(workspace.statuses.sorted())|\(sort)|\(deleted)|\(page)|\(areaActive)") { await load() }
+        .task(id: "\(filterIdentity)|\(life.dataRevision)|\(areaActive)") { await load() }
         .onChange(of: phase) { _, next in if next == .active && editing == nil { Task { await load() } } }
         .task {
             while !Task.isCancelled {
@@ -324,43 +354,71 @@ struct LifeRemindersList: View {
             }.accessibilityLabel(removed ? "Restore" : completed ? "Reopen" : "Complete").disabled(busy)
             Button { editing = row } label: { VStack(alignment: .leading, spacing: 8) {
                 Text(row["title"].string).font(.headline).foregroundStyle(completed ? .secondary : .primary).strikethrough(completed).frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
-                if !row["notes"].string.isEmpty { Text(row["notes"].string).font(.callout).foregroundStyle(.secondary).lineLimit(3) }
+                if !row["notes"].string.isEmpty { Text(row["notes"].string).font(.callout).foregroundStyle(NativeTheme.muted).lineLimit(3) }
                 Label(listName, systemImage: listSymbol(listName)).font(.caption).foregroundStyle(listColor(row["listId"].string))
-                Text(LifeReminderDate.display(row, zone: value["timeZone"].string)).font(.caption).foregroundStyle(.secondary)
+                Text(LifeReminderDate.display(row, zone: value["timeZone"].string)).font(.caption).foregroundStyle(NativeTheme.muted)
             }.padding(.top, 5).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }.accessibilityLabel(row["title"].string).accessibilityIdentifier("reminder-item-" + row["id"].string)
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(workspace.selected == row["id"].string ? NativeTheme.accent.opacity(0.12) : NativeTheme.surface, in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(workspace.selected == row["id"].string ? NativeTheme.accent : NativeTheme.line, lineWidth: 1)).buttonStyle(.borderless)
     }
+    private var filterIdentity: String {
+        "\(life.accountIdentity)|\(scopeWorkspaceID ?? "")|\(scopeProjectID ?? "")|\(listID)|\(workspace.statuses.sorted())|\(sort)|\(direction)"
+    }
+    private func readPage(_ page: Int) async throws -> JSON {
+        var query: [String: JSON] = [
+            "sort": .string(sort), "direction": .string(direction), "page": .number(Double(page)),
+            "statuses": .array(workspace.statuses.sorted().map(JSON.string)),
+        ]
+        if !listID.isEmpty { query["listId"] = .string(listID) }
+        if let scopeProjectID { query["projectId"] = .string(scopeProjectID) }
+        else if let scopeWorkspaceID { query["workspaceId"] = .string(scopeWorkspaceID) }
+        return try await life.data(section: "reminders", query: query)
+    }
     private func load() async {
         guard areaActive else { return }
-        let account = life.accountIdentity
+        let filter = filterIdentity
+        let loadedPages = resultFilter == filter ? page : 1
+        loadGeneration += 1
+        let generation = loadGeneration
+        loadingMore = false
+        if resultFilter != filter { value = .null; page = 1 }
+        func current() -> Bool { filter == filterIdentity && generation == loadGeneration && !Task.isCancelled }
         do {
-            let selected = workspace.statuses
-            var groups: [(String, Bool)] = []
-            if selected.contains("open") || selected.contains("completed") { groups.append((selected.contains("open") && selected.contains("completed") ? "all" : selected.contains("open") ? "open" : "completed", false)) }
-            if selected.contains("deleted") { groups.append(("all", true)) }
-            var result: JSON = .null, rows: [JSON] = [], total = 0
-            for group in groups.isEmpty ? [("open", false)] : groups {
-                for index in 1...(groups.count > 1 ? page : 1) {
-                    var query: [String: JSON] = ["completed": .string(group.0), "sort": .string(sort), "deleted": .bool(group.1), "page": .number(Double(groups.count > 1 ? index : page))]
-                    if !listID.isEmpty { query["listId"] = .string(listID) }
-                    if let scopeProjectID { query["projectId"] = .string(scopeProjectID) } else if let scopeWorkspaceID { query["workspaceId"] = .string(scopeWorkspaceID) }
-                    let next = try await life.data(section: "reminders", query: query)
-                    guard account == life.accountIdentity, !Task.isCancelled else { return }
-                    if result == .null { result = next }
-                    rows += next["items"].array
-                    if index == 1 { total += next["total"].int }
+            var first = try await readPage(1)
+            guard current() else { return }
+            var rows = first["items"].array, last = 1
+            for next in 1..<loadedPages where next * 100 < first["total"].int {
+                let response = try await readPage(next + 1)
+                guard current() else { return }
+                if response["cursor"] != first["cursor"] {
+                    first = try await readPage(1)
+                    guard current() else { return }
+                    rows = first["items"].array; last = 1; break
                 }
+                rows += response["items"].array
+                last = next + 1
             }
-            if groups.count > 1 {
-                func key(_ row: JSON) -> String {
-                    switch sort { case "title": return row["title"].string; case "created": return row["createdAt"].string; case "list": return result["lists"].array.first { $0["id"] == row["listId"] }?["name"].string ?? ""; default: return row["dueDate"].string.isEmpty ? (row["dueAt"].string.isEmpty ? "9999" : row["dueAt"].string) : row["dueDate"].string }
-                }
-                rows.sort { key($0) == key($1) ? $0["id"].string < $1["id"].string : key($0).localizedStandardCompare(key($1)) == .orderedAscending }
-                rows = Array(rows.dropFirst((page - 1) * 100).prefix(100))
-            }
-            var fields = result.object; fields["items"] = .array(selected.isEmpty ? [] : rows); fields["total"] = .number(Double(selected.isEmpty ? 0 : total))
-            value = .object(fields); error = ""
-        } catch { self.error = error.localizedDescription }
+            var fields = first.object
+            fields["items"] = .array(rows)
+            value = .object(fields); page = last; resultFilter = filter; error = ""
+        } catch { if current() { self.error = life.display(error) } }
+    }
+    private func loadMore() async {
+        guard areaActive, !loadingMore, !busy, !value["items"].array.isEmpty,
+              resultFilter == filterIdentity, page * 100 < value["total"].int else { return }
+        let filter = resultFilter, generation = loadGeneration, requested = page + 1
+        loadingMore = true
+        defer { if generation == loadGeneration { loadingMore = false } }
+        func current() -> Bool { filter == filterIdentity && generation == loadGeneration && !Task.isCancelled }
+        do {
+            let next = try await readPage(requested)
+            guard current() else { return }
+            if next["cursor"] != value["cursor"] { await load(); return }
+            let old = value["items"].array
+            let seen = Set(old.map { $0["id"].string })
+            var fields = next.object
+            fields["items"] = .array(old + next["items"].array.filter { !seen.contains($0["id"].string) })
+            value = .object(fields); page = requested; error = ""
+        } catch { if current() { self.error = life.display(error) } }
     }
     private func mutate(_ action: String, row: JSON) async { await write(action, fields: ["id": row["id"], "expectedRevision": row["revision"]]) }
     private func write(_ action: String, fields: [String: JSON]) async {
@@ -403,7 +461,7 @@ struct LifeReminderEditor: View {
     var body: some View {
         NativeForm {
             Section {
-                HStack(alignment: .firstTextBaseline) { Text(currentRecord["id"].string.isEmpty ? "New reminder" : "Edit reminder").font(.title3.weight(.semibold)); Text(busy ? "Saving…" : hasEdits ? "Unsaved" : "Saved").font(.caption).foregroundStyle(.secondary) }
+                HStack(alignment: .firstTextBaseline) { Text(currentRecord["id"].string.isEmpty ? "New reminder" : "Edit reminder").font(.title3.weight(.semibold)); Text(busy ? "Saving…" : hasEdits ? "Unsaved" : "Saved").font(.caption).foregroundStyle(NativeTheme.muted) }
                 TextField("Title", text: $draft.title).font(.title3.weight(.medium))
                 TextField("Notes", text: $draft.notes, axis: .vertical)
                 ForEach(Array(NativeObsidianLink.notes(notes).enumerated()), id: \.offset) { _, note in
@@ -434,7 +492,7 @@ struct LifeReminderEditor: View {
             }.buttonStyle(.borderless).listRowBackground(NativeTheme.surface)
         }.scrollContentBackground(.hidden).background(NativeTheme.background).navigationTitle(NativeDesignPreview.enabled ? "" : currentRecord["id"].string.isEmpty ? "New reminder" : "Reminder")
         .toolbar { Button("Close") { close() } }
-        .sheet(isPresented: $choosingWorkspace) {
+        .nativeSheet(isPresented: $choosingWorkspace) {
             NavigationStack {
                 NativeList {
                     Button("No workspace") { draft.workspaceID = ""; choosingWorkspace = false }

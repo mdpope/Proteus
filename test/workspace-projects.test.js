@@ -10,7 +10,7 @@ import {ContextStore} from '../src/services/workspaces/context.js';
 import {WorkspaceProjects} from '../src/services/workspaces/workspace-projects.js';
 import {atomicJSON} from '../src/shared/files.js';
 import {codexSandbox} from '../src/providers/codex.js';
-import {TabManagement} from '../src/services/workspaces/tab-management.js';
+import {TabManagement,tabTools} from '../src/services/workspaces/tab-management.js';
 import {ContentTabs} from '../src/services/workspaces/content-tabs.js';
 import {Engine} from '../src/engine.js';
 import {randomUUID} from 'node:crypto';
@@ -33,6 +33,48 @@ test('agent project creation requires exact owner approval and replays a committ
  await assert.rejects(manager.handle({...request,expectedProjectRevision:first.revision,operationId:randomUUID()},run.id),/already exists/);
  assert.equal(asks,2);
  assert.equal(projects.read().projects.filter(row=>row.name===request.name).length,1);
+});
+
+test('agent project changes review deletion, preserve resources and replay the owner receipt after restart',async t=>{
+ const f=fixture(t),engine=new Engine(f.home,{rehearsal:{async run(){}}});f.cleanup(()=>engine.close());engine.drain=async()=>{};
+ const projects=new WorkspaceProjects(f.home,f.context),contentTabs=new ContentTabs(f.home),source=projects.read().projects[0],workspaceId=source.workspaceId;
+ projects.projects({action:'create',workspaceId,name:'Destination',expectedRevision:projects.read().revision},engine);
+ const target=projects.read().projects.at(-1);
+ const run=engine.createRun({schemaVersion:1,id:'agent-project-change',name:'Synthetic chat',provider:'rehearsal',enabled:false,model:'',workspace:{cwd:f.cwd,additionalDirectories:[]},context:{workspaceId},cron:'0 9 * * *',timezone:'UTC',misfire:'skip',prompt:'Fixture'},'chat');
+ run.projectId=source.id;run.workspaceId=workspaceId;engine.persist(run);
+ const originalSchedule=structuredClone(run.schedule);
+ engine.running.set(run.id,{id:run.id,controller:new AbortController()});
+ const place={scope:'project',id:source.id};
+ const openBrowser=id=>contentTabs.mutate({...place,expectedRevision:contentTabs.get(place.scope,place.id).revision,operations:[{action:'open',tab:{id,type:'browser',url:'https://example.test/',title:'Saved '+id}}]});
+ openBrowser('browser');
+ const service={home:f.home,engine,context:f.context,contentTabs,workspaceProjects:projects},manager=new TabManagement(service);
+ const [tool]=tabTools(manager.handle.bind(manager),run.id);
+ const call=async args=>JSON.parse(await tool.handler({workspaceId,...args}));
+ const change=(action,extra={})=>({action,projectId:source.id,expectedProjectRevision:projects.read().revision,operationId:randomUUID(),...extra});
+ let pending,answer='approve',whilePending;
+ engine.ask=async (_run,question)=>{pending=question;whilePending?.();return answer;};
+ const before=await call({action:'projects',projectId:source.id});
+ assert.equal(before.defaultProjectId,source.id);assert.equal(before.chats[0].id,run.id);assert.equal(before.tabs[0].id,'browser');
+ await assert.rejects(call(change('delete-project')),/default project cannot be deleted/);
+ await call(change('rename-project',{name:'Renamed'}));
+ await call(change('reorder-project',{targetId:target.id,after:true}));
+ assert.deepEqual((await call({action:'projects'})).projects.map(row=>row.name),['Destination','Renamed']);
+ await call(change('default-project',{projectId:target.id}));
+ const remove=change('delete-project');
+ answer='deny';await assert.rejects(call(remove),/not approved/);
+ assert.equal(pending.details.managedApprovalRequired,true);assert.equal(pending.details.args.receivingProject.id,target.id);
+ assert.equal(pending.details.args.chats[0].id,run.id);assert.equal(pending.details.args.tabs[0].id,'browser');
+ answer='approve';whilePending=()=>openBrowser('late');
+ await assert.rejects(call(remove),/affected resources changed/);
+ assert.ok(projects.read().projects.some(row=>row.id===source.id));
+ whilePending=null;await call(remove);
+ assert.equal(projects.membership(engine.getRun(run.id)).projectId,target.id);
+ assert.deepEqual(engine.getRun(run.id).schedule,originalSchedule);
+ assert.deepEqual(contentTabs.get('project',target.id).tabs.map(tab=>tab.id).sort(),['browser','late']);
+ const reopened=new TabManagement({...service,workspaceProjects:new WorkspaceProjects(f.home,new ContextStore(f.home,f.settings))});
+ engine.ask=()=>{throw Error('A committed operation must never ask for approval again.');};
+ assert.equal((await reopened.handle({workspaceId,...remove},run.id)).replayed,true);
+ await assert.rejects(reopened.handle({workspaceId,...remove,action:'rename-project',name:'Other'},run.id),/operation ID belongs/);
 });
 
 test('the common typed-tab move route moves chat membership to a project without changing captured execution access',async t=>{

@@ -51,7 +51,7 @@ export function renderProviderAuthPanels(root, markup, options = {}) {
   if (mounted.size) root.scrollTop = scrollTop;
 }
 
-export function renderProviderAuth(container, providerId, { api, openExternal, onConnected, catalog } = {}) {
+export function renderProviderAuth(container, providerId, { api, openExternal, onConnected, catalog, runClaudeSetup } = {}) {
   if (!container || !Object.hasOwn(PROVIDERS, providerId) || typeof api !== 'function') throw new Error('Choose a supported local provider.');
   active.get(container)?.dispose();
   const provider = PROVIDERS[providerId];
@@ -59,7 +59,7 @@ export function renderProviderAuth(container, providerId, { api, openExternal, o
   let catalogVersion = catalogRevision(catalog);
   let state = 'checking', timer, generation = 0, pending = false, attempted = false, notified = false, authURL = null, accountLabel = null;
   let expiresAt = Date.now() + 600_000;
-  let claudeSetup, setupError = '', runtimeIssue, installable, progress = 0, openedURL, openOnReady = false;
+  let claudeSetup, setupError = '', setupShell = '', runtimeIssue, installable, progress = 0, openedURL, openOnReady = false;
   let canOpenBrowser = false, browserOpened = false, browserError = false, requestError = '', ownerNotice = '', pollError = false;
   const runtimeMessages = {
     missing: provider.name+' CLI was not found on this computer.',
@@ -100,15 +100,26 @@ export function renderProviderAuth(container, providerId, { api, openExternal, o
   const details = make('details', '', 'claude-setup-token');
   const setupSummary = make('summary', 'Separate Claude setup token');
   const setupDescription = make('p', '', 'note');
-  const setupInstructions = make('pre', 'claude setup-token\nsecurity add-generic-password -U -s "Proteus Claude Setup Token" -a "claude-code-oauth" -w');
-  const setupHint = make('p', 'Paste the generated token only into the password prompt. A Claude subscription is required.', 'note');
+  const setupInstructions = make('pre', [
+    '( setup_dir=$(mktemp -d -t proteus-claude-setup) &&',
+    '  trap \'rm -rf -- "$setup_dir"\' EXIT &&',
+    '  CLAUDE_CONFIG_DIR="$setup_dir" claude setup-token )',
+    'security default-keychain -d user',
+    'security add-generic-password -U -s "Proteus Claude Setup Token" -a "claude-code-oauth" -w',
+  ].join('\n'));
+  const setupHint = make('p', typeof runClaudeSetup === 'function'
+    ? 'Run setup opens a private shell tab on this Mac. Sign in to Claude in your browser, copy the token the shell shows, then paste it only at the hidden password prompt. Agents, chats, transcripts and logs never receive this shell. A Claude subscription is required.'
+    : 'Run these commands on the owning Mac. The first uses a temporary Claude configuration. Confirm the default Keychain is login before saving. Paste the token only into the hidden password prompt, then select Use setup token. A Claude subscription is required.', 'note');
+  setupInstructions.hidden = typeof runClaudeSetup === 'function';
+  const runSetup = button('Run setup', runPrivateSetup, 'primary');
+  runSetup.hidden = typeof runClaudeSetup !== 'function';
   const useSetup = button('Use setup token', () => selectSetup('setup-token'));
   const resetSetup = button('Use Claude Code sign-in', () => selectSetup('claude-code'));
   const error = make('p', '', 'banner');
   error.setAttribute('role', 'alert');
-  details.append(setupSummary, setupDescription, setupInstructions, setupHint, useSetup, resetSetup, error);
+  details.append(setupSummary, setupDescription, setupInstructions, setupHint, runSetup, useSetup, resetSetup, error);
   if (isClaude) container.append(details);
-  const buttons = [signIn, install, browser, cancelButton, useSetup, resetSetup];
+  const buttons = [signIn, install, browser, cancelButton, runSetup, useSetup, resetSetup];
   const labels = {
     checking: `Checking ${provider.name} sign-in…`, idle: `Connect ${provider.name} on this computer.`,
     starting: `Starting ${provider.name} sign-in on this computer…`, waiting: `Finish ${provider.name} sign-in on this computer. Checking automatically…`,
@@ -124,8 +135,9 @@ export function renderProviderAuth(container, providerId, { api, openExternal, o
     let message = state === 'installing' ? 'Installing '+provider.name+' CLI · '+progress+'%' :
       state === 'failed' && runtimeMessages[runtimeIssue] || labels[state] || labels.idle;
     if (isClaude) {
-      if (usesSetup && state === 'connected') message = 'Claude is connected using the separate setup token.';
+      if (usesSetup && state === 'connected') message = 'Connected · Setup token';
       else if (usesSetup && state === 'failed') message = 'Claude could not connect using the separate setup token.';
+      else if (state === 'connected') message = 'Connected · Claude login';
       else if (pollError) message = 'Could not check Claude sign-in. Proteus will try again automatically.';
       else if (browserError && SIGNING_IN.has(state)) message = 'Could not open the browser. Select Open sign-in page to continue.';
       else if (state === 'waiting') {
@@ -148,8 +160,12 @@ export function renderProviderAuth(container, providerId, { api, openExternal, o
     setText(cancelButton, state === 'installing' ? 'Cancel installation' : 'Cancel sign-in');
     row.hidden = [signIn, install, browser, cancelButton].every(node => node.hidden);
     details.hidden = !claudeSetup?.supported;
-    setText(setupDescription, usesSetup ? 'Proteus is using a token from the login Keychain.' :
-      'Optional macOS credential mode. Generate a setup token in Terminal and save it in the login Keychain.');
+    const missing = claudeSetup?.credentialState === 'missing';
+    setText(setupDescription, setupShell || (missing ? 'No setup token saved yet.' : claudeSetup?.credentialNotice) || (usesSetup ? 'Proteus is using a token from the login Keychain.' :
+      'Optional macOS credential mode. Proteus saves a separate Claude setup token in the login Keychain.'));
+    runSetup.hidden = typeof runClaudeSetup !== 'function' || (usesSetup && !missing && claudeSetup?.credentialState === 'present');
+    setText(runSetup, missing || !usesSetup ? 'Run setup' : 'Replace setup token');
+    useSetup.hidden = missing && !usesSetup;
     setText(useSetup, usesSetup ? 'Recheck setup token' : 'Use setup token');
     resetSetup.hidden = !usesSetup;
     error.hidden = !setupError;
@@ -159,6 +175,31 @@ export function renderProviderAuth(container, providerId, { api, openExternal, o
       const next = details.contains(focused) ? setupSummary : [browser, signIn].find(node => !node.hidden) || heading;
       next.focus({ preventScroll: true });
     }
+  }
+
+  async function runPrivateSetup() {
+    pending = true;
+    setupError = '';
+    setupShell = 'Complete both steps in the Claude setup token tab. Your current Claude login stays active until the new token is verified.';
+    draw();
+    let outcome;
+    try {
+      const finished = await runClaudeSetup();
+      outcome = finished?.exitCode === 0 ? 'saved' : 'stopped';
+    } catch (failure) {
+      setupError = failure.message;
+    } finally {
+      setupShell = '';
+      pending = false;
+    }
+    if (!alive()) return;
+    if (outcome === 'saved') {
+      claudeSetup = await call('setup-status').catch(() => claudeSetup);
+      return selectSetup('setup-token');
+    }
+    if (outcome === 'stopped') setupError = 'Setup did not finish, so no token was saved or selected. Your current Claude login is unchanged.';
+    claudeSetup = await call('setup-status').catch(() => claudeSetup);
+    if (alive()) draw();
   }
 
   async function selectSetup(mode) {

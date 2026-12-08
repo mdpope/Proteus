@@ -44,6 +44,12 @@ try{
  const saved=address=>native(async(main,{id,address})=>{const b=main.getBrowser(),tab=b.get(id);return b.thumbnails.getMatching(b.thumbnailKey(tab),address);},{id,address});
  assert.ok(await saved(url));
  assert.equal(await saved(url+'?different-page'),null);
+ const sharedPreview=address=>native(async(main,{id,address})=>{
+   const browser=main.getBrowser(),tab=browser.get(id);
+   return browser.projectTabThumbnail({id:browser.agentIdentity(tab),profileId:tab.profileId,url:address});
+ },{id,address});
+ assert.match((await sharedPreview(url))?.thumbnail||'',/^data:image\/jpeg;base64,/);
+ assert.equal(await sharedPreview(url+'?different-page'),null);
  const visual=page.locator('#browser-area .browser-retained-page'),image=visual.locator('img');
  const hasImage=()=>image.evaluate(img=>img.complete&&img.naturalWidth>0);
  const waitFor=async(callback)=>{for(let i=0;i<200;i++){if(await callback())return;await new Promise(resolve=>setTimeout(resolve,50));}throw Error('Timed out');};
@@ -58,6 +64,7 @@ try{
  assert.match(notice.title,/is unreachable/);
 
  await command({action:'unload',id});
+ assert.match((await sharedPreview(url))?.thumbnail||'',/^data:image\/jpeg;base64,/);
  // Explicit activation follows the same history restoration used when the
  // renderer selects a previously unloaded tab.
  await command({action:'activate',id});

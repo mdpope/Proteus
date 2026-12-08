@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+        D35C70110000000000000001 /* NativeRemoteDesktopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D35C70110000000000000003 /* NativeRemoteDesktopView.swift */; };
+        D35C70110000000000000002 /* viewer.js in Resources */ = {isa = PBXBuildFile; fileRef = D35C70110000000000000004 /* viewer.js */; };
+		D5A5A8EF142373B346882AB1 /* NativeRemoteTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5A5A8EF142373B346882AB2 /* NativeRemoteTerminal.swift */; };
+		D5A5A8EF142373B346882AB3 /* terminal in Resources */ = {isa = PBXBuildFile; fileRef = D5A5A8EF142373B346882AB4 /* terminal */; };
 		A511C0FFEE11111111111111 /* LifeReminderReplica.swift in Sources */ = {isa = PBXBuildFile; fileRef = A511C0FFEE22222222222222 /* LifeReminderReplica.swift */; };
 		A11FEA480000000000000001 = {isa = PBXBuildFile; fileRef = A11FEA480000000000000002; };
 		A11FEA470000000000000001 /* ScratchpadWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11FEA470000000000000002; };
@@ -72,6 +76,9 @@
 		EFB5B876A5E8C0845798EFDB /* LifeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92BF81FE2FB7FD30E6747EA6 /* LifeViews.swift */; };
 		A11FEA580000000000000001 /* LifeAskView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11FEA580000000000000002 /* LifeAskView.swift */; };
 		A11FEA420000000000000001 /* LifeRemindersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11FEA420000000000000002 /* LifeRemindersView.swift */; };
+		A11FEA990000000000000001 /* LifeInstantMessagesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11FEA990000000000000002 /* LifeInstantMessagesView.swift */; };
+		A11FEA980000000000000001 /* NativeInstantMessageDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11FEA980000000000000002 /* NativeInstantMessageDelivery.swift */; };
+		A11FEA970000000000000001 /* instant-message.wav in Resources */ = {isa = PBXBuildFile; fileRef = A11FEA970000000000000002 /* instant-message.wav */; };
 		A11FEA430000000000000001 /* LifeHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11FEA430000000000000002 /* LifeHomeView.swift */; };
 		5547E966924E34D2887095B3 /* NativeProjects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85CC555919516B6821F4F60E /* NativeProjects.swift */; };
 		5FD40E7880BD5ACA87A6D6E1 /* NativeProjectViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E83CBD54FEBAE9D70ED1B282 /* NativeProjectViews.swift */; };
@@ -106,6 +113,10 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+        D35C70110000000000000003 /* NativeRemoteDesktopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeRemoteDesktopView.swift; sourceTree = "<group>"; };
+        D35C70110000000000000004 /* viewer.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = viewer.js; path = ../public/features/remote-desktop/viewer.js; sourceTree = SOURCE_ROOT; };
+		D5A5A8EF142373B346882AB2 /* NativeRemoteTerminal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeRemoteTerminal.swift; sourceTree = "<group>"; };
+		D5A5A8EF142373B346882AB4 /* terminal */ = {isa = PBXFileReference; lastKnownFileType = folder; name = terminal; path = ../public/terminal; sourceTree = SOURCE_ROOT; };
 		A511C0FFEE22222222222222 /* LifeReminderReplica.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LifeReminderReplica.swift; sourceTree = "<group>"; };
 		A11FEA480000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeFeatureWorkspace.swift; sourceTree = "<group>"; };
 		A11FEA470000000000000002 /* ScratchpadWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScratchpadWorkspace.swift; sourceTree = "<group>"; };
@@ -157,6 +168,9 @@
 		92BF81FE2FB7FD30E6747EA6 /* LifeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LifeViews.swift; sourceTree = "<group>"; };
 		A11FEA580000000000000002 /* LifeAskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LifeAskView.swift; sourceTree = "<group>"; };
 		A11FEA420000000000000002 /* LifeRemindersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LifeRemindersView.swift; sourceTree = "<group>"; };
+		A11FEA990000000000000002 /* LifeInstantMessagesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LifeInstantMessagesView.swift; sourceTree = "<group>"; };
+		A11FEA980000000000000002 /* NativeInstantMessageDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeInstantMessageDelivery.swift; sourceTree = "<group>"; };
+		A11FEA970000000000000002 /* instant-message.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = "instant-message.wav"; sourceTree = "<group>"; };
 		A11FEA430000000000000002 /* LifeHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LifeHomeView.swift; sourceTree = "<group>"; };
 		99814D317E2043305330CB8E /* ScheduleViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduleViews.swift; sourceTree = "<group>"; };
 		9A814582040CD2B969E3FED0 /* ChatViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViews.swift; sourceTree = "<group>"; };
@@ -232,6 +246,7 @@
 				C0A0C0A0C0A0C0A0C0A0C004 /* README.md */,
 				C0A0C0A0C0A0C0A0C0A0C002 /* CHANGELOG.md */,
 				C3669D14C35D62493F9512B7 /* Assets.xcassets */,
+				A11FEA970000000000000002 /* instant-message.wav */,
 				7DB8DB7C2A0FFB5C4A9E2425 /* Info.plist */,
 				1C48CE29E4E135EE62951B22 /* App */,
 				1F26A8704D8CDB03D5D3D4BB /* Features */,
@@ -248,6 +263,7 @@
 			isa = PBXGroup;
 			children = (
 				4FA0511E62085A38609D5D2C /* markdown */,
+				D5A5A8EF142373B346882AB4 /* terminal */,
 				9C9312C0FF80BE614739AEAC /* Proteus */,
 				5C6398D9D5D93C4A2C09CE1A /* ProteusTests */,
 				1E9395FBB4AAB39B4DC82C89 /* ProteusUITests */,
@@ -272,9 +288,18 @@
 				E6BC4CD9A1C7ED8F5942D310 /* Life */,
 				A11FEA470000000000000005 /* Scratchpad */,
 				672ADC7E38CBDD552A305AA9 /* Schedules */,
+				D5A5A8EF142373B346882AB5 /* Terminal */,
 				1DC312B4AA4C99ADAD887AD8 /* Workspaces */,
 			);
 			path = Features;
+			sourceTree = "<group>";
+		};
+		D5A5A8EF142373B346882AB5 /* Terminal */ = {
+			isa = PBXGroup;
+			children = (
+				D5A5A8EF142373B346882AB2 /* NativeRemoteTerminal.swift */,
+			);
+			path = Terminal;
 			sourceTree = "<group>";
 		};
 		BCD05CF6629E3FC9DA406502 /* Browser */ = {
@@ -332,6 +357,7 @@
 			isa = PBXGroup;
 			children = (
 				284BE80DCDBBFD7A264CF03C /* EngineRoomView.swift */,
+				D35C70110000000000000003 /* NativeRemoteDesktopView.swift */,
 				0E775F33FC902E4E594401A1 /* UsageViews.swift */,
 			);
 			path = Views;
@@ -352,6 +378,7 @@
 				92BF81FE2FB7FD30E6747EA6 /* LifeViews.swift */,
 				A11FEA580000000000000002 /* LifeAskView.swift */,
 				A11FEA420000000000000002 /* LifeRemindersView.swift */,
+				A11FEA990000000000000002 /* LifeInstantMessagesView.swift */,
 				A11FEA430000000000000002 /* LifeHomeView.swift */,
 				A11FEA450000000000000002 /* LifeHomeWorkspaceView.swift */,
 			);
@@ -430,6 +457,7 @@
 			isa = PBXGroup;
 			children = (
 				61F0564BC9EBE73040AC8CEB /* LifeStore.swift */,
+				A11FEA980000000000000002 /* NativeInstantMessageDelivery.swift */,
 				2B068C230D5ED165EE25D9DD /* RemoteCrypto.swift */,
 				9023FEA1077763EA7555C94D /* RemoteStore.swift */,
 			);
@@ -632,8 +660,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				D5382767A692259B940198E9 /* Assets.xcassets in Resources */,
+				D35C70110000000000000002 /* viewer.js in Resources */,
+				A11FEA970000000000000001 /* instant-message.wav in Resources */,
 				B2F241001122334455660011 /* browser-video-preload.cjs in Resources */,
 				398B9FDDC1D1B5A441D3E044 /* markdown in Resources */,
+				D5A5A8EF142373B346882AB3 /* terminal in Resources */,
 				C0A0C0A0C0A0C0A0C0A0C003 /* README.md in Resources */,
 				C0A0C0A0C0A0C0A0C0A0C001 /* CHANGELOG.md in Resources */,
 			);
@@ -664,6 +695,7 @@
 				B2F241001122334455660013 /* NativeAttachmentDelivery.swift in Sources */,
 				B2F241001122334455660019 /* NativeSharedDraftText.swift in Sources */,
 				B2F241001122334455660021 /* NativeAddressCompletion.swift in Sources */,
+				D5A5A8EF142373B346882AB1 /* NativeRemoteTerminal.swift in Sources */,
 				B9F241001122334455660001 /* NativeChromeHitTest.swift in Sources */,
 				B9F241001122334455660005 /* NativeCertificateInfo.swift in Sources */,
 				B9F241001122334455660007 /* NativeBrowserPageCache.swift in Sources */,
@@ -673,6 +705,7 @@
 				0251FE479F24F5A96EA70F96 /* RemoteStore.swift in Sources */,
 				AF0F1C0D85782B82FE42F56A /* TeamToolsView.swift in Sources */,
 				42B1CE228634AE5F8B512A86 /* EngineRoomView.swift in Sources */,
+				D35C70110000000000000001 /* NativeRemoteDesktopView.swift in Sources */,
 				5547E966924E34D2887095B3 /* NativeProjects.swift in Sources */,
 				5FD40E7880BD5ACA87A6D6E1 /* NativeProjectViews.swift in Sources */,
 				5AF04EA8A646DCCFDEEF17BA /* NativeShell.swift in Sources */,
@@ -684,9 +717,11 @@
 				1162CF50A47019EEE0F0B91C /* ScheduleViews.swift in Sources */,
 				30B1A0694148D8AA25AD8B3C /* UsageViews.swift in Sources */,
 				7022D275A902DE896A1918FC /* LifeStore.swift in Sources */,
+				A11FEA980000000000000001 /* NativeInstantMessageDelivery.swift in Sources */,
 				EFB5B876A5E8C0845798EFDB /* LifeViews.swift in Sources */,
 				A11FEA580000000000000001 /* LifeAskView.swift in Sources */,
 				A11FEA420000000000000001 /* LifeRemindersView.swift in Sources */,
+				A11FEA990000000000000001 /* LifeInstantMessagesView.swift in Sources */,
 				A11FEA480000000000000001 /* NativeFeatureWorkspace.swift in Sources */,
 				A11FEA440000000000000001 /* LifeReminderWorkspace.swift in Sources */,
 				A11FEA470000000000000001 /* ScratchpadWorkspace.swift in Sources */,
@@ -823,8 +858,8 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.2.49;
-				PROTEUS_RELEASE_DATE = "2026-11-30";
+				MARKETING_VERSION = 0.2.51;
+				PROTEUS_RELEASE_DATE = "2026-12-02";
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -923,8 +958,8 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.2.49;
-				PROTEUS_RELEASE_DATE = "2026-11-30";
+				MARKETING_VERSION = 0.2.51;
+				PROTEUS_RELEASE_DATE = "2026-12-02";
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

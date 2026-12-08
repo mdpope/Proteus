@@ -29,10 +29,14 @@ test('new provenance is readable by the old source validator and binds identity 
 });
 test('compatibility binds a candidate to the installed bundle and team, including legacy identities',()=>{
  for(const identifier of ['local.proteus.desktop','org.example.Proteus']){
-  const current={sourceFingerprint:'a',signing:{kind:'apple',identifier,team:'EXAMPLE'}};
-  assert.doesNotThrow(()=>compatible(current,{sourceFingerprint:'b',signing:{...current.signing}}));
-  assert.throws(()=>compatible(current,{sourceFingerprint:'b',signing:{...current.signing,identifier:'org.example.Other'}}),/signing identity/);
-  assert.throws(()=>compatible(current,{sourceFingerprint:'b',signing:{...current.signing,team:'DIFFERENT'}}),/signing identity/);
+  const designatedRequirement='identifier "'+identifier+'" and anchor apple generic and certificate leaf[subject.OU] = EXAMPLE';
+  const current={sourceFingerprint:'a',signing:{kind:'apple',identifier,team:'EXAMPLE'},designatedRequirement};
+  assert.doesNotThrow(()=>compatible(current,{sourceFingerprint:'b',signing:{...current.signing},designatedRequirement}));
+  assert.throws(()=>compatible(current,{sourceFingerprint:'b',signing:{...current.signing,identifier:'org.example.Other'},designatedRequirement}),/signing identity/);
+  assert.throws(()=>compatible(current,{sourceFingerprint:'b',signing:{...current.signing,team:'DIFFERENT'},designatedRequirement}),/signing identity/);
+  // Same team and bundle but a different requirement (for example Apple Development) would drop macOS privacy grants.
+  assert.throws(()=>compatible(current,{sourceFingerprint:'b',signing:{...current.signing},designatedRequirement:designatedRequirement+' and certificate 1[field.1.2.840.113635.100.6.2.6]'}),/designated signing requirement/);
+  assert.throws(()=>compatible({...current,designatedRequirement:undefined},{sourceFingerprint:'b',signing:{...current.signing},designatedRequirement}),/designated signing requirement/);
  }
 });
 test('the production package inspector accepts v2 and verifies actual runtime bytes',t=>{

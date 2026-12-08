@@ -6,10 +6,12 @@ use App\Http\Controllers\FuelController;
 use App\Http\Controllers\GarageController;
 use App\Http\Controllers\LifeApiController;
 use App\Http\Controllers\NutritionController;
+use App\Http\Controllers\RelayAdmissionController;
 use App\Http\Controllers\RemoteController;
 use App\Http\Controllers\RemoteDestinationController;
 use App\Http\Controllers\SecurityController;
 use App\Http\Controllers\SetupController;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 Route::redirect('/', '/home');
@@ -39,6 +41,12 @@ Route::middleware(['auth', 'strong'])->group(function () {
     Route::prefix('/app-api')->middleware('throttle:120,1')->group(__DIR__.'/app.php');
     Route::view('/team', 'team')->name('team');
     Route::view('/life', 'life-overview')->name('life.overview');
+    Route::view('/life/features', 'life-features')->name('life.features');
+    Route::get('/instant-messages', function () {
+        return request()->user()->instantMessagesEnabled()
+            ? response()->view('instant-messages')->header('Cache-Control', 'private, no-store')
+            : redirect()->route('life.features');
+    })->name('instant-messages');
     Route::view('/life/ask', 'life-ask')->name('life.ask');
     Route::view('/life/reminders', 'life-reminders')->name('life.reminders');
     Route::view('/scratchpad', 'scratchpad')->name('scratchpad');
@@ -49,11 +57,22 @@ Route::middleware(['auth', 'strong'])->group(function () {
     Route::post('/life/api/action', [LifeApiController::class, 'action'])->middleware('throttle:60,1');
     Route::view('/browser-home', 'browser-home')->name('browser-home');
     Route::view('/engine-room', 'engine-room')->name('engine-room');
-    Route::get('/remote', [RemoteController::class, 'index'])->name('remote');
+    Route::get('/remote', function (Request $request, RemoteController $remote) {
+        if ($request->query('view') === 'instant-messages') {
+            if ($request->hasAny(['invite', 'groupInvite'])) {
+                return redirect()->route('life.features', $request->only(['account', 'invite', 'groupInvite', 'inviteId']));
+            }
+
+            return redirect()->route('instant-messages', $request->only(['account', 'conversation', 'message', 'parent']));
+        }
+
+        return $remote->index($request);
+    })->name('remote');
     Route::get('/remote/preview-shell', fn () => response()->view('preview-shell')
         ->header('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'none'; connect-src 'none'; img-src data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
         ->header('Cache-Control', 'no-store, private'))->name('remote.preview-shell');
     Route::get('/remote/session', [RemoteController::class, 'session'])->name('remote.session')->middleware('throttle:120,1');
+    Route::get('/remote/relay-grant', [RelayAdmissionController::class, 'browser'])->middleware('throttle:120,1');
     Route::prefix('/remote/destinations')->middleware('throttle:60,1')->group(function () {
         Route::get('/', [RemoteDestinationController::class, 'index'])->name('remote.destinations');
         Route::post('/', [RemoteDestinationController::class, 'store']);

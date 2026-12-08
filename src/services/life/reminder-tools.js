@@ -15,7 +15,9 @@ export function reminderTools(handle,runId){
     }},
     query:{type:'object',properties:{
      listId:{type:'string'},workspaceId:{type:'string'},projectId:{type:'string'},search:{type:'string'},completed:{type:'string',enum:['all','open','completed']},
-     sort:{type:'string',enum:['due','created','list','title']},page:{type:'integer'},since:{type:'integer'},deleted:{type:'boolean'}
+     sort:{type:'string',enum:['due','created','list','title']},direction:{type:'string',enum:['asc','desc']},
+     statuses:{type:'array',maxItems:3,uniqueItems:true,items:{type:'string',enum:['open','completed','deleted']}},
+     page:{type:'integer'},since:{type:'integer'},deleted:{type:'boolean'}
     }}
    },
    required:['action'],additionalProperties:false

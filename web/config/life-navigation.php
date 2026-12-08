@@ -2,6 +2,7 @@
 
 return [
     'overview' => ['label' => 'Overview', 'route' => 'life.overview'],
+    'features' => ['label' => 'Features', 'route' => 'life.features'],
     'ask' => ['label' => 'Ask', 'route' => 'life.ask'],
     'home' => ['label' => 'Smart Home', 'route' => 'life.home'],
     'nutrition' => ['label' => 'Nutrition', 'route' => 'nutrition'],

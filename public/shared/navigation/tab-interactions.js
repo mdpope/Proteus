@@ -4,9 +4,9 @@ export function resetTabReveals(){
   for(const record of revealedStrips.values()){cancelAnimationFrame(record.frame);clearTimeout(record.expiry);record.resize?.disconnect();}
   revealedStrips.clear();
 }
-export function revealWholeTab(list,node){
+export function revealWholeTab(list,node,margin=8){
   if(!list?.isConnected||!node?.isConnected)return;
-  const bounds=list.getBoundingClientRect(),rect=node.getBoundingClientRect(),margin=8;
+  const bounds=list.getBoundingClientRect(),rect=node.getBoundingClientRect();
   if(rect.width>bounds.width-margin*2){list.scrollLeft+=rect.left-bounds.left;return;}
   if(rect.left<bounds.left+margin)list.scrollLeft-=bounds.left+margin-rect.left;
   else if(rect.right>bounds.right-margin)list.scrollLeft+=rect.right-bounds.right+margin;
@@ -70,7 +70,7 @@ export function bindTabEdges(list) {
 }
 
 // Reordering never moves a tab across its parent or over a fixed workspace tab.
-export function bindTabReorder(list, selector, getId, move) {
+export function bindTabReorder(list, selector, getId, move, {start,finish}={}) {
   if (!list) return;
   let dragged = null;
   const nodes = () => [...list.querySelectorAll(selector)];
@@ -81,9 +81,11 @@ export function bindTabReorder(list, selector, getId, move) {
       dragged = getId(node); node.classList.add('dragging');
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData('text/plain', dragged);
+      start?.(dragged,event.dataTransfer);
     });
     node.addEventListener('dragend', () => {
       dragged = null;
+      finish?.();
       for (const item of nodes()) item.classList.remove('dragging', 'drop-before', 'drop-after');
     });
     node.addEventListener('dragover', event => {

@@ -10,10 +10,15 @@ import {publicAssets} from '../src/shared/public-assets.js';
 const root=path.resolve(import.meta.dirname,'..'),home=fs.mkdtempSync(path.join(os.tmpdir(),'proteus-reminders-ui-'));
 const html=`<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/life.css"><main id="main"></main><script type="module">
 import {mountReminders} from '/features/tools/life-reminders.js';
+import {matchesReminderStatus,sortReminders} from '/models/reminder-replica.js';
 window.rows=[];window.calls=[];window.current=true;window.fail=true;let importFail=true;const results=new Map();
 window.view=mountReminders(document.querySelector('main'),{
  isCurrent:()=>current,
- read:async query=>({record:query.id?rows.find(row=>row.id===query.id):undefined,inboxId:'inbox',timeZone:'America/Denver',lists:[{id:'inbox',name:'Inbox'}],items:rows.filter(x=>!!x.deletedAt===!!query.deleted).filter(x=>query.completed==='all'||(query.completed==='completed'?x.completedAt:!x.completedAt)),page:1,total:rows.filter(x=>!!x.deletedAt===!!query.deleted&&(query.completed==='all'||(query.completed==='completed'?x.completedAt:!x.completedAt))).length}),
+ read:async query=>{
+  const lists=[{id:'inbox',name:'Inbox'}],page=query.page||1;
+  const found=sortReminders(rows.filter(row=>matchesReminderStatus(row,query)&&(!query.listId||query.listId===row.listId)),lists,query);
+  return {record:query.id?rows.find(row=>row.id===query.id):undefined,inboxId:'inbox',timeZone:'America/Denver',lists,items:found.slice((page-1)*100,page*100),page,total:found.length};
+ },
  write:async(action,input,id)=>{
    calls.push({action,input,id});
    if(action==='import.preview')return {digest:'fixture',createdLists:1,createdItems:1,lists:[{source:'Work',destination:'Work',open:0,completed:1,skipped:0,withExtras:0,timed:0}]};
@@ -59,7 +64,7 @@ try{
  await page.locator('.reminder-main').getByRole('button',{name:'Water plants',exact:true}).waitFor();
  let state=await page.evaluate(()=>({rows,calls}));assert.equal(state.rows.length,1);assert.equal(state.calls[0].id,state.calls[1].id);assert.equal(state.rows[0].dueAt,null);assert.equal(state.rows[0].dueDate,'2026-11-14');
  const writesBeforeCard=await page.evaluate(()=>calls.length);await page.locator('.reminder-card').first().click({position:{x:250,y:65}});assert.equal(await page.evaluate(()=>calls.length),writesBeforeCard,'Whole-card selection does not complete it');
- await page.locator('[name=dueKind]').selectOption('datetime');await page.getByRole('button',{name:'Choose date and time',exact:true}).click();await page.getByRole('button',{name:'2026-11-14',exact:true}).click();await page.getByLabel('Hour',{exact:true}).fill('9');await page.getByLabel('Minute',{exact:true}).fill('0');await page.getByRole('button',{name:'PM',exact:true}).click();assert.match(await page.getByLabel('Date and time',{exact:true}).inputValue(),/T21:00$/);await page.getByLabel('Hour',{exact:true}).fill('12');assert.match(await page.getByLabel('Date and time',{exact:true}).inputValue(),/T12:00$/);await page.getByRole('button',{name:'AM',exact:true}).click();assert.match(await page.getByLabel('Date and time',{exact:true}).inputValue(),/T00:00$/);await page.getByLabel('Hour',{exact:true}).fill('9');for(const preset of ['emerald-canopy','daylight','custom']){await page.evaluate(async name=>{const {applyPalette,palettePresets}=await import('/shared/ui/palette.js');const colors=name==='custom'?{...palettePresets.daylight.colors,panel:'#eee1f4',accent:'#7d268a',input:'#fbf5ff'}:palettePresets[name].colors;applyPalette({version:1,name,colors,brightness:0,saturation:0});},preset);const colors=await page.locator('.proteus-date-picker').evaluate(node=>{const probe=document.createElement('span');probe.style.background='var(--proteus-panel)';node.append(probe);const expected=getComputedStyle(probe).backgroundColor;probe.remove();return {actual:getComputedStyle(node).backgroundColor,expected};});assert.equal(colors.actual,colors.expected,preset+' picker follows palette');await page.screenshot({path:root+'/.runtime-tests/reminder-calendar-'+preset+'.png'});}
+ await page.locator('[name=dueKind]').selectOption('datetime');await page.getByLabel('Date and time',{exact:true}).fill('2026-11-14T09:00');await page.getByRole('button',{name:'Choose date and time',exact:true}).click();await page.getByRole('button',{name:'2026-11-14',exact:true}).click();await page.getByLabel('Hour',{exact:true}).fill('9');await page.getByLabel('Minute',{exact:true}).fill('0');await page.getByRole('button',{name:'PM',exact:true}).click();assert.match(await page.getByLabel('Date and time',{exact:true}).inputValue(),/T21:00$/);await page.getByLabel('Hour',{exact:true}).fill('12');assert.match(await page.getByLabel('Date and time',{exact:true}).inputValue(),/T12:00$/);await page.getByRole('button',{name:'AM',exact:true}).click();assert.match(await page.getByLabel('Date and time',{exact:true}).inputValue(),/T00:00$/);await page.getByLabel('Hour',{exact:true}).fill('9');for(const preset of ['emerald-canopy','daylight','custom']){await page.evaluate(async name=>{const {applyPalette,palettePresets}=await import('/shared/ui/palette.js');const colors=name==='custom'?{...palettePresets.daylight.colors,panel:'#eee1f4',accent:'#7d268a',input:'#fbf5ff'}:palettePresets[name].colors;applyPalette({version:1,name,colors,brightness:0,saturation:0});},preset);const colors=await page.locator('.proteus-date-picker').evaluate(node=>{const probe=document.createElement('span');probe.style.background='var(--proteus-panel)';node.append(probe);const expected=getComputedStyle(probe).backgroundColor;probe.remove();return {actual:getComputedStyle(node).backgroundColor,expected};});assert.equal(colors.actual,colors.expected,preset+' picker follows palette');await page.screenshot({path:root+'/.runtime-tests/reminder-calendar-'+preset+'.png'});}
  await page.evaluate(async()=>{const {applyPalette,presetPalette}=await import('/shared/ui/palette.js');applyPalette(presetPalette('emerald-canopy'));});await page.getByRole('button',{name:'Done',exact:true}).click();assert.equal(await page.getByLabel('Date and time',{exact:true}).inputValue(),'2026-11-14T09:00');
  await page.getByRole('button',{name:'Save',exact:true}).click();await page.locator('.reminder-detail').getByRole('button',{name:'Complete',exact:true}).waitFor();
  state=await page.evaluate(()=>({rows,calls}));assert.equal(state.rows[0].dueAt,'2026-11-14T16:00:00+00:00');assert.equal(state.calls.at(-1).input.expectedRevision,1);
@@ -84,6 +89,19 @@ try{
  assert.equal(await page.getByLabel('Title',{exact:true}).inputValue(),'Water plants');
  const beforeClose=await page.evaluate(()=>calls.length);await page.getByRole('button',{name:'Close Water plants',exact:true}).click();assert.equal(await page.evaluate(()=>calls.length),beforeClose,'Closing a reminder tab does not mutate the reminder');
  await page.getByRole('navigation',{name:'Reminder tabs'}).getByRole('button',{name:'Draft remains',exact:true}).click();
- await page.evaluate(()=>{current=false;});await page.getByRole('button',{name:'Save',exact:true}).click();assert.equal(await page.evaluate(()=>rows.length),2);
+ const countBeforeSeed=await page.evaluate(()=>rows.length);
+ await page.evaluate(()=>{for(let index=0;index<225;index++)rows.push({id:'batch-'+index,title:'Batch '+index,listId:'inbox',revision:1,dueKind:'none',createdAt:new Date(Date.UTC(2026,0,index+1)).toISOString()});});
+ await page.getByRole('button',{name:'Refresh reminders',exact:true}).click();
+ await page.waitForFunction(()=>document.querySelectorAll('[data-card]').length===100);
+ const scrollEnd=()=>page.locator('.reminder-main').evaluate(node=>node.scrollTop=node.scrollHeight);
+ await scrollEnd();await page.waitForFunction(()=>document.querySelectorAll('[data-card]').length===200);
+ await scrollEnd();await page.waitForFunction(()=>document.querySelectorAll('[data-card]').length>200);
+ assert.equal(await page.getByLabel('Title',{exact:true}).inputValue(),'Draft remains');
+ await page.locator('[data-filter=sort]').selectOption('created');
+ assert.equal(await page.locator('[data-filter=direction]').inputValue(),'desc');
+ await page.waitForFunction(()=>document.querySelector('[data-card] [data-edit]')?.textContent==='Batch 224');
+ await page.locator('[data-filter=direction]').selectOption('asc');
+ await page.waitForFunction(()=>document.querySelector('[data-card] [data-edit]')?.textContent!=='Batch 224');
+ await page.evaluate(()=>{current=false;});await page.getByRole('button',{name:'Save',exact:true}).click();assert.equal(await page.evaluate(()=>rows.length),countBeforeSeed+225);
  assert.deepEqual(errors,[]);console.log(JSON.stringify({passed:true,checks:['selected account and lists only','preview before import','lost import response retries same operation','lost save response retries same operation','date-only','timed timezone','revision edit','complete/filter','draft refresh','account switch stops save']}));
 }finally{await closeTestElectron(app);server.closeAllConnections();await new Promise(resolve=>server.close(resolve));fs.rmSync(home,{recursive:true,force:true});}

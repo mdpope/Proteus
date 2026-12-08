@@ -12,10 +12,12 @@ private struct NativeOpenFeatureResourceKey: EnvironmentKey { static let default
 /// A workspace or project page opens a scratch as one of its own tabs instead of a nested strip.
 private struct NativeOpenScratchTabKey: EnvironmentKey { static let defaultValue: ((JSON) -> Void)? = nil }
 private struct NativeOpenFileLocationKey: EnvironmentKey { static let defaultValue: ((JSON, String) -> Void)? = nil }
+private struct NativeOpenWorkspaceFileKey: EnvironmentKey { static let defaultValue: ((JSON, String) -> Void)? = nil }
 extension EnvironmentValues {
     var nativeOpenFeatureResource: ((JSON) -> Void)? { get { self[NativeOpenFeatureResourceKey.self] } set { self[NativeOpenFeatureResourceKey.self] = newValue } }
     var nativeOpenScratchTab: ((JSON) -> Void)? { get { self[NativeOpenScratchTabKey.self] } set { self[NativeOpenScratchTabKey.self] = newValue } }
     var nativeOpenFileLocation: ((JSON, String) -> Void)? { get { self[NativeOpenFileLocationKey.self] } set { self[NativeOpenFileLocationKey.self] = newValue } }
+    var nativeOpenWorkspaceFile: ((JSON, String) -> Void)? { get { self[NativeOpenWorkspaceFileKey.self] } set { self[NativeOpenWorkspaceFileKey.self] = newValue } }
 }
 private struct NativeOpenChatSetupKey: EnvironmentKey {
     static let defaultValue: ((NativeChatSetup) -> Void)? = nil
@@ -40,12 +42,55 @@ enum NativeTheme {
     static var line: Color { NativePalette.shared.color("border") }
     static var tabBackground: Color { NativePalette.shared.color("tab") }
     static var tabText: Color { NativePalette.shared.color("tabText") }
+    static var tabTitle: Color { NativePalette.shared.color("selectedText") }
+    /// Secondary text. Use instead of the system `.secondary`, which is neutral gray and ignores the palette.
+    static var muted: Color { NativePalette.shared.color("muted") }
+    static var control: Color { NativePalette.shared.color("control") }
+    static var input: Color { NativePalette.shared.color("input") }
 }
 
+private struct NativeLandscapePageInsetsKey: EnvironmentKey {
+    static let defaultValue = EdgeInsets()
+}
+extension EnvironmentValues {
+    var nativeLandscapePageInsets: EdgeInsets {
+        get { self[NativeLandscapePageInsetsKey.self] }
+        set { self[NativeLandscapePageInsetsKey.self] = newValue }
+    }
+}
+private struct NativeLandscapePageSides: ViewModifier {
+    @Environment(\.nativeLandscapePageInsets) private var insets
+    func body(content: Content) -> some View {
+        content.padding(.leading, insets.leading).padding(.trailing, insets.trailing)
+    }
+}
+private struct NativeLandscapeEdgeToEdge: ViewModifier {
+    @Environment(\.nativeLandscapePageInsets) private var insets
+    func body(content: Content) -> some View {
+        content.ignoresSafeArea(.container, edges: insets.leading > 0 || insets.trailing > 0 ? .horizontal : [])
+    }
+}
 extension View {
-    func nativeTabBar() -> some View { frame(height: 44).font(.system(size: 14, weight: .medium)).foregroundStyle(NativeTheme.tabText).background(NativeTheme.tabBackground) }
+    func nativeLandscapePageSides() -> some View { modifier(NativeLandscapePageSides()) }
+    func nativeLandscapeEdgeToEdge() -> some View { modifier(NativeLandscapeEdgeToEdge()) }
+    func nativeTabBar() -> some View {
+        frame(height: 44).font(.system(size: 14, weight: .medium))
+            .foregroundStyle(NativeTheme.tabText).background(NativeTheme.tabBackground)
+    }
 }
 enum NativeTabSymbol {
+    static let remoteDesktop = "remote-desktop"
+
+    static func image(_ symbol: String, size: CGFloat = 16) -> some View {
+        Group {
+            if symbol == remoteDesktop {
+                Image("RemoteDesktop").renderingMode(.template).resizable().scaledToFit().frame(width: size, height: size)
+            } else {
+                Image(systemName: symbol)
+            }
+        }.foregroundStyle(NativeTheme.accent)
+    }
+
     static func name(kind: String, chatType: String = "", mediaType: String = "") -> String {
         switch kind {
         case "chat-setup": return "square.and.pencil"
@@ -55,9 +100,11 @@ enum NativeTabSymbol {
         case "browser": return "globe"
         case "scratch": return "note.text"
         case "reminder": return "checklist"
+        case "instant-message": return "bubble.left.and.bubble.right"
         case "files": return "folder"
         case "standup": return "person.3"
         case "terminal": return "terminal"
+        case "remote-desktop": return remoteDesktop
         case "document", "workspace-file": return mediaType == "text/html" ? "doc.richtext" : "doc.text"
         case "live": return "rectangle.on.rectangle"
         default: return "square"
@@ -71,8 +118,8 @@ struct NativeContentTabLabel: View {
     var body: some View {
         HStack(spacing: 6) {
             if let icon { Image(uiImage: icon).resizable().scaledToFit().frame(width: 18, height: 18).accessibilityIdentifier("native-tab-favicon") }
-            else { Image(systemName: symbol).accessibilityHidden(false).accessibilityIdentifier("native-tab-icon-" + symbol) }
-            Text(title).lineLimit(1)
+            else { NativeTabSymbol.image(symbol).accessibilityHidden(false).accessibilityIdentifier("native-tab-icon-" + symbol) }
+            Text(title).lineLimit(1).foregroundStyle(NativeTheme.tabTitle)
         }.accessibilityLabel(title).help(title)
     }
 }
@@ -428,10 +475,10 @@ enum NativeNavigationCounts {
 }
 
 private enum NativeArea: String, CaseIterable, Identifiable {
-    case home = "Home", workspaces = "Workspaces", schedules = "Schedules", chats = "Chats", internet = "Internet Searches", attention = "Needs Attention", reminders = "Reminders", scratchpad = "Scratchpad", life = "Life", team = "Team", engine = "Engine Room"
+    case home = "Home", workspaces = "Workspaces", schedules = "Schedules", chats = "Chats", internet = "Internet Searches", attention = "Needs Attention", reminders = "Reminders", instantMessages = "Instant Messages", scratchpad = "Scratchpad", life = "Life", team = "Team", engine = "Engine Room"
     var id: String { rawValue }
     var sidebarTitle: String { NativeDesignPreview.enabled && self == .team ? "Team Tools" : rawValue }
-    var icon: String { switch self { case .home: "house"; case .workspaces: "square.grid.2x2"; case .schedules: "calendar"; case .chats: "bubble.left.and.bubble.right"; case .internet: "magnifyingglass"; case .attention: "exclamationmark"; case .reminders: "checklist"; case .scratchpad: "note.text"; case .life: "heart"; case .team: "list.bullet.rectangle"; case .engine: "gearshape" } }
+    var icon: String { switch self { case .home: "house"; case .workspaces: "square.grid.2x2"; case .schedules: "calendar"; case .chats: "bubble.left.and.bubble.right"; case .internet: "magnifyingglass"; case .attention: "exclamationmark"; case .reminders: "checklist"; case .instantMessages: "bubble.left.and.bubble.right"; case .scratchpad: "note.text"; case .life: "heart"; case .team: "list.bullet.rectangle"; case .engine: "gearshape" } }
 }
 struct NotificationChatRequest: Equatable {
     let token = UUID()
@@ -448,6 +495,7 @@ struct NativeShell: View {
     @EnvironmentObject var life: LifeStore
     @EnvironmentObject var shared: SharedAppStore
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @State private var area: NativeArea = .home
     @StateObject private var phoneChrome = NativePhoneChrome()
     @StateObject private var mainOverviewChrome = NativePhoneChrome()
@@ -458,6 +506,11 @@ struct NativeShell: View {
     @State private var hoverTask: Task<Void, Never>?
     @State private var hover = false
     @State private var opened: [NativeContentTab] = []
+    @State private var remoteDesktopSessions = NativeRemoteDesktopSessions()
+    private var remoteDesktops: [String: NativeRemoteDesktopTab] {
+        get { remoteDesktopSessions.tabs }
+        nonmutating set { remoteDesktopSessions.tabs = newValue }
+    }
     @State private var reorderMainTabs = false
     @State private var selectedTab: String?
     @State private var restoredSelection: String?
@@ -466,8 +519,11 @@ struct NativeShell: View {
     @State private var notificationRoutingTask: Task<Void, Never>?
     @State private var notificationChatRequest: NotificationChatRequest?
     @State private var notificationScheduleTarget: NotificationScheduleTarget?
+    @State private var instantMessageDestination:NativeIMDestination?
+    @State private var instantMessageInvitations=false
     @State private var shellRename: AggregateChat?
     @State private var browserTabDialog: NativeBrowserTabDialog?
+    @State private var terminalPickerHost: String?
     @State private var shellDelete: AggregateChat?
     @State private var enginePage = "Overview"
     @AppStorage("lifeEnabled") private var lifeEnabled = false
@@ -479,7 +535,7 @@ struct NativeShell: View {
         // loading, refreshing or briefly unavailable must not make the item flicker away.
         (life.profile["sections"].array.isEmpty || life.profile["sections"].array.contains(.string("reminders")) || ProcessInfo.processInfo.arguments.contains("--synthetic-life"))
     }
-    private var visibleAreas: [NativeArea] { NativeArea.allCases.filter { $0 != .reminders || remindersVisible } }
+    private var visibleAreas: [NativeArea] { NativeArea.allCases.filter { ($0 != .reminders || remindersVisible) && ($0 != .instantMessages || (lifeEnabled && life.instantMessagesSettings["available"].bool && life.instantMessagesSettings["enabled"].bool)) } }
     private var tablet: Bool { (sizeClass == .regular || UIDevice.current.userInterfaceIdiom == .pad) && !NativePhonePreview.enabled }
     private var tabAccent: Color { NativeTheme.accent }
     private func count(for item: NativeArea) -> Int? {
@@ -536,6 +592,7 @@ struct NativeShell: View {
             .filter { seen.insert($0.id).inserted }
     }
     private func title(for tab: NativeContentTab) -> String {
+        if tab.kind == "instant-message" { return "Instant Messages" }
         if tab.kind == "browser" { return shared.browserTabs.first(where: { $0.id == tab.id }).map { shared.browserLabel($0) } ?? tab.title }
         if tab.kind == "workspace", let hostID = tab.hostID, let remote = destinations.remote(for: hostID) {
             let id = String(tab.id.dropFirst("workspace:\(hostID):".count))
@@ -549,7 +606,7 @@ struct NativeShell: View {
         return tab.title
     }
     private var usesFeatureStrip: Bool {
-        selectedTab == nil && [.reminders, .scratchpad, .chats, .internet, .attention, .team, .schedules].contains(area)
+        selectedTab == nil && [.reminders, .instantMessages, .scratchpad, .chats, .internet, .attention, .team, .schedules].contains(area)
     }
     @State private var chatIndexTitle = "Chats"
     private var shellLayout: some View {
@@ -588,7 +645,7 @@ struct NativeShell: View {
                     AggregateChatsView(notificationRequest: notificationChatRequest, onNotificationConsumed: { notificationChatRequest = nil }).tabItem { Label("Chats", systemImage: "bubble.left.and.bubble.right") }.badge(count(for: .chats) ?? 0).tag(NativeArea.chats)
                     Group { if lifeEnabled || ProcessInfo.processInfo.arguments.contains("--synthetic-life") { LifeRootView() } else { NavigationStack { NativeSetupView() } } }.tabItem { Label("Life", systemImage: NativeArea.life.icon) }.tag(NativeArea.life)
                     TeamToolsView().tabItem { Label("Team", systemImage: NativeArea.team.icon) }.tag(NativeArea.team)
-                    EngineRoomView(page: $enginePage).tabItem { Label("Engine Room", systemImage: NativeArea.engine.icon) }.tag(NativeArea.engine)
+                    EngineRoomView(page: $enginePage, openRemoteDesktop: { openRemoteDesktop(replacing: nil) }).tabItem { Label("Engine Room", systemImage: NativeArea.engine.icon) }.tag(NativeArea.engine)
                 }
             }
         }
@@ -610,19 +667,21 @@ struct NativeShell: View {
         .overlay(alignment: .bottom) { NativeNoticeBanner().padding(.bottom, 8) }
         .background(NativeTheme.background)
         .environmentObject(phoneChrome)
+        .environment(remoteDesktopSessions)
         .toolbarBackground(NativeTheme.rail, for: .navigationBar, .tabBar)
         .toolbarBackground(.visible, for: .navigationBar, .tabBar)
         .environment(\.nativeOpenChatSetup, openChatSetup)
         .environment(\.nativeSelectResource, openMainResource)
         .environment(\.nativeOpenFileLocation, openFileLocation)
+        .environment(\.nativeOpenWorkspaceFile, openWorkspaceFile)
         .onChange(of: shared.linkChatDraft?.id) { _, _ in
             guard let draft = shared.linkChatDraft, let remote = destinations.remote(for: draft.hostID) else { return }
             let setup = NativeChatSetup(hostID: draft.hostID)
             if let form = remote.drafts["new-chat"] { remote.setDraft(setup.draftKey, form) }
             openChatSetup(setup); shared.linkChatDraft = nil
         }
-        .sheet(item: $shared.exportFile) { file in BrowserFileExport(file: file) { shared.exportFile = nil }.onDisappear { file.cleanup() } }
-        .sheet(item: $notificationScheduleTarget) { target in
+        .nativeSheet(item: $shared.exportFile) { file in BrowserFileExport(file: file) { shared.exportFile = nil }.onDisappear { file.cleanup() } }
+        .nativeSheet(item: $notificationScheduleTarget) { target in
             if let remote = destinations.remote(for: target.hostID) {
                 NavigationStack {
                     ScheduleView(id: target.scheduleID) { runID in
@@ -635,13 +694,18 @@ struct NativeShell: View {
             }
         }
         .environment(\.nativeBrowserTabDialog, { browserTabDialog = $0 })
-        .sheet(item: $browserTabDialog) { request in
+        .nativeSheet(item: $browserTabDialog) { request in
             switch request.action {
             case .rename: NativeBrowserRenameView(tab: request.tab)
             case .move, .copy: NativeBrowserTransferView(tab: request.tab, copy: request.action == .copy)
             }
         }
-        .sheet(item: $shellRename) { entry in if let remote = destinations.remote(for: entry.hostID) { NativeChatRenameView(run: entry.run).environment(remote) } }
+        .nativeSheet(isPresented: Binding(get: { terminalPickerHost != nil }, set: { if !$0 { terminalPickerHost = nil } })) {
+            if let host = terminalPickerHost, let owner = destinations.remote(for: host) {
+                NativeTerminalPicker(owner: owner) { addTerminal($0, host: host) }
+            }
+        }
+        .nativeSheet(item: $shellRename) { entry in if let remote = destinations.remote(for: entry.hostID) { NativeChatRenameView(run: entry.run).environment(remote) } }
         .confirmationDialog("Delete this chat?", isPresented: Binding(get: { shellDelete != nil }, set: { if !$0 { shellDelete = nil } })) {
             Button("Delete chat", role: .destructive) { if let entry = shellDelete { Task { do { try await destinations.remote(for: entry.hostID)?.deleteChat(entry.run["id"].string) } catch { destinations.error = error.localizedDescription } } }; shellDelete = nil }
             Button("Cancel", role: .cancel) { shellDelete = nil }
@@ -679,7 +743,7 @@ struct NativeShell: View {
                 phoneChrome.revealTab(request.tabID, in: "main")
             }
         }
-        .sheet(isPresented: $reorderMainTabs) { NativeTabReorderSheet(items: opened.map { (id: $0.id, title: title(for: $0)) }) { ids in let current = opened; opened = ids.compactMap { id in current.first { $0.id == id } } + current.filter { !ids.contains($0.id) } } }
+        .nativeSheet(isPresented: $reorderMainTabs) { NativeTabReorderSheet(items: opened.map { (id: $0.id, title: title(for: $0)) }) { ids in let current = opened; opened = ids.compactMap { id in current.first { $0.id == id } } + current.filter { !ids.contains($0.id) } } }
         .onChange(of: shared.browserTabs.map(NativeBrowserMembership.init)) { previous, tabs in
             let currentIDs = Set(tabs.map(\.id))
             let removed = Set(previous.lazy.filter { !currentIDs.contains($0.id) }.map(\.id))
@@ -732,14 +796,18 @@ struct NativeShell: View {
             selectedTab = nil; enginePage = "Connections"; area = .engine
             phoneChrome.drawer = false
         }
-        .onChange(of: life.accountIdentity) { _, identity in guard shared.startupCachesReady else { return }; MessageSpeech.shared.stop(); saveNavigation(); shared.reset(for: identity); if NativeDesignPreview.enabled { phoneChrome.reset(); phoneChrome.cacheNamespace = identity }; restoreNavigation() }
+        .onChange(of: life.accountIdentity) { _, identity in
+            remoteDesktops.values.forEach { $0.invalidate() }; remoteDesktops.removeAll()
+            guard shared.startupCachesReady else { return }; MessageSpeech.shared.stop(); saveNavigation(); shared.reset(for: identity); if NativeDesignPreview.enabled { phoneChrome.reset(); phoneChrome.cacheNamespace = identity }; restoreNavigation() }
         .onChange(of: destinations.selectedID) { _, _ in MessageSpeech.shared.stop() }
-        .task(id: destinations.selectedID) {
+        .task(id: (destinations.selectedID ?? "") + "|" + String(describing: scenePhase)) {
             await shared.restoreStartupCaches()
+            // Foreground only: an inactive or backgrounded app has nothing to show for this work.
+            guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 if let remote = destinations.selected { await shared.refreshMainBrowserTabs(remote) }
                 migrateAssociatedChatTabs()
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .seconds(6))
             }
         }
         .onChange(of: notifications.route) { _, route in
@@ -749,10 +817,14 @@ struct NativeShell: View {
             notificationRoutingTask = Task { await openNotification(route) }
         }
         .task { await shared.restoreStartupCaches(); await shared.performPendingOwnerProjectResets(using: destinations) }
+        .task(id: life.accountIdentity) { await life.refreshInstantMessagesSettings() }
+        .task(id:life.accountIdentity+"|"+String(lifeEnabled)+"|"+String(life.instantMessagesSettings["enabled"].bool)+"|"+String(life.instantMessagesSettings["available"].bool)+"|"+String(describing:scenePhase)) { if lifeEnabled && scenePhase == .active && life.instantMessagesSettings["enabled"].bool && life.instantMessagesSettings["available"].bool { await NativeInstantMessageDelivery.run(life:life) } }
+        .nativeSheet(isPresented:$instantMessageInvitations) { NavigationStack { LifeAccountView() } }
         .task {
             await shared.restoreStartupCaches()
             phoneChrome.newMainChat = { internet in openChatSetup(NativeChatSetup(hostID: destinations.selectedID ?? "", internet: internet)) }
             phoneChrome.newMainResource = { kind in Task { await openStandaloneResource(kind) } }
+            phoneChrome.newRemoteDesktop = { id in openRemoteDesktop(replacing: id) }
             phoneChrome.showTabs = { openPhoneOverview() }
             phoneChrome.captureBrowserOverview = { [weak shared] id in shared?.browserOverviewSnapshot(id) }
             phoneChrome.activateArea = { name in if let item = NativeArea(rawValue: name) { selectedTab = nil; area = item } }
@@ -763,12 +835,24 @@ struct NativeShell: View {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--synthetic-browser-conflict") { shared.replayBrowserConflictFixture() }
             if ProcessInfo.processInfo.arguments.contains("--synthetic-nav-counts") { return }
+            #if targetEnvironment(simulator)
+            if Bundle.main.bundleIdentifier == "org.proteusapp.proteus.mobile-tests",
+               ProcessInfo.processInfo.arguments.contains("--synthetic-remote-desktop"),
+               ProcessInfo.processInfo.arguments.contains("--show-remote-desktop-demo") {
+                openRemoteDesktop(replacing: nil)
+                if let selectedTab, let demo = remoteDesktops[selectedTab] {
+                    await demo.load(life: life)
+                    if let computer = demo.computers.first { await demo.connect(computer, life: life) }
+                }
+            }
+            #endif
             #endif
             if let route = notifications.route { notifications.route = nil; await openNotification(route) }
             await shared.refresh(life)
             await notifications.syncSubscription()
             while !Task.isCancelled {
-                for destination in destinations.destinations {
+                // Skip the sweep while inactive; the next foreground pass catches up immediately.
+                for destination in destinations.destinations where scenePhase == .active {
                     if let remote = destinations.remote(for: destination.id), remote.connected { await shared.refreshKnownContentTabs(remote) }
                     if let remote = destinations.remote(for: destination.id), remote.connected, let activity = try? await remote.request("notifications.list") { notifications.observe(activity["items"].array, hostID: destination.id) }
                 }
@@ -778,7 +862,7 @@ struct NativeShell: View {
         }
     }
     private func shellTab(_ tab: NativeContentTab) -> some View {
-                                    HStack { NativeTabSelectButton(id: tab.id) { selectContent(tab) } label: { NativeContentTabLabel(title: title(for: tab), symbol: shared.isIncognito(tab.id) ? "eye.slash" : NativeTabSymbol.name(kind: tab.kind, chatType: chatEntry(for: tab)?.run["chatType"].string ?? ""), icon: tab.kind == "browser" ? shared.browserFavicon(tab.id) : nil) }.lineLimit(1).accessibilityIdentifier("shell-tab-" + tab.id).accessibilityLabel(title(for: tab)).accessibilityValue(selectedTab == tab.id ? "Active" : "Inactive"); Button { closeContent(tab) } label: { Image(systemName: "xmark").font(.caption2) }.accessibilityLabel("Close " + title(for: tab)) }
+                                    HStack { NativeTabSelectButton(id: tab.id) { selectContent(tab) } label: { NativeContentTabLabel(title: title(for: tab), symbol: shared.isIncognito(tab.id) ? "eye.slash" : NativeTabSymbol.name(kind: tab.iconKind, chatType: chatEntry(for: tab)?.run["chatType"].string ?? ""), icon: tab.kind == "browser" ? shared.browserFavicon(tab.id) : nil) }.lineLimit(1).accessibilityIdentifier("shell-tab-" + tab.id).accessibilityLabel(title(for: tab)).accessibilityValue(selectedTab == tab.id ? "Active" : "Inactive"); Button { closeContent(tab) } label: { Image(systemName: "xmark").font(.caption2) }.accessibilityLabel("Close " + title(for: tab)) }
                                         .padding(12).background(selectedTab == tab.id ? NativePalette.shared.color("selectedTab") : Color.clear)
                                         .overlay(alignment: .bottom) { Rectangle().fill(selectedTab == tab.id ? tabAccent : .clear).frame(height: 2) }.id(tab.id)
                                         .draggable(tab.id).dropDestination(for: String.self) { ids, _ in guard let source = ids.first else { return false }; return moveContent(source, before: tab.id) }
@@ -802,7 +886,17 @@ struct NativeShell: View {
     }
 
     private var homeTabs: [NativePhoneTab] {
-        opened.map { tab in NativePhoneTab(id: tab.id, title: title(for: tab), symbol: shared.isIncognito(tab.id) ? "eye.slash" : NativeTabSymbol.name(kind: tab.kind), detail: tab.hostID.flatMap { id in destinations.destinations.first { $0.id == id }?.label } ?? "Main tab", preview: tab.kind == "browser" ? nil : phoneChrome.visited.first { $0.id == (tab.kind == "chat" ? "chat:" + tab.id : tab.kind == "document" ? tab.id : "resource:" + tab.id) }?.preview, select: { selectContent(tab, reveal: true); phoneChrome.drawer = false; phoneChrome.controlsHidden = false }, close: { closeContent(tab) }, browserID: tab.kind == "browser" ? tab.id : nil) }
+        opened.map { tab in
+            let preview: UIImage?
+            switch tab.kind {
+            case "browser": preview = nil
+            case "remote-desktop": preview = remoteDesktops[tab.id]?.preview
+            default:
+                let previewID = tab.kind == "chat" ? "chat:" + tab.id : tab.kind == "document" ? tab.id : "resource:" + tab.id
+                preview = phoneChrome.visited.first { $0.id == previewID }?.preview
+            }
+            return NativePhoneTab(id: tab.id, title: title(for: tab), symbol: shared.isIncognito(tab.id) ? "eye.slash" : NativeTabSymbol.name(kind: tab.iconKind), detail: tab.hostID.flatMap { id in destinations.destinations.first { $0.id == id }?.label } ?? "Main tab", preview: preview, select: { selectContent(tab, reveal: true); phoneChrome.drawer = false; phoneChrome.controlsHidden = false }, close: { closeContent(tab) }, browserID: tab.kind == "browser" ? tab.id : nil)
+        }
     }
     private var homeRecents: [NativePhoneTab] {
         let browsers = shared.browserTabs.filter { !$0.hidden && $0.lastTouchedAt != nil }.map { tab in
@@ -815,7 +909,15 @@ struct NativeShell: View {
     private var mainTabRows: some View {
         ForEach(homeTabs) { tab in
             HStack(spacing: 2) {
-                Button(action: tab.select) { Label(tab.title, systemImage: tab.symbol).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 10) }.accessibilityIdentifier("shell-tab-" + tab.id)
+                Button(action: tab.select) {
+                    Label { Text(tab.title).foregroundStyle(NativeTheme.tabTitle) } icon: {
+                        if tab.symbol != "eye.slash", let id = tab.browserID, let icon = shared.browserFavicon(id) {
+                            Image(uiImage: icon).resizable().scaledToFit().frame(width: 16, height: 16)
+                        } else {
+                            NativeTabSymbol.image(tab.symbol)
+                        }
+                    }.lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 10)
+                }.accessibilityIdentifier("shell-tab-" + tab.id)
                 if let close = tab.close {
                     Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(NativeTheme.accent).frame(width: 44, height: 44, alignment: .trailing).contentShape(Rectangle()) }
                         .accessibilityLabel("Close tab " + tab.title)
@@ -826,14 +928,26 @@ struct NativeShell: View {
     }
     private var mainTabActions: some View {
         HStack { Button { shared.open(nil, scope: "main"); phoneChrome.drawer = false } label: { Label("Add tab", systemImage: "plus") }.accessibilityIdentifier("main-tabs-add")
-            Spacer(); Button { phoneChrome.drawer = false; mainOverviewChrome.openOverview() } label: { NativeTabOverviewIcon().frame(width: 44, height: 44) }.accessibilityLabel("App tab overview").accessibilityIdentifier("phone-main-tab-overview"); Button("Reorder", systemImage: "arrow.left.arrow.right") { reorderMainTabs = true }.disabled(opened.count < 2)
+            Spacer(); Button { phoneChrome.drawer = false; openMainOverview() } label: { NativeTabOverviewIcon().frame(width: 44, height: 44) }.accessibilityLabel("App tab overview").accessibilityIdentifier("phone-main-tab-overview"); Button("Reorder", systemImage: "arrow.left.arrow.right") { reorderMainTabs = true }.disabled(opened.count < 2)
         }.font(.subheadline).frame(minHeight: 44)
     }
     private var phoneLayout: some View {
+        GeometryReader { safeArea in
+            let wide = safeArea.size.width > safeArea.size.height &&
+                (safeArea.safeAreaInsets.leading > 0 || safeArea.safeAreaInsets.trailing > 0)
+            let pageInsets = EdgeInsets(top: 0, leading: wide ? safeArea.safeAreaInsets.leading : 0,
+                                        bottom: 0, trailing: wide ? safeArea.safeAreaInsets.trailing : 0)
+            // Read the system insets before widening the shell. Reapply them only to page content.
+            phoneContent(pageInsets: pageInsets)
+                .nativeLandscapeEdgeToEdge()
+                .environment(\.nativeLandscapePageInsets, pageInsets)
+        }.background(NativeTheme.rail.ignoresSafeArea(.container, edges: .bottom))
+    }
+    private func phoneContent(pageInsets: EdgeInsets) -> some View {
         GeometryReader { geometry in
         ZStack(alignment: .leading) {
             VStack(spacing: 0) {
-                if selectedTab == nil && area == .home || !phoneChrome.controlsHidden && opened.contains(where: { $0.id == selectedTab && ["browser", "chat", "chat-setup", "document", "scratch", "reminder", "files"].contains($0.kind) }) {
+                if selectedTab == nil && area == .home || !phoneChrome.controlsHidden && opened.contains(where: { $0.id == selectedTab && ["browser", "chat", "chat-setup", "document", "scratch", "reminder", "instant-message", "files", "remote-desktop"].contains($0.kind) }) {
                     HStack(spacing: 8) {
                         Button { phoneChrome.captureCurrent(); withAnimation(.easeInOut(duration: 0.22)) { phoneChrome.drawer = true } } label: { Image(systemName: "sidebar.left").frame(width: 44, height: 44) }.accessibilityLabel("App navigation").accessibilityIdentifier("phone-app-navigation")
                         Text(opened.first(where: { $0.id == selectedTab }).map { title(for: $0) } ?? area.rawValue).font(.subheadline.weight(.medium)).lineLimit(1)
@@ -844,13 +958,17 @@ struct NativeShell: View {
                 }
                 ZStack {
                     if selectedTab == nil {
-                        content(area).id(area)
+                        content(area).id(area).nativeLandscapePageSides()
                     }
                     if let tab = opened.first(where: { $0.id == selectedTab }) {
-                        contentTab(tab).environment(\.nativeTabStep, { direction in
-                            guard let index = opened.firstIndex(where: { $0.id == tab.id }), opened.indices.contains(index + direction) else { return }
-                            selectContent(opened[index + direction])
-                        })
+                        // A workspace owns both its strip and page. Leave the strip outside the page inset.
+                        contentTab(tab)
+                            .padding(.leading, tab.kind == "workspace" ? 0 : pageInsets.leading)
+                            .padding(.trailing, tab.kind == "workspace" ? 0 : pageInsets.trailing)
+                            .environment(\.nativeTabStep, { direction in
+                                guard let index = opened.firstIndex(where: { $0.id == tab.id }), opened.indices.contains(index + direction) else { return }
+                                selectContent(opened[index + direction])
+                            })
                     }
                 }
             }
@@ -859,8 +977,9 @@ struct NativeShell: View {
                 Color.black.opacity(0.45).ignoresSafeArea().onTapGesture { withAnimation { phoneChrome.drawer = false } }
             }
             let drawerWidth = min(315, max(0, geometry.size.width - 44))
-            phoneDrawer(width: drawerWidth).frame(width: drawerWidth, height: geometry.size.height, alignment: .leading).background(NativeTheme.rail)
-                .offset(x: phoneChrome.drawer ? 0 : -drawerWidth).opacity(phoneChrome.drawer ? 1 : 0)
+            phoneDrawer(width: drawerWidth).frame(width: drawerWidth, height: geometry.size.height, alignment: .leading)
+                .padding(.leading, pageInsets.leading).background(NativeTheme.rail)
+                .offset(x: phoneChrome.drawer ? 0 : -(drawerWidth + pageInsets.leading)).opacity(phoneChrome.drawer ? 1 : 0)
                 .allowsHitTesting(phoneChrome.drawer).accessibilityHidden(!phoneChrome.drawer).shadow(radius: 12)
             if phoneChrome.overview { NativePhoneOverview(chrome: phoneChrome, items: phoneOverviewItems, selectedID: phoneOverviewSelectedID).zIndex(3) }
         }.frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
@@ -885,12 +1004,12 @@ struct NativeShell: View {
                 phoneDrawerRow(.engine)
                 if activeArea == .engine { engineOptions(phone: true) }
                 Divider().padding(.vertical, 8)
-                Text("Open tabs").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.top, 4)
-                Text("Main navigation tabs").font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.bottom, 8)
+                Text("Open tabs").font(.caption.weight(.semibold)).foregroundStyle(NativeTheme.muted).padding(.horizontal, 12).padding(.top, 4)
+                Text("Main navigation tabs").font(.caption2).foregroundStyle(NativeTheme.muted).padding(.horizontal, 12).padding(.bottom, 8)
                 mainTabRows
                 mainTabActions.padding(.horizontal, 12)
                 if let remote = destinations.selected { ProviderUsageStrip(store: remote).padding(.top, 12) }
-                if NativeDesignPreview.isolated { Text("iPhone design preview").font(.caption2).foregroundStyle(.secondary).padding(12) }
+                if NativeDesignPreview.isolated { Text("iPhone design preview").font(.caption2).foregroundStyle(NativeTheme.muted).padding(12) }
             }.frame(width: max(0, width - 16), alignment: .leading).padding(8)
         }.frame(width: width, alignment: .leading).clipped().accessibilityIdentifier("phone-navigation-drawer")
     }
@@ -977,10 +1096,13 @@ struct NativeShell: View {
             for group in groups {
                 let scope = group.kind + ":" + owner.host + ":" + group.id
                 let navigationKey = group.kind + "-navigation:" + group.id
-                // Only owner inventory contributes tabs. Cache aliases and old
-                // navigation drafts cannot resurrect closed or hidden entries.
+                // Owner inventory supplies synchronized tabs. Explicitly created device
+                // viewers stay local to their scope and never reuse a cached owner alias.
                 guard shared.workspaceContentDescriptors[scope] != nil else { continue }
-                let children = NativeWorkspaceNavigation.children(scope: scope, navigationKey: navigationKey, remote: remote, shared: shared)
+                let localKey = NativeWorkspaceNavigation.resourceTabKey(navigationKey, account: life.accountIdentity)
+                let localFiles = NativeWorkspaceNavigation.localFileTabs(navigationKey: navigationKey, remote: remote)
+                let localResources = remote.draft(localKey).array
+                let children = NativeWorkspaceNavigation.children(scope: scope, navigationKey: navigationKey, remote: remote, shared: shared) + localFiles + localResources
                 guard group.kind == "project" || !children.isEmpty else { continue }
                 func select(_ id: String) {
                     remote.setDraft("workspace-selected-project:" + owner.workspace, .string(group.kind == "project" ? group.id : ""))
@@ -997,18 +1119,31 @@ struct NativeShell: View {
                     if child["type"].string == "browser", let tab = browsers[id] { result.append(overviewBrowser(tab, section: group.title, sectionID: scope)) }
                     else {
                         let key = child["type"].string == "chat" ? "chat:" + owner.host + ":" + child["chatId"].string : scope + ":" + id
-                        let preview = phoneChrome.visited.first { $0.id == key }?.preview
-                        // Closing removes the tab from this project's navigation only; a chat is not archived.
-                        let close: () -> Void = child["type"].string == "chat"
-                            ? { NativeWorkspaceNavigation.closeChat(child["chatId"].string, navigationKey: navigationKey, remote: remote); NativeWorkspaceNavigation.mutate([.object(["action": .string("close"), "id": .string("chat:" + child["chatId"].string)])], kind: group.kind, id: group.id, scope: scope, remote: remote, shared: shared) }
-                            : { NativeWorkspaceNavigation.mutate([.object(["action": .string("close"), "id": child["sortId"]])], kind: group.kind, id: group.id, scope: scope, remote: remote, shared: shared) }
+                        let preview = remoteDesktops[id]?.preview ?? phoneChrome.visited.first { $0.id == key }?.preview
+                        let close: () -> Void = {
+                            switch child["type"].string {
+                            case "chat":
+                                NativeWorkspaceNavigation.closeChat(child["chatId"].string, navigationKey: navigationKey, remote: remote)
+                                NativeWorkspaceNavigation.mutate([.object(["action": .string("close"), "id": .string("chat:" + child["chatId"].string)])], kind: group.kind, id: group.id, scope: scope, remote: remote, shared: shared)
+                            case "files" where localFiles.contains(child):
+                                let storeKey = NativeWorkspaceNavigation.fileTabKey(navigationKey)
+                                remote.setDraft(storeKey, .array(remote.draft(storeKey).array.filter { $0["tabID"].string != id }))
+                                if remote.draft(navigationKey)["selected"].string == id { NativeWorkspaceNavigation.select("workspace", navigationKey: navigationKey, remote: remote) }
+                            case let kind where (kind == "remote-desktop" || kind == "reminder") && localResources.contains(child):
+                                remote.setDraft(localKey, .array(remote.draft(localKey).array.filter { $0["id"].string != id }))
+                                if let viewer = remoteDesktops.removeValue(forKey: id) { Task { await viewer.close(life: life) } }
+                                if remote.draft(navigationKey)["selected"].string == id { NativeWorkspaceNavigation.select("workspace", navigationKey: navigationKey, remote: remote) }
+                            default:
+                                NativeWorkspaceNavigation.mutate([.object(["action": .string("close"), "id": child["sortId"]])], kind: group.kind, id: group.id, scope: scope, remote: remote, shared: shared)
+                            }
+                        }
                         result.append(NativePhoneTab(id: key, title: child["title"].string, symbol: NativeTabSymbol.name(kind: child["type"].string), detail: remote.displayName, section: group.title, sectionID: scope, preview: preview, select: { select(id) }, close: child["type"].string == "chat-setup" ? nil : close))
                     }
                 }
             }
             return result
         }
-        let feature = [NativeArea.team: "team", .scratchpad: "scratchpad", .reminders: "reminders", .life: "life"][activeArea]
+        let feature = [NativeArea.team: "team", .scratchpad: "scratchpad", .reminders: "reminders", .life: "life", .instantMessages: "instant-messages"][activeArea]
         var result = overviewAppTabs
         if let feature, selectedTab == nil { result += phoneChrome.featureOverviewItems(for: feature) }
         else if let current = phoneChrome.visited.first(where: { $0.id == phoneChrome.currentID }), !result.contains(where: { $0.id == selectedTab }) {
@@ -1036,6 +1171,7 @@ struct NativeShell: View {
         phoneChrome.openOverview()
     }
     private func openMainOverview() {
+        if let selectedTab { remoteDesktops[selectedTab]?.capturePreview() }
         mainOverviewChrome.openOverview {
             guard let tab = homeTabs.first(where: { $0.id == selectedTab }) else { return nil }
             return phoneChrome.captureOverview(tab.overviewContentID)
@@ -1156,6 +1292,13 @@ struct NativeShell: View {
             guard life.credential?.accountID == route.accountID else { notificationFallback("Sign in to the Life account that received this confirmation."); return }
             if route.destinationKind == "reminder" {
                 selectedTab = nil; lifeSection = "reminders"; UserDefaults.standard.set(route.resourceID, forKey: "lifeReminderTarget"); area = .reminders; return
+            }
+            if route.destinationKind == "im-invitation" { instantMessageInvitations=true;return }
+            if route.destinationKind == "instant-message" || route.destinationKind == "im-group-invitation" {
+                await life.refreshInstantMessagesSettings();guard life.credential?.accountID == route.accountID else{return}
+                guard life.instantMessagesSettings["enabled"].bool,life.instantMessagesSettings["available"].bool else { instantMessageInvitations=true;return }
+                selectedTab=nil;area = .instantMessages
+                instantMessageDestination=route.destinationKind == "instant-message" ? NativeIMDestination(conversationID:route.resourceID,messageID:route.messageID,parentID:route.parentID) : nil;return
             }
         }
         guard !route.hostID.isEmpty else { notificationFallback(); return }
@@ -1300,6 +1443,9 @@ struct NativeShell: View {
         let saved = shared.loadShellNavigation()
         if let data = try? JSONEncoder().encode(saved["tabs"]), let tabs = try? JSONDecoder().decode([NativeContentTab].self, from: data) {
             opened = NativeContentTabProjection.restored(tabs, browserIDs: Set(shared.tabs(in: "main").map(\.id)), hosts: Set(destinations.destinations.map(\.id)), account: life.accountIdentity)
+            for tab in opened where tab.kind == "remote-desktop" && remoteDesktops[tab.id] == nil {
+                remoteDesktops[tab.id] = NativeRemoteDesktopTab(account: life.accountIdentity)
+            }
         }
         area = NativeArea(rawValue: saved["area"].string) ?? .home
         phoneWorkspace = NativeWorkspaceIdentity.all(destinations).first { $0.hostID == saved["phoneWorkspaceHost"].string && $0.workspaceID == saved["phoneWorkspaceID"].string }
@@ -1358,6 +1504,9 @@ struct NativeShell: View {
     private func closeContent(_ tab: NativeContentTab) {
         let neighbor = selectedTab == tab.id ? NativeContentTabProjection.successor(afterClosing: tab.id, in: opened.map(\.id)) : nil
         if tab.kind == "browser" { shared.close(tab.id) }
+        if let remoteDesktop = remoteDesktops.removeValue(forKey: tab.id) {
+            Task { await remoteDesktop.close(life: life) }
+        }
         if tab.kind == "workspace", let host = tab.hostID {
             let workspace = String(tab.id.dropFirst(("workspace:" + host + ":").count))
             let projects = destinations.remote(for: host)?.projectCatalog.projects(in: workspace).map { $0["id"].string } ?? []
@@ -1399,13 +1548,37 @@ struct NativeShell: View {
         guard let index = opened.firstIndex(where: { $0.id == tab.id }), opened[index].resource != reference else { return }
         opened[index] = NativeContentTab(id: tab.id, title: reference["title"].string.isEmpty ? tab.title : reference["title"].string, kind: tab.kind, hostID: tab.hostID, resource: reference)
     }
+    private func openRemoteDesktop(replacing blank: String?) {
+        guard life.hasSharedAppAccess else {
+            destinations.error = "Sign in to Life and connect shared app access to use Remote Desktop."
+            return
+        }
+        let id = UUID().uuidString
+        let tab = NativeContentTab(id: id, title: "Remote Desktop", kind: "remote-desktop", hostID: nil,
+                                   resource: .object(["accountID": .string(life.accountIdentity)]))
+        remoteDesktops[id] = NativeRemoteDesktopTab(account: life.accountIdentity)
+        if let blank, let index = opened.firstIndex(where: { $0.id == blank && $0.kind == "browser" }) {
+            opened[index] = tab
+            selectContent(tab, reveal: true)
+            shared.close(blank)
+        } else {
+            opened.append(tab)
+            selectContent(tab, reveal: true)
+        }
+        phoneChrome.controlsHidden = false
+    }
     private func openStandaloneResource(_ kind: String) async {
+        if kind == "terminal" {
+            terminalPickerHost = destinations.selectedID
+            return
+        }
         do {
             let operation = UUID().uuidString
             var reference: [String: JSON] = ["tabID": .string(operation)]
             var host: String?
-            if kind == "reminder" {
+            if kind == "reminder" || kind == "instant-message" {
                 guard life.credential?.appAuthorized == true || ProcessInfo.processInfo.arguments.contains("--synthetic-life") else { throw RemoteError(message: "Sign in to Life to open Reminders.") }
+                if kind == "instant-message" && !(life.instantMessagesSettings["available"].bool && life.instantMessagesSettings["enabled"].bool) { throw RemoteError(message:"Enable Instant Messages in Life settings first.") }
                 reference["accountID"] = .string(life.accountIdentity)
             } else {
                 guard let id = destinations.selectedID, let remote = destinations.selected, remote.connected else { throw RemoteError(message: "Connect the computer that owns these files first.") }
@@ -1420,28 +1593,65 @@ struct NativeShell: View {
                     reference["workspaceId"] = .string(workspace)
                 }
             }
-            let tab = NativeContentTab(id: operation, title: kind == "reminder" ? "Reminders" : kind == "scratch" ? "Scratch" : "Workspace files", kind: kind, hostID: host, resource: .object(reference))
+            let tab = NativeContentTab(id: operation, title: kind == "reminder" ? "Reminders" : kind == "instant-message" ? "Instant Messages" : kind == "scratch" ? "Scratch" : "Workspace files", kind: kind, hostID: host, resource: .object(reference))
             opened.append(tab); selectedTab = tab.id; phoneChrome.controlsHidden = false
         } catch { destinations.error = error.localizedDescription }
     }
+    private func addTerminal(_ terminal: NativeTerminalReference, host: String) {
+        let id = "terminal:" + host + ":" + terminal.id
+        if !opened.contains(where: { $0.id == id }) {
+            let reference: JSON = .object(["hostID": .string(host), "terminalId": .string(terminal.id)])
+            opened.append(NativeContentTab(id: id, title: terminal.title, kind: "terminal", hostID: host, resource: reference))
+        }
+        selectedTab = id
+        phoneChrome.controlsHidden = false
+    }
     private func openFileLocation(_ reference: JSON, host: String) {
         guard destinations.remote(for: host)?.connected == true else { return }
-        let tab = NativeContentTab(id: "files:" + UUID().uuidString, title: "Workspace files", kind: "files", hostID: host, resource: reference)
+        let tab = NativeContentTab(id: "files:" + UUID().uuidString, title: reference["title"].string.isEmpty ? "Workspace files" : reference["title"].string,
+            kind: "files", hostID: host, resource: reference)
         opened.append(tab); selectedTab = tab.id; phoneChrome.controlsHidden = false
+    }
+    private func openWorkspaceFile(_ reference: JSON, host: String) {
+        guard destinations.remote(for: host)?.connected == true else { destinations.error = "Reconnect the computer that owns this file."; return }
+        if let existing = opened.first(where: { tab in
+            tab.hostID == host && tab.resource?["kind"].string == "workspace-file"
+                && ["workspaceId", "rootId", "file"].allSatisfy { tab.resource?[$0] == reference[$0] }
+        }) {
+            selectContent(existing)
+            return
+        }
+        var fields = reference.object
+        fields["kind"] = .string("workspace-file")
+        let tab = NativeContentTab(id: "files:" + UUID().uuidString, title: reference["title"].string, kind: "files", hostID: host, resource: .object(fields))
+        opened.append(tab)
+        selectContent(tab, reveal: true)
     }
     @ViewBuilder private func contentTab(_ tab: NativeContentTab) -> some View {
         if tab.kind == "browser" { TeamBrowserView(scope: "main", showTabs: false, tabID: tab.id, orderedBrowserIDs: opened.filter { $0.kind == "browser" }.map(\.id), onBackToList: { selectedTab = nil; area = .chats }) }
-        else if ["scratch","reminder","files"].contains(tab.kind) { NativeStandaloneResourceTab(tab: tab, changed: { reference in updateStandaloneResource(tab, reference: reference) }, select: { selectContent(tab) }).id(tab.id) }
+        else if tab.kind == "remote-desktop", let session = remoteDesktops[tab.id], session.account == life.accountIdentity {
+            NativeRemoteDesktopView(session: session) { title in
+                guard let index = opened.firstIndex(where: { $0.id == tab.id }) else { return }
+                opened[index].title = title
+            }.id(tab.id)
+        }
+        else if ["scratch","reminder","instant-message","files"].contains(tab.kind) { NativeStandaloneResourceTab(tab: tab, changed: { reference in updateStandaloneResource(tab, reference: reference) }, select: { selectContent(tab) }).id(tab.id) }
         else if let hostID = tab.hostID, let remote = destinations.remote(for: hostID) {
             if let setup = tab.setup {
                 NewChatView(internet: setup.internet, lockedWorkspaceID: setup.workspaceID, lockedProjectID: setup.projectID, draftKey: setup.draftKey, onCancel: { closeContent(tab) }) { id in
                     closeContent(tab)
                     openChat(AggregateChat(hostID: hostID, hostName: remote.displayName, run: remote.chats[id] ?? .object(["id": .string(id)])))
                 }.environment(remote).id(setup.id)
+            } else if tab.kind == "terminal", let terminal = NativeTerminalReference(id: tab.resource?["terminalId"].string ?? "", title: tab.title) {
+                NativeRemoteTerminalView(owner: remote, terminal: terminal).id(tab.id)
             } else if tab.kind == "document", let chatID = tab.sourceChatID, let scope = tab.resourceScope, let documentID = tab.documentID {
                 NavigationStack { ChatView(id: chatID, onBack: { selectedTab = nil; area = .home }, workspaceBrowserScope: scope, resourceDocumentID: documentID).environment(remote) }.id(tab.id)
             } else if tab.kind == "workspace" {
-                if NativePhonePreview.enabled { NavigationStack { NativeWorkspaceView(workspaceID: String(tab.id.dropFirst("workspace:\(hostID):".count)), onOpenMain: openChat).environment(remote) }.id(tab.id) }
+                if NativePhonePreview.enabled {
+                    NavigationStack {
+                        NativeWorkspaceView(workspaceID: String(tab.id.dropFirst("workspace:\(hostID):".count)), onOpenMain: openChat).environment(remote)
+                    }.nativeLandscapeEdgeToEdge().id(tab.id)
+                }
                 else { NativeWorkspaceView(workspaceID: String(tab.id.dropFirst("workspace:\(hostID):".count)), onOpenMain: openChat).environment(remote).id(tab.id) }
             } else if tab.kind == "schedule" {
                 NavigationStack { ScheduleView(id: String(tab.id.dropFirst("schedule:\(hostID):".count))) { runID in openChat(AggregateChat(hostID: hostID, hostName: destinations.selectedLabel, run: .object(["id": .string(runID)]))) }.environment(remote)
@@ -1451,7 +1661,7 @@ struct NativeShell: View {
         } else { ContentUnavailableView("Computer unavailable", systemImage: "network.slash", description: Text("Reconnect this chat’s computer in Connections, then reopen the chat.")).frame(maxWidth: .infinity, maxHeight: .infinity) }
     }
     @ViewBuilder private func content(_ item: NativeArea) -> some View {
-        switch item { case .workspaces: NativeWorkspacesView(onOpen: openWorkspace); case .home: NativeHome(openTabs: homeTabs, recent: homeRecents, onAddTab: { openChatSetup(NativeChatSetup(hostID: destinations.selectedID ?? "")) }, onManageTabs: { reorderMainTabs = true }, onBrowser: { profile in shared.open(nil, scope: "main", profileId: profile) }, showAllowance: false, onSchedule: { schedule in if let hostID = destinations.selectedID { openSchedule(schedule, hostID: hostID) } }); case .schedules: if let remote = destinations.selected { SchedulesView(onSelect: { schedule in if let hostID = destinations.selectedID { openSchedule(schedule, hostID: hostID) } }).environment(remote) } else { NativeHome() }; case .chats: AggregateChatsView(onSelect: openChat, onSendToWorkspace: sendToWorkspace, routeAssociated: openAssociatedChat, notificationRequest: notificationChatRequest, onNotificationConsumed: { notificationChatRequest = nil }, onTitle: { chatIndexTitle = $0 }); case .internet: AggregateChatsView(onSelect: openChat, onSendToWorkspace: sendToWorkspace, routeAssociated: openAssociatedChat, initialChatType: "internet"); case .attention: AggregateChatsView(onSelect: openChat, routeAssociated: openAssociatedChat, attentionOnly: true, initialAttentionTab: attentionPreferredTab); case .scratchpad: NavigationStack { ScratchpadView().toolbar(.hidden, for: .navigationBar) }; case .reminders: NavigationStack { if remindersVisible { LifeRemindersView().toolbar(.hidden, for: .navigationBar) } else { LifeAccountView().nativeFeatureTabs("Reminders", symbol: "checklist") } }; case .life: if lifeEnabled || ProcessInfo.processInfo.arguments.contains("--synthetic-life") { LifeRootView() } else { NavigationStack { NativeSetupView().nativeFeatureTabs("Life", symbol: "heart", showsStrip: NativePhonePreview.enabled) } }; case .team: TeamToolsView(); case .engine: EngineRoomView(page: $enginePage) }
+        switch item { case .workspaces: NativeWorkspacesView(onOpen: openWorkspace); case .home: NativeHome(openTabs: homeTabs, recent: homeRecents, onAddTab: { openChatSetup(NativeChatSetup(hostID: destinations.selectedID ?? "")) }, onManageTabs: { reorderMainTabs = true }, onBrowser: { profile in shared.open(nil, scope: "main", profileId: profile) }, showAllowance: false, onSchedule: { schedule in if let hostID = destinations.selectedID { openSchedule(schedule, hostID: hostID) } }); case .schedules: if let remote = destinations.selected { SchedulesView(onSelect: { schedule in if let hostID = destinations.selectedID { openSchedule(schedule, hostID: hostID) } }).environment(remote) } else { NativeHome() }; case .chats: AggregateChatsView(onSelect: openChat, onSendToWorkspace: sendToWorkspace, routeAssociated: openAssociatedChat, notificationRequest: notificationChatRequest, onNotificationConsumed: { notificationChatRequest = nil }, onTitle: { chatIndexTitle = $0 }); case .internet: AggregateChatsView(onSelect: openChat, onSendToWorkspace: sendToWorkspace, routeAssociated: openAssociatedChat, initialChatType: "internet"); case .attention: AggregateChatsView(onSelect: openChat, routeAssociated: openAssociatedChat, attentionOnly: true, initialAttentionTab: attentionPreferredTab); case .scratchpad: NavigationStack { ScratchpadView().toolbar(.hidden, for: .navigationBar) }; case .reminders: NavigationStack { if remindersVisible { LifeRemindersView().toolbar(.hidden, for: .navigationBar) } else { LifeAccountView().nativeFeatureTabs("Reminders", symbol: "checklist") } }; case .instantMessages: if life.instantMessagesSettings["enabled"].bool && life.instantMessagesSettings["available"].bool { LifeInstantMessagesFeatureView(destination:instantMessageDestination) } else { ContentUnavailableView("Instant Messages unavailable",systemImage:"bubble.left.and.bubble.right") }; case .life: if lifeEnabled || ProcessInfo.processInfo.arguments.contains("--synthetic-life") { LifeRootView() } else { NavigationStack { NativeSetupView().nativeFeatureTabs("Life", symbol: "heart", showsStrip: NativePhonePreview.enabled) } }; case .team: TeamToolsView(); case .engine: EngineRoomView(page: $enginePage, openRemoteDesktop: { openRemoteDesktop(replacing: nil) }) }
     }
 }
 struct NativeHome: View {
@@ -1509,7 +1719,7 @@ struct NativeHome: View {
                         HStack(spacing: 10) { Text("⤨").font(.system(size: 36, weight: .bold)).foregroundStyle(Color(red: 0.67, green: 0.86, blue: 0.49)); Text("Proteus").font(.largeTitle.bold()) }
                             .accessibilityElement(children: .combine).accessibilityIdentifier("home-intro-title").frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
                         Text("Proteus keeps conversations, schedules and tools connected to your computers. Choose a computer, review work that needs your input, or open a chat.")
-                        Text("Version \(version)\(releaseDate.isEmpty ? "" : " · " + releaseDate) (\(build))").font(.caption).foregroundStyle(.secondary)
+                        Text("Version \(version)\(releaseDate.isEmpty ? "" : " · " + releaseDate) (\(build))").font(.caption).foregroundStyle(NativeTheme.muted)
                         guideLink
                         Button("Future updates and changelog", systemImage: "clock.arrow.circlepath") { updates = true }
                     }
@@ -1517,13 +1727,13 @@ struct NativeHome: View {
                     if showAllowance { Section { ProviderUsageStrip(store: remote) } }
                     if NativeDesignPreview.enabled {
                         Section("Open tabs") {
-                            if openTabs.isEmpty { Text("No main tabs open. Open a chat, workspace or browser tab to keep it here.").font(.caption).foregroundStyle(.secondary) }
-                            ForEach(openTabs) { tab in HStack { Button(action: tab.select) { Label(tab.title, systemImage: tab.symbol).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading) }; if let close = tab.close { Button(action: close) { Image(systemName: "xmark").frame(width: 44, height: 44) }.buttonStyle(.borderless).accessibilityLabel("Close tab " + tab.title) } }.buttonStyle(.borderless) }
+                            if openTabs.isEmpty { Text("No main tabs open. Open a chat, workspace or browser tab to keep it here.").font(.caption).foregroundStyle(NativeTheme.muted) }
+                            ForEach(openTabs) { tab in HStack { Button(action: tab.select) { Label { Text(tab.title) } icon: { NativeTabSymbol.image(tab.symbol) }.lineLimit(2).frame(maxWidth: .infinity, alignment: .leading) }; if let close = tab.close { Button(action: close) { Image(systemName: "xmark").frame(width: 44, height: 44) }.buttonStyle(.borderless).accessibilityLabel("Close tab " + tab.title) } }.buttonStyle(.borderless) }
                             HStack { Menu { ForEach(shared.browserProfiles, id: \.self) { profile in Button("Browser · " + profile["name"].string, systemImage: "globe") { onBrowser?(profile["id"].string) } }; Button("New chat", systemImage: "square.and.pencil") { onAddTab?() } } label: { Label("Add tab", systemImage: "plus") }.accessibilityIdentifier("home-add-tab"); Spacer(); Button("Reorder", systemImage: "arrow.left.arrow.right") { onManageTabs?() }.disabled(openTabs.count < 2) }.buttonStyle(.borderless)
                         }
                         Section("Recents") {
-                            ForEach(Array(recent.prefix(recentLimit))) { item in Button(action: item.select) { Label { VStack(alignment: .leading, spacing: 4) { Text(item.title).lineLimit(1); Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) } } icon: { Image(systemName: item.symbol) } } }
-                            if recent.isEmpty { Text("Chats and browser tabs appear here after you use them.").font(.caption).foregroundStyle(.secondary) }
+                            ForEach(Array(recent.prefix(recentLimit))) { item in Button(action: item.select) { Label { VStack(alignment: .leading, spacing: 4) { Text(item.title).lineLimit(1); Text(item.detail).font(.caption).foregroundStyle(NativeTheme.muted).lineLimit(1) } } icon: { Image(systemName: item.symbol) } } }
+                            if recent.isEmpty { Text("Chats and browser tabs appear here after you use them.").font(.caption).foregroundStyle(NativeTheme.muted) }
                             if recent.count > recentLimit { Button("More") { recentLimit += 7 }.accessibilityIdentifier("home-recents-more") }
                         }
                     }
@@ -1532,7 +1742,7 @@ struct NativeHome: View {
                         NavigationLink("View all computers") { AggregateChatsView(attentionOnly: true) }
                         if NativeDesignPreview.enabled {
                             ForEach(Array(attentionRows.prefix(attentionLimit))) { item in
-                                if !item.value["chatId"].string.isEmpty, let owner = destinations.remote(for: item.hostID) { NavigationLink { ChatView(id: item.value["chatId"].string).environment(owner) } label: { Label { VStack(alignment: .leading) { Text(item.value["title"].string).lineLimit(2); Text(item.hostName).font(.caption).foregroundStyle(.secondary) } } icon: { Image(systemName: "exclamationmark.circle") } } }
+                                if !item.value["chatId"].string.isEmpty, let owner = destinations.remote(for: item.hostID) { NavigationLink { ChatView(id: item.value["chatId"].string).environment(owner) } label: { Label { VStack(alignment: .leading) { Text(item.value["title"].string).lineLimit(2); Text(item.hostName).font(.caption).foregroundStyle(NativeTheme.muted) } } icon: { Image(systemName: "exclamationmark.circle") } } }
                                 else { NavigationLink { AggregateChatsView(attentionOnly: true, initialAttentionTab: "notifications") } label: { Label(item.value["title"].string, systemImage: "exclamationmark.circle") } }
                             }
                             if attentionRows.count > attentionLimit { Button("More") { attentionLimit += 7 }.accessibilityIdentifier("home-attention-more") }
@@ -1568,11 +1778,11 @@ struct NativeHome: View {
                                 .padding(.horizontal, 20).padding(.vertical, 16).accessibilityIdentifier("home-page-heading")
                         }
                     }.nativeFeaturePage("Home", barHidden: NativePhonePreview.enabled, persistentHeader: true)
-            } else { VStack(spacing: 0) { HStack(spacing: 10) { Text("⤨").font(.system(size: 34, weight: .bold)).foregroundStyle(NativeTheme.accent); VStack(alignment: .leading) { Text("Proteus").font(.largeTitle.bold()); Text("\(version) (\(build))").font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Future updates and changelog") { updates = true }.font(.caption) }.padding(); guideLink.padding(.horizontal).padding(.bottom, 12); PairView() }.toolbar { Button("App setup") { setup = true }.accessibilityIdentifier("app-setup") } }
+            } else { VStack(spacing: 0) { HStack(spacing: 10) { Text("⤨").font(.system(size: 34, weight: .bold)).foregroundStyle(NativeTheme.accent); VStack(alignment: .leading) { Text("Proteus").font(.largeTitle.bold()); Text("\(version) (\(build))").font(.caption).foregroundStyle(NativeTheme.muted) }; Spacer(); Button("Future updates and changelog") { updates = true }.font(.caption) }.padding(); guideLink.padding(.horizontal).padding(.bottom, 12); PairView(embedded: true) }.background(NativeTheme.background).toolbar { Button("App setup") { setup = true }.accessibilityIdentifier("app-setup") } }
         }
-        .sheet(isPresented: $projectGuide) { NativeProjectGuide() }
-        .sheet(isPresented: $updates) { NavigationStack { NativeList {
-            Section("Installed release") { Text("Proteus \(version) (\(build))"); Text("The displayed version comes from this installed app bundle.").font(.caption).foregroundStyle(.secondary) }
+        .nativeSheet(isPresented: $projectGuide) { NativeProjectGuide() }
+        .nativeSheet(isPresented: $updates) { NavigationStack { NativeList {
+            Section("Installed release") { Text("Proteus \(version) (\(build))"); Text("The displayed version comes from this installed app bundle.").font(.caption).foregroundStyle(NativeTheme.muted) }
             Section("Changes in \(version)") {
                 Text("Content tabs and nested chat and Team tools keep their order across app restarts. Browser pages resume on selection, with the six most recently touched or past-hour pages retained in memory.")
                 Text("Home now shows release information. Reviewed failed chats leave Needs Attention; pending approvals remain visible.")
@@ -1584,9 +1794,9 @@ struct NativeHome: View {
             Section("Release history") { DisclosureGroup("Full changelog") { BundledChangelogView() } }
             Section("Update availability") { Text("This signed development build is installed through Xcode. Install availability is managed by its distribution source; Proteus cannot check a store feed for this build.") }
         }.background(NativeTheme.background).navigationTitle("Updates and changelog").toolbar { Button("Done") { updates = false } } } }
-        .sheet(isPresented: $setup) { NavigationStack { NativeSetupView() } }
-        .sheet(isPresented: $managing) { NavigationStack { DestinationsView { managing = false; adding = true }.toolbar { Button("Done") { managing = false } } } }
-        .sheet(isPresented: $adding, onDismiss: { destinations.cancelPairing() }) { NavigationStack { PairView().toolbar { Button("Cancel") { adding = false } } } }
+        .nativeSheet(isPresented: $setup) { NavigationStack { NativeSetupView() } }
+        .nativeSheet(isPresented: $managing) { NavigationStack { DestinationsView { managing = false; adding = true }.toolbar { Button("Done") { managing = false } } } }
+        .nativeSheet(isPresented: $adding, onDismiss: { destinations.cancelPairing() }) { NavigationStack { PairView().toolbar { Button("Cancel") { adding = false } } } }
         .onChange(of: destinations.pairing != nil) { _, value in if !value { adding = false } }
     }
 }
@@ -1630,7 +1840,7 @@ private struct BundledChangelogView: View {
                 Text((try? AttributedString(markdown: content)) ?? AttributedString(content))
                     .font(.caption).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("bundled-changelog")
-            } else { Text("The bundled changelog is unavailable in this build.").font(.caption).foregroundStyle(.secondary) }
+            } else { Text("The bundled changelog is unavailable in this build.").font(.caption).foregroundStyle(NativeTheme.muted) }
         }.task {
             guard content == nil else { return }
             if let file = Bundle.main.url(forResource: "CHANGELOG", withExtension: "md"),
@@ -1856,7 +2066,7 @@ struct AggregateChatsView: View {
                     if throughEnabled { DatePicker("Through Date", selection: $throughDate, displayedComponents: .date).datePickerStyle(.compact) }
                     Toggle("Show Archived", isOn: $showArchived)
                 }
-                Section { Text("New chats execute on \(lockedHostID.flatMap { id in destinations.destinations.first { $0.id == id }?.label } ?? destinations.selectedLabel). Viewing another computer’s history does not change that destination.").font(.caption).foregroundStyle(.secondary) }
+                Section { Text("New chats execute on \(lockedHostID.flatMap { id in destinations.destinations.first { $0.id == id }?.label } ?? destinations.selectedLabel). Viewing another computer’s history does not change that destination.").font(.caption).foregroundStyle(NativeTheme.muted) }
                 if showOperationCards && !attentionOnly {
                     operationCards(chats)
                 } else {
@@ -1870,7 +2080,7 @@ struct AggregateChatsView: View {
                     search: attentionOnly && attentionTab == "notifications" ? nil : $query, showsStrip: lockedWorkspaceID == nil && NativePhonePreview.enabled
                 ).refreshable { await destinations.refreshAll() }
                 .onChange(of: indexTitle, initial: true) { _, title in onTitle?(title) }
-                .sheet(isPresented: $newChat) { if let remote = lockedHostID.flatMap({ destinations.remote(for: $0) }) ?? destinations.selected { NewChatView(internet: chatType == "internet", lockedWorkspaceID: lockedWorkspaceID, lockedProjectID: lockedProjectID) { id in newChat = false; let item = AggregateChat(hostID: remote.connection?.hostId ?? "", hostName: destinations.destinations.first(where: { $0.id == remote.connection?.hostId })?.label ?? "Computer", run: .object(["id": .string(id)])); choose(item) }.environment(remote) } }
+                .nativeSheet(isPresented: $newChat) { if let remote = lockedHostID.flatMap({ destinations.remote(for: $0) }) ?? destinations.selected { NewChatView(internet: chatType == "internet", lockedWorkspaceID: lockedWorkspaceID, lockedProjectID: lockedProjectID) { id in newChat = false; let item = AggregateChat(hostID: remote.connection?.hostId ?? "", hostName: destinations.destinations.first(where: { $0.id == remote.connection?.hostId })?.label ?? "Computer", run: .object(["id": .string(id)])); choose(item) }.environment(remote) } }
                 .navigationDestination(item: $selected) { item in if let remote = destinations.remote(for: item.hostID) { ChatView(id: item.run["id"].string).environment(remote) } }
                 .navigationDestination(item: $selectedWorkspace) { item in if let remote = destinations.remote(for: item.hostID) { NativeWorkspaceView(workspaceID: item.workspaceID).environment(remote) } }
                 .onChange(of: notificationRequest) { _, request in if let request { openNotificationChat(request) } }
@@ -1880,7 +2090,7 @@ struct AggregateChatsView: View {
                     Button("Delete chat", role: .destructive) { if let item = pendingDelete { Task { await delete(item) } }; pendingDelete = nil }
                     Button("Cancel", role: .cancel) {}
                 } message: { Text("Only the Proteus chat record will be removed. Generated files and the provider’s original chat remain.") }
-                .sheet(item: $pendingRename) { item in if let remote = destinations.remote(for: item.hostID) { NativeChatRenameView(run: item.run).environment(remote) } }
+                .nativeSheet(item: $pendingRename) { item in if let remote = destinations.remote(for: item.hostID) { NativeChatRenameView(run: item.run).environment(remote) } }
         }.task {
             await destinations.refreshAll()
             if let request = notificationRequest { openNotificationChat(request) }
@@ -1941,13 +2151,13 @@ struct AggregateChatsView: View {
                             if connected && item.run["status"].string == "running" { ProgressView().tint(NativeTheme.accent).controlSize(.small).accessibilityLabel("Running") }
                             if item.run["attentionRequired"].bool { Text("!").foregroundStyle(.orange) }
                             Text(item.run["title"].string).foregroundStyle(.primary).font(.headline)
-                            if !item.run["archivedAt"].string.isEmpty { Text("Archived").font(.caption2).foregroundStyle(.secondary) }
+                            if !item.run["archivedAt"].string.isEmpty { Text("Archived").font(.caption2).foregroundStyle(NativeTheme.muted) }
                         }
                         HStack(spacing: 8) {
                             Text(item.hostName + " · " + statusLabel(item.run["status"].string)).lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 4)
                             Text(chatRowTimestamp(item.run, timeZone: timeZone)).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                        }.font(.caption).foregroundStyle(.secondary)
+                        }.font(.caption).foregroundStyle(NativeTheme.muted)
                         if !connected { Text("Offline · cached history").font(.caption2).foregroundStyle(.orange) }
                     }
                 }.padding(.vertical, 2)
@@ -2038,21 +2248,21 @@ private struct NativeChatOperationCard: View {
                     .background(appearance.color.opacity(0.12), in: Capsule())
                 Spacer(minLength: 4)
                 if connected {
-                    Text(chatRowTimestamp(item.run, timeZone: timeZone)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(chatRowTimestamp(item.run, timeZone: timeZone)).foregroundStyle(NativeTheme.muted).lineLimit(1)
                 } else if let observedAt {
                     Text("Last seen " + observedAt.formatted(date: .abbreviated, time: .shortened))
-                        .foregroundStyle(.secondary).lineLimit(1)
+                        .foregroundStyle(NativeTheme.muted).lineLimit(1)
                 }
             }.font(.caption)
             Text(item.run["title"].string).font(.headline).lineLimit(2)
             let scope = [item.run["workspaceName"].string, item.run["projectName"].string]
                 .filter { !$0.isEmpty }.joined(separator: " / ")
-            if !scope.isEmpty { Text(scope).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            if !scope.isEmpty { Text(scope).font(.caption).foregroundStyle(NativeTheme.muted).lineLimit(1) }
             Text(operation["action"].string.isEmpty ? "—" : operation["action"].string).font(.caption).lineLimit(2)
             Divider()
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading) {
-                    Text("Active runtime").foregroundStyle(.secondary)
+                    Text("Active runtime").foregroundStyle(NativeTheme.muted)
                     if liveClock {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             Text(runtime(at: context.date.addingTimeInterval(clockOffset ?? 0)))
@@ -2065,7 +2275,7 @@ private struct NativeChatOperationCard: View {
             let provider = operation["provider"].string.isEmpty ? item.run["provider"].string : operation["provider"].string
             let model = operation["model"].string.isEmpty ? item.run["model"].string : operation["model"].string
             Text([item.hostName, provider, model].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                .font(.caption2).foregroundStyle(NativeTheme.muted).lineLimit(2)
         }
         .foregroundStyle(.primary).padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .background {
@@ -2094,7 +2304,7 @@ private struct NativeChatOperationCard: View {
 
     private func metric(_ name: String, _ value: JSON) -> some View {
         VStack(alignment: .leading) {
-            Text(name).foregroundStyle(.secondary)
+            Text(name).foregroundStyle(NativeTheme.muted)
             if case .number(let count) = value, count.isFinite, count >= 0, count < Double(Int.max), count.rounded() == count {
                 Text(Int(count).formatted())
             } else { Text("—") }
@@ -2120,6 +2330,13 @@ private struct RunningChatPulse: ViewModifier {
 }
 
 extension View {
+    /// Every app sheet uses the palette's surface, text, accent and light/dark scheme, so the system's neutral gray never shows.
+    func nativeSheet<Content: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Content) -> some View {
+        sheet(isPresented: isPresented, onDismiss: onDismiss) { content().nativeEditorSurface().preferredColorScheme(NativePalette.shared.colorScheme) }
+    }
+    func nativeSheet<Item: Identifiable, Content: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping (Item) -> Content) -> some View {
+        sheet(item: item, onDismiss: onDismiss) { value in content(value).nativeEditorSurface().preferredColorScheme(NativePalette.shared.colorScheme) }
+    }
     /// Sheet presentations have a separate navigation bar and system backdrop.
     /// Read the live palette in the presented content, including after a color edit.
     func nativeEditorSurface() -> some View {
@@ -2131,6 +2348,25 @@ extension View {
     }
 }
 
+/// A `Menu` whose rows are rebuilt only when `key` changes.
+///
+/// SwiftUI re-runs a menu's content closure whenever its parent re-renders, and UIKit then updates the open menu: it flashes and jumps
+/// its scroll position. A streaming chat, page progress and polling re-render parents continuously. List in `key` every value that
+/// changes what the rows show or what their actions capture; the label is still rebuilt on every render.
+struct NativeStableMenu<Key: Equatable, Rows: View, MenuLabel: View>: View {
+    let key: Key
+    @ViewBuilder var content: () -> Rows
+    @ViewBuilder var label: () -> MenuLabel
+    var body: some View {
+        Menu { NativeStableMenuRows(key: key, rows: content()).equatable() } label: { label() }
+    }
+}
+struct NativeStableMenuRows<Key: Equatable, Rows: View>: View, Equatable {
+    let key: Key
+    let rows: Rows
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
+    var body: some View { rows }
+}
 struct NativeList<Content: View>: View {
     @ViewBuilder var content: () -> Content
     var body: some View {

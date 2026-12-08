@@ -172,10 +172,17 @@ test('Claude recovers from a missing runtime or a CLI that never hands off its b
   assert.ok(stops.length);
 });
 
-test('Claude times out without releasing its provider hold until the child exits', {skip:process.platform==='win32'}, async()=>{
+test('Claude times out without releasing its provider hold until the child exits', {skip:process.platform==='win32'}, async t=>{
   const stops=[];
-  const {manager,begin,exit}=claudeFlow({timeoutMs:50,stopProcess:()=>stops.push('stop')});
+  const timeoutMs=600000, realTimeout=globalThis.setTimeout;
+  let expire;
+  t.mock.method(globalThis,'setTimeout',(callback,delay,...args)=>{
+    if(delay===timeoutMs) expire=callback;
+    return realTimeout(callback,delay,...args);
+  });
+  const {manager,begin,exit}=claudeFlow({timeoutMs,stopProcess:()=>stops.push('stop')});
   const {options}=await begin();
+  expire();
   await until(()=>manager.status('claude').state==='timed-out');
   assert.deepEqual(stops,['stop']);
   assert.equal(manager.isActive('claude'),true);
@@ -212,6 +219,18 @@ test('the catalog drops stale Claude sign-in guidance after a different runtime 
   assert.equal((await catalog.get()).authenticationRequired,true);
   connected=true;
   assert.equal((await catalog.get(true)).authenticationRequired,false);
+});
+
+test('confirmed Claude sign-out removes the old account models and the next sign-in refresh restores them',async()=>{
+  let available=true;
+  const catalog=new ModelCatalog(async()=>({available,authenticationRequired:!available,authenticationMode:'claude-code',models:[{id:'sonnet'}],error:available?null:'Sign in to Claude Code from Engine Room.'}));
+  assert.equal((await catalog.get()).models.length,1);
+  available=false;
+  const signedOut=await catalog.get(true);
+  assert.equal(signedOut.available,false);assert.equal(signedOut.authenticationRequired,true);
+  assert.deepEqual(signedOut.models,[]);assert.equal(signedOut.stale,false);
+  available=true;
+  assert.equal((await catalog.get(true)).models[0].id,'sonnet');
 });
 
 test('Claude follows browser preferences and removes private sign-in windows and storage',async()=>{

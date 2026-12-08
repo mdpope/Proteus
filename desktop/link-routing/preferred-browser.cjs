@@ -16,4 +16,15 @@ async function openSafariSelector(value,{platform=process.platform,launch=promis
   catch{throw Error('SafariSelector could not receive this link. Check that SafariSelector is installed, then try again.');}
   return {handedOff:true,browser:'safariselector'};
 }
-module.exports={openPreferredBrowser,openSafariSelector};
+async function openPublicSite(value,{system,handlerName,platform=process.platform,launch=promisify(execFile)}={}){
+  const address=webURL(value);if(!address)throw Error('Open a public HTTP or HTTPS site first.');
+  // The site starts its own session in the receiving browser. Only its origin leaves Proteus.
+  const url=new URL(address).origin+'/';
+  const defaultName=String(handlerName(url)||'').trim();
+  if(/^Proteus(?:\s|$)/i.test(defaultName)){
+    if(platform!=='darwin')throw Error('Choose a different system browser to open this site outside Proteus.');
+    await launch('/usr/bin/open',['-b','com.apple.Safari',url]);
+  }else await system(url);
+  return {handedOff:true};
+}
+module.exports={openPreferredBrowser,openSafariSelector,openPublicSite};

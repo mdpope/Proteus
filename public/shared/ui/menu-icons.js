@@ -31,12 +31,16 @@ const paths={
 function key(id){
  if(id==='open'||id==='workspace')return 'folder';
  if(id==='archive'||id==='unarchive')return id;
- if(id==='delete')return 'trash';
+ if(id==='delete'||id==='trash')return 'trash';
+ if(id==='restore')return 'unarchive';
  if(id==='copy-link')return 'link';
- if(id==='mute')return 'mute';if(id.includes('incognito'))return 'incognito';if(id==='undo'||id==='redo'||id==='cut'||id==='paste')return id;if(id==='select-all')return 'selectAll';if(id==='duplicate'||id.startsWith('copy'))return 'copy';if(id.startsWith('add')||id==='install')return 'plus';if(id.startsWith('move')||id.startsWith('send'))return 'move';if(id.startsWith('rename'))return 'edit';if(id.startsWith('close'))return 'close';if(id==='unload'||id==='hide'||id==='persist')return id==='persist'?'pin':id;if(id==='autoplay')return 'video';if(id==='clear-site')return 'trash';if(id==='certificate')return 'shield';if(id==='mode:mobile')return 'mobile';if(id.startsWith('mode:'))return 'desktop';if(id==='devtools')return 'code';if(id==='manage')return 'extension';if(id==='site-data')return 'settings';return /^[a-p]{32}$/.test(id)?'extension':null;}
+ if(id==='mute')return 'mute';if(id.includes('incognito'))return 'incognito';if(id==='undo'||id==='redo'||id==='cut'||id==='paste')return id;if(id.startsWith('cut-'))return 'cut';if(id.startsWith('paste-'))return 'paste';if(id==='select-all')return 'selectAll';if(id==='duplicate'||id.startsWith('copy'))return 'copy';if(id.startsWith('add')||id==='install')return 'plus';if(id.startsWith('move')||id.startsWith('send'))return 'move';if(id.startsWith('rename'))return 'edit';if(id.startsWith('close'))return 'close';if(id==='unload'||id==='hide'||id==='persist')return id==='persist'?'pin':id;if(id==='autoplay')return 'video';if(id==='clear-site')return 'trash';if(id==='certificate')return 'shield';if(id==='mode:mobile')return 'mobile';if(id.startsWith('mode:'))return 'desktop';if(id==='devtools')return 'code';if(id==='manage')return 'extension';if(id==='site-data')return 'settings';return /^[a-p]{32}$/.test(id)?'extension':null;}
 export function appendMenuLabel(button,item){
  const name=key(item.id);let icon;
- if(typeof item.icon==='string'&&item.icon.length<=32768&&/^data:image\/png;base64,[a-zA-Z0-9+/=]+$/.test(item.icon)){icon=document.createElement('img');icon.src=item.icon;icon.alt='';}
+ if(typeof item.icon==='string'&&item.icon.length<=32768&&/^data:image\/png;base64,[a-zA-Z0-9+/=]+$/.test(item.icon)){
+  if(item.tintIcon){icon=document.createElement('span');icon.className='menu-template-icon';icon.style.maskImage='url("'+item.icon+'")';}
+  else {icon=document.createElement('img');icon.src=item.icon;icon.alt='';}
+ }
  else if(name){icon=document.createElementNS('http://www.w3.org/2000/svg','svg');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('fill','none');icon.setAttribute('stroke','currentColor');icon.setAttribute('stroke-width','1.6');icon.setAttribute('stroke-linecap','round');icon.setAttribute('stroke-linejoin','round');icon.innerHTML=paths[name];}
- if(icon){icon.classList.add('menu-icon');icon.setAttribute('aria-hidden','true');button.append(icon);}const label=document.createElement('span');label.className='menu-label';label.textContent=item.label;button.append(label);
+ if(icon){icon.classList.add('menu-icon');icon.setAttribute('aria-hidden','true');button.append(icon);}else{const spacer=document.createElement('span');spacer.className='menu-icon';spacer.setAttribute('aria-hidden','true');button.append(spacer);}const label=document.createElement('span');label.className='menu-label';label.textContent=item.label;button.append(label);if(item.shortcut){const shortcut=document.createElement('span');shortcut.className='menu-shortcut';shortcut.textContent=item.shortcut;shortcut.setAttribute('aria-hidden','true');button.append(shortcut);if(item.keyshortcuts)button.setAttribute('aria-keyshortcuts',item.keyshortcuts);}
 }

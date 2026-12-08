@@ -6,6 +6,8 @@ import {ScratchEditor} from '../../models/scratch-editor.js';
 import {ScratchAction} from '../../models/scratch-action.js';
 import {createFeatureWorkspaceTabs} from '../../shared/navigation/feature-workspace-tabs.js';
 import {bindDocumentZoom,imageZoomView} from '../../shared/ui/content-zoom.js';
+import {showContextMenu} from '../workspaces/context-menu.js';
+import {fileIcon} from '../workspaces/file-icons.js';
 
 export const scratchIcon='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M14 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-9M9 15l1-4 9-9 3 3-9 9-4 1Z"/></svg>';
 const node=(tag,text,className)=>{const value=document.createElement(tag);if(text!==undefined)value.textContent=text;if(className)value.className=className;return value;};
@@ -27,7 +29,6 @@ export function createScratchpadView({request:transport,settings,configure,pick,
  function showError(message){let area=host.querySelector('[data-scratch-error]');if(!area){area=node('p',undefined,'banner');area.dataset.scratchError='';area.setAttribute('role','alert');content.prepend(area);}area.replaceChildren(node('span',message));if(mutations?.pending)area.append(button('Retry unconfirmed action',act(async()=>{const command=mutations.pending;const result=await mutations.retry();if(command.action==='delete'){editors.get(command.id)?.model.stopTimers();editors.delete(command.id);delete savedDrafts[command.id];selected=null;persist();await drawList();}else if(['move','rename'].includes(command.action)){for(const handle of moveEditors(command.id,rootId)){handle.receive(result);handle.lock(false);}if(selected!==command.id)await openEditor(command.id);}else await openEditor(result.id||command.id);})));}
  function persist(){clearTimeout(storageTimer);for(const [id,item] of editors){if(item.model.dirty)savedDrafts[id]=item.model.snapshot();else delete savedDrafts[id];}try{localStorage.setItem(draftKey,JSON.stringify(savedDrafts));}catch{notify('Scratchpad could not preserve the local draft. Keep this page open until it saves.');}}
  function lock(item,value){item.locked=value;item.host.querySelectorAll('input,select,textarea,button').forEach(el=>el.disabled=value);}
- async function mutate(item,args){lock(item,true);try{return await mutations.perform(args);}finally{lock(item,!!mutations.pending);}}
  function editorForMove(id,root){return rootId===root?editors.get(id)?.moveHandle:null;}
  const moveEditors=(id,root)=>new Set([editorForMove(id,root),...relatedEditors(id,root)].filter(Boolean));
  async function moveAssociation(id,scope){
@@ -49,6 +50,48 @@ export function createScratchpadView({request:transport,settings,configure,pick,
    for(const editor of handles)editor.receive(moved);
    return moved;
   }finally{for(const editor of handles)editor.lock(!!mutations.pending);}
+ }
+ async function deleteScratch(id){
+  if(!confirm('Move this scratch to Scratchpad’s .Trash folder?'))return;
+  const root=rootId,handles=moveEditors(id,root),original=await request({action:'read',id});let expectedRevision=original.revision,completed=false;
+  try{
+   for(const editor of handles){editor.lock(true);expectedRevision=await editor.flush();}
+   for(const editor of handles)if(editor.revision()!==expectedRevision)throw Error('Another editor has a different saved revision. Reload before deleting.');
+   if(root!==rootId)throw Error('Scratchpad storage changed. Reopen the scratch before deleting.');
+   const deleted=await mutations.perform({action:'delete',id,expectedRevision});completed=true;
+   for(const editor of handles)editor.receive(deleted);
+   const local=editors.get(id);if(local){local.disposed=true;local.model.stopTimers();local.markdownEditor?.destroy();local.disposeFiles?.();editors.delete(id);}delete savedDrafts[id];persist();
+   if(selected===id||!selected){selected=null;await drawList();}else for(const item of editors.values())void item.disposeTree?.reveal?.(item.model.record.relative);
+  }finally{for(const editor of handles)editor.lock(completed||!!mutations.pending);}
+ }
+ async function restoreScratch(row){
+  try{await mutations.perform({action:'restore',id:row.scratchId,expectedRevision:row.revision});await restoredScratch();}
+  catch(error){if(mutations.pending)throw error;await chooseRestore(row,error.message);}
+ }
+ async function restoredScratch(){
+  notify('Scratch restored.');for(const item of editors.values())void item.disposeTree?.reveal?.(item.model.record.relative);
+  if(!selected)await showTrash();
+ }
+ async function chooseRestore(row,reason){
+  const entries=(await request({action:'tree'})).items,folders=entries.filter(item=>item.kind==='directory'&&!item.trash&&!item.virtual);
+  const dialog=node('dialog',undefined,'scratch-restore-dialog'),heading=node('h2','Restore scratch'),message=node('p',reason,'note'),folder=node('select'),filename=node('input'),status=node('p','','note'),actions=node('div',undefined,'actions');
+  folder.setAttribute('aria-label','Destination folder');folder.append(new Option('Scratchpad root',''));for(const item of folders)folder.append(new Option(item.path,item.path));
+  const original=row.originalPath||'',slash=original.lastIndexOf('/'),originalFolder=slash<0?'':original.slice(0,slash);if([...folder.options].some(option=>option.value===originalFolder))folder.value=originalFolder;
+  filename.setAttribute('aria-label','Filename');filename.value=(slash<0?original:original.slice(slash+1))||(row.scratchTitle||'Scratch').replace(/[\\/]/g,'-')+'.md';status.setAttribute('role','status');
+  const cancel=button('Cancel',()=>dialog.close()),save=button('Restore',act(async()=>{
+   const name=filename.value.trim();if(!name||/[\\/]/.test(name)){status.textContent='Choose a filename without a path.';return;}
+   const directory=folder.value,path=(directory?directory+'/':'')+name;
+   const candidates=entries.filter(item=>item.kind==='directory'&&item.association&&(directory===item.path||directory.startsWith(item.path+'/'))).sort((a,b)=>b.path.length-a.path.length);
+   const association=candidates[0]?.association||{workspaceId:null,projectId:null};
+   try{await mutations.perform({action:'restore',id:row.scratchId,expectedRevision:row.revision,path,...association});dialog.close();await restoredScratch();}catch(error){status.textContent=error.message;if(mutations.pending)throw error;}
+  }));actions.append(cancel,save);dialog.append(heading,message,label('Folder',folder),label('Filename',filename),status,actions);host.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();filename.focus();
+ }
+ async function showTrash(){
+  const version=++loadVersion;selected=null;tabs();content.replaceChildren(node('p','Loading Trash…','note'));
+  const tree=(await request({action:'tree'})).items;if(version!==loadVersion)return;
+  const rows=tree.filter(row=>row.trash&&row.scratchId&&(!projectId||row.projectId===projectId)&&(!workspaceId||row.workspaceId===workspaceId));
+  content.replaceChildren();const heading=node('div',undefined,'heading'),title=node('div');title.append(node('h1','Trash'),node('p','Deleted scratches remain here until restored.','muted'));heading.append(title,button('Back to Scratchpad',act(drawList)));content.append(heading);
+  const list=node('div',undefined,'scratchpad-list');for(const row of rows){const item=node('div',undefined,'scratchpad-trash-row'),text=node('div');text.append(node('strong',row.scratchTitle),node('p',row.originalPath||'Original location unknown','note'));const restore=button('Restore',act(()=>restoreScratch(row)));item.tabIndex=0;item.append(text,restore);const menu=async event=>{const choice=await showContextMenu(event,[{id:'restore',label:'Restore'}],notify,{renderer:true,anchor:item});if(choice==='restore')await act(()=>restoreScratch(row))();};item.oncontextmenu=menu;item.onkeydown=event=>{if(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey)void menu(event);};list.append(item);}if(!rows.length)list.append(node('p','Trash is empty.','note'));content.append(list);
  }
  function changed(item){
   if(item.disposed)return;
@@ -110,7 +153,7 @@ export function createScratchpadView({request:transport,settings,configure,pick,
    scopes.append(workspaceChoices);
    if(filter.workspace){const available=projects().filter(pr=>pr.workspaceId===filter.workspace);if(available.length){projectChoices.append(node('span','Projects','scratchpad-scope-label'));for(const pr of available)choose(projectChoices,pr.name,filter.workspace,pr.id);scopes.append(projectChoices);}}
    if(!embedded)content.append(scopes);
-   const list=node('div',undefined,'scratchpad-list');for(const row of listing.items){const open=button('',act(()=>openEditor(row.id)));open.className='scratchpad-row';open.dataset.linkPreview='Scratchpad/'+(row.relative||row.title);open.append(node('strong',row.title),node('span',[row.category||'Uncategorized',row.format,new Date(row.updated).toLocaleString()].join(' · '),'note'));list.append(open);}if(!listing.items.length)list.append(node('p',filter.search||filter.category?'No scratches match these filters.':'No scratches yet. Create one, or synchronize Markdown files you added outside Proteus.','note'));content.append(list);
+   const list=node('div',undefined,'scratchpad-list');for(const row of listing.items){const open=button('',act(()=>openEditor(row.id)));open.className='scratchpad-row';open.dataset.linkPreview='Scratchpad/'+(row.relative||row.title);open.append(node('strong',row.title),node('span',[row.category||'Uncategorized',row.format,new Date(row.updated).toLocaleString()].join(' · '),'note'));const menu=async event=>{const choice=await showContextMenu(event,[{id:'open',label:'Open scratch'},{separator:true},{id:'trash',label:'Move to trash',danger:true}],notify,{renderer:true,anchor:open});if(choice==='open')await act(()=>openEditor(row.id))();else if(choice==='trash')await act(()=>deleteScratch(row.id))();};open.oncontextmenu=menu;open.onkeydown=event=>{if(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey)void menu(event);};list.append(open);}if(!listing.items.length)list.append(node('p',filter.search||filter.category?'No scratches match these filters.':'No scratches yet. Create one, or synchronize Markdown files you added outside Proteus.','note'));const trash=button('',act(showTrash));trash.className='scratchpad-trash-entry';trash.innerHTML=fileIcon('trash')+'<span>Trash</span>';list.append(trash);content.append(list);
    const paging=node('div',undefined,'actions');if(filter.offset)paging.append(button('Previous',act(()=>{filter.offset=Math.max(0,filter.offset-100);return drawList();})));if(listing.hasMore)paging.append(button('Next',act(()=>{filter.offset+=100;return drawList();})));content.append(paging);if(mutations.pending)showError('A previous Scratchpad action needs confirmation. Retry it before making another structural change.');
   } catch(error){if(version===loadVersion){content.replaceChildren();ownerPicker();content.append(node('h1','Scratchpad'));showError(error.message);content.append(button('Retry',act(drawList)));}}
  }
@@ -175,7 +218,7 @@ export function createScratchpadView({request:transport,settings,configure,pick,
   item.renameFile=button('Use title as filename',act(()=>changeFile(record.id,{action:'rename'})));
   actions.append(item.renameFile);
   let source=position.source===true;const sourceButton=button(source?'Live Preview':'Source',()=>{source=!source;item.markdownEditor?.source(source);sourceButton.textContent=source?'Live Preview':'Source';});
-  actions.append(sourceButton,item.previewButton,item.retry,item.copy,button('Reload saved version',act(async()=>{if(model.dirty&&!confirm('Discard this unsaved draft and reload the saved file?'))return;model.stopTimers();editors.delete(record.id);delete savedDrafts[record.id];persist();selected=null;await openEditor(record.id);})),button('Delete scratch',act(async()=>{if(!confirm('Move this scratch to Scratchpad’s .Trash folder?'))return;await model.flush();await mutate(item,{action:'delete',id:record.id,expectedRevision:model.record.revision});editors.delete(record.id);delete savedDrafts[record.id];persist();selected=null;await drawList();})));
+  actions.append(sourceButton,item.previewButton,item.retry,item.copy,button('Reload saved version',act(async()=>{if(model.dirty&&!confirm('Discard this unsaved draft and reload the saved file?'))return;model.stopTimers();editors.delete(record.id);delete savedDrafts[record.id];persist();selected=null;await openEditor(record.id);})),button('Delete scratch',act(()=>deleteScratch(record.id))));
   const properties=node('div',undefined,'scratchpad-properties');properties.append(label('Category',category),label('Workspace',workspace),label('Project',association));const document=node('section',undefined,'scratchpad-document');document.append(label('Title',title),properties,actions,status,toolbar,body,rich,preview);const tree=node('aside',undefined,'scratchpad-tree');tree.setAttribute('aria-label','Scratch folder browser');page.append(tree,document);const disposeViewport=fitViewportColumns(page);
   const zoom=bindDocumentZoom(document,{targets:[body,rich,preview],controls:actions,onWrap:wrapped=>{body.wrap=wrapped?'soft':'off';item.markdownEditor?.setWrap(wrapped);}});
   let fileView;const legacyNames=new Map();
@@ -193,7 +236,7 @@ export function createScratchpadView({request:transport,settings,configure,pick,
     if(id&&component.endsWith('--'+id))legacyNames.set(row.path,component.slice(0,-id.length-2));
    }
    const entry=tree.find(row=>row.path===args.file);
-   if(action==='browse'){const directory=args.directory||'',prefix=directory?directory+'/':'',entries=tree.filter(row=>row.path.startsWith(prefix)&&!row.path.slice(prefix.length).includes('/')).filter(row=>!args.query||row.path.toLowerCase().includes(args.query.toLowerCase())).map(row=>({path:row.path,name:row.scratchTitle||legacyNames.get(row.path)||row.path.split('/').pop(),kind:row.kind==='directory'?'folder':'file',type:row.scratchId?'Markdown':row.path.split('.').pop(),identity:row.path,scratchId:row.scratchId,association:row.association}));entries.sort((a,b)=>(a.kind==='folder'?0:1)-(b.kind==='folder'?0:1)||(args.direction==='desc'?-1:1)*a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:'base'})||a.path.localeCompare(b.path));return {entries,nextOffset:null,root:{name:'Scratchpad'}};}
+   if(action==='browse'){const directory=args.directory||'',prefix=directory?directory+'/':'',entries=tree.filter(row=>row.path.startsWith(prefix)&&!row.path.slice(prefix.length).includes('/')).filter(row=>row.trash&&row.kind==='directory'||!args.query||row.path.toLowerCase().includes(args.query.toLowerCase())).map(row=>({...row,path:row.path,name:row.trash&&row.kind==='directory'?'Trash':row.scratchTitle||legacyNames.get(row.path)||row.path.split('/').pop(),kind:row.kind==='directory'?'folder':'file',type:row.scratchId?'Markdown':row.path.split('.').pop(),identity:row.path}));entries.sort((a,b)=>(a.trash&&a.kind==='folder'?1:0)-(b.trash&&b.kind==='folder'?1:0)||(a.kind==='folder'?0:1)-(b.kind==='folder'?0:1)||(args.direction==='desc'?-1:1)*a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:'base'})||a.path.localeCompare(b.path));return {entries,nextOffset:null,root:{name:'Scratchpad'}};}
    if(action==='preview'&&entry?.scratchId){const value=await request({action:'read',id:entry.scratchId});return {...value,scratchId:value.id,mediaType:'text/markdown',content:value.body,relativePath:entry.path};}
    if(action==='preview'||action==='pdf'){const value=await request({action:'asset',path:args.file}),file=value.path||args.file;return {...value,dataURL:value.data?'data:'+value.mediaType+';base64,'+value.data:undefined,relativePath:file,title:file.split('/').pop()};}
    throw Error('Use Scratchpad controls to manage Markdown notes.');
@@ -234,7 +277,7 @@ export function createScratchpadView({request:transport,settings,configure,pick,
   };
   item.openFile=async file=>openFile(await files('preview',{file}));
   item.disposeFiles=()=>{zoom.dispose();disposeViewport();item.disposeTree?.();fileView?.dispose();};
-  item.disposeTree=mountFileBrowser(tree,{workspaceId:'scratchpad',remote:true,compact:true,selectOpens:true,breadcrumbLabel:(component,path)=>legacyNames.get(path)||component,state:{selectedFile:record.relative},escape:text=>String(text).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),request:files,open:openFile,associationDrop:async(source,scope)=>{
+  item.disposeTree=mountFileBrowser(tree,{workspaceId:'scratchpad',remote:true,compact:true,selectOpens:true,breadcrumbLabel:(component,path)=>path==='.Trash'?'Trash':legacyNames.get(path)||component,state:{selectedFile:record.relative},escape:text=>String(text).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),request:files,open:openFile,onRestore:row=>act(()=>restoreScratch(row))(),contextActions:entry=>entry.scratchId?(entry.trash?[{id:'restore',label:'Restore',run:act(()=>restoreScratch(entry))}]:[{id:'open',label:'Open scratch',run:act(()=>openEditor(entry.scratchId))},{separator:true},{id:'trash',label:'Move to trash',danger:true,run:act(()=>deleteScratch(entry.scratchId))}]):[],associationDrop:async(source,scope)=>{
    try{
     await moveAssociation(source.scratchId,scope);
     if(source.scratchId!==record.id)await item.disposeTree?.reveal?.(model.record.relative);

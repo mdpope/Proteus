@@ -5,7 +5,7 @@ import {subagentJournal} from '../services/chats/subagents.js';
 import {questionAttachmentTools} from '../services/chats/question-attachments.js';
 import {providerActivity} from '../shared/provider-activity.js';
 import {copilotMessageAttachments} from './provider-attachment-input.js';
-import {chatControlTools} from '../services/chats/chat-control-tools.js';
+import {chatControlTools,ownsToolAuthorization} from '../services/chats/chat-control-tools.js';
 import { uniqueModels } from '../../public/features/chats/model-choices.js';
 import {integrationTools} from '../services/integrations/integration-tools.js';
 import { safeToolError } from '../../public/features/chats/tool-presentation.js';
@@ -197,7 +197,7 @@ export class CopilotProvider {
     const askUser = async request => { turn?.pause(); try { return await ask(request); } finally { turn?.resume(); } };
     const decisions = new Map();
     const permission = request => {
-      if(scopedTools.length&&request.kind==='custom-tool'&&request.toolName==='proteus_exec')return Promise.resolve({kind:'approve-once'});
+      if(request.kind==='custom-tool'&&ownsToolAuthorization(request.toolName)&&appTools.some(tool=>tool.name===request.toolName)&&!request.requestSandboxBypass&&!request.managedApprovalRequired)return Promise.resolve({kind:'approve-once'});
       if(scopedTools.length&&(request.kind==='shell'||request.kind==='custom-tool'&&['bash','powershell','task','sql'].includes(request.toolName)))return Promise.resolve({kind:'reject',feedback:'Use proteus_exec for this scoped schedule; native shell execution is disabled.'});
       // The actual call must traverse our run-scoped owner bridge, which obtains
       // permission from the connected catalog. This avoids two prompts per write.

@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 struct EngineRoomView: View {
     static let groups: [(title: String, pages: [String])] = [
         ("Application", ["App Setup", "Colors", "Resources"]),
-        ("Accounts and connections", ["Account & Security", "Connections", "Source library", "MCP connections"]),
+        ("Accounts and connections", ["Account & Security", "Connections", "Remote Desktop", "Source library", "MCP connections"]),
         ("Browser", ["Browser settings", "Browser history"]),
         ("Operations", ["Usage", "Notifications", "Logs"])
     ]
@@ -15,6 +15,7 @@ struct EngineRoomView: View {
     @EnvironmentObject var life: LifeStore
     @EnvironmentObject var shared: SharedAppStore
     @Binding var page: String
+    let openRemoteDesktop: () -> Void
     @State private var value: JSON = .null
     @State private var failure: String?
     @State private var adding = false
@@ -40,6 +41,14 @@ struct EngineRoomView: View {
                     case "Browser history": NativeBrowserHistoryView()
                     case "Account & Security": SharedAccountView()
                     case "Connections": DestinationsView { adding = true }
+                    case "Remote Desktop":
+                        ContentUnavailableView {
+                            Label("Remote Desktop", systemImage: "desktopcomputer")
+                        } description: {
+                            Text("Connect to a computer shared with your Life account.")
+                        } actions: {
+                            Button("Open Remote Desktop tab", action: openRemoteDesktop).buttonStyle(.borderedProminent)
+                        }
                     case "Usage": if let remote = destinations.selected { ProviderUsageDetails(store: remote) } else { ContentUnavailableView("Choose a computer", systemImage: "desktopcomputer") }
                     case "Source library": if let remote = destinations.selected { NativeSourceLibraryView().environment(remote) } else { ContentUnavailableView("Choose a computer", systemImage: "desktopcomputer") }
                     case "MCP connections": mcpConnections
@@ -51,7 +60,7 @@ struct EngineRoomView: View {
                             Section(group.title) {
                                 ForEach(group.pages, id: \.self) { item in
                                     Button { page = item } label: {
-                                        HStack { Text(item); Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }
+                                        HStack { Text(item); Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(NativeTheme.muted) }
                                             .contentShape(Rectangle())
                                     }.buttonStyle(.plain)
                                 }
@@ -63,14 +72,14 @@ struct EngineRoomView: View {
             }.background(NativeTheme.background).navigationTitle(NativeDesignPreview.enabled ? "" : "Engine Room").navigationBarTitleDisplayMode(.inline).nativeFeaturePage("Engine Room")
                 .toolbar { if ["Resources", "MCP connections", "Notifications", "Logs"].contains(page) { Button("Refresh", systemImage: "arrow.clockwise") { Task { await load() } } } }
                 .task(id: page + (destinations.selectedID ?? "")) { await load() }
-                .sheet(isPresented: $adding, onDismiss: { destinations.cancelPairing() }) { NavigationStack { PairView().toolbar { Button("Cancel") { adding = false } } } }
+                .nativeSheet(isPresented: $adding, onDismiss: { destinations.cancelPairing() }) { NavigationStack { PairView().toolbar { Button("Cancel") { adding = false } } } }
                 .onChange(of: destinations.pairingCompletion) { _, completion in if completion != nil { adding = false; page = "Connections" } }
         }
     }
     private var mcpConnections: some View {
         NativeList {
             Section("Other computers · " + destinations.selectedLabel) {
-                Text("Informational only. Manage sign-in and recovery on the owning computer. A saved login does not prove this chat is connected.").font(.caption).foregroundStyle(.secondary)
+                Text("Informational only. Manage sign-in and recovery on the owning computer. A saved login does not prove this chat is connected.").font(.caption).foregroundStyle(NativeTheme.muted)
                 if let failure { Text(failure).foregroundStyle(.orange) }
             }
             ForEach(value["configurations"].array, id: \.self) { configuration in
@@ -82,13 +91,13 @@ struct EngineRoomView: View {
                             Text(session["chatTitle"].string).font(.headline)
                             Text(session["provider"].string + " · " + session["connection"].string)
                             Text("Authentication: " + session["authentication"].string + " · Resource access: " + session["access"].string).font(.caption)
-                            Text("Last checked: " + NativeHumanTime.text(session["checkedAt"].string) + (session["stale"].bool ? " · Stale" : "")).font(.caption).foregroundStyle(.secondary)
+                            Text("Last checked: " + NativeHumanTime.text(session["checkedAt"].string) + (session["stale"].bool ? " · Stale" : "")).font(.caption).foregroundStyle(NativeTheme.muted)
                         }
                     }
                     if configuration["sessionCount"].int > 20 { Text("Showing 20 sessions. Open the owning desktop for the complete list.").font(.caption) }
                 }
             }
-            if value["configurations"].array.isEmpty && failure == nil { Text("No source inventory available. Refresh sources on the owning computer or update that desktop.").foregroundStyle(.secondary) }
+            if value["configurations"].array.isEmpty && failure == nil { Text("No source inventory available. Refresh sources on the owning computer or update that desktop.").foregroundStyle(NativeTheme.muted) }
         }
     }
     private var resources: some View {
@@ -98,8 +107,8 @@ struct EngineRoomView: View {
         NativeList {
             Section("Notifications") {
                 Toggle("Enable notifications", isOn: Binding(get: { notifications.enabled }, set: { value in Task { if value { await notifications.enable() } else { await notifications.disable() } } }))
-                Text(notifications.status).font(.caption).foregroundStyle(.secondary)
-                Text("Background alerts require Apple push provisioning and configured server APNs credentials. Foreground host activity can use local alerts while this app is connected.").font(.caption).foregroundStyle(.secondary)
+                Text(notifications.status).font(.caption).foregroundStyle(NativeTheme.muted)
+                Text("Background alerts require Apple push provisioning and configured server APNs credentials. Foreground host activity can use local alerts while this app is connected.").font(.caption).foregroundStyle(NativeTheme.muted)
             }
             if let failure { Text(failure).foregroundStyle(.orange) }
             Section("Account history") { historyRows(shared.snapshot["notifications"].array, sharedHistory: true) }
@@ -114,8 +123,8 @@ struct EngineRoomView: View {
                         notifications.receivedTap(["hostId": sharedHistory ? item["hostId"].string : destinations.selectedID ?? "", "chatId": item["chatId"].string, "scheduleId": item["scheduleId"].string, "type": item["type"].string, "notificationId": sharedHistory ? item["eventId"].string : item["id"].string, "questionId": item["questionId"].string, "requestId": item["requestId"].string])
                     } label: { Text(NativeNotifications.notificationBody(item)).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityHint("Open the source chat or schedule")
                 } else { Text(NativeNotifications.notificationBody(item)) }
-                if item["type"].string == "website.notification", !item["origin"].string.isEmpty { Text(item["origin"].string).font(.caption).foregroundStyle(.secondary) }
-                if let date = ProviderAllowance.date(item["createdAt"].string) { Text(nativeTimestamp(date, timezone: shared.snapshot["preferences"]["timezone"].string)).font(.caption).foregroundStyle(.secondary) }
+                if item["type"].string == "website.notification", !item["origin"].string.isEmpty { Text(item["origin"].string).font(.caption).foregroundStyle(NativeTheme.muted) }
+                if let date = ProviderAllowance.date(item["createdAt"].string) { Text(nativeTimestamp(date, timezone: shared.snapshot["preferences"]["timezone"].string)).font(.caption).foregroundStyle(NativeTheme.muted) }
                 if item["type"].string == "website.notification" {
                     Button("Open on computer") {
                         notifications.receivedTap(["hostId": sharedHistory ? item["hostId"].string : destinations.selectedID ?? "", "type": "website.notification", "notificationId": sharedHistory ? item["eventId"].string : item["id"].string])
@@ -136,7 +145,7 @@ struct EngineRoomView: View {
     private var logs: some View {
         NativeList {
             if let failure { Text(failure).foregroundStyle(.orange) }
-            Text("Up to 2,000 computer entries retained. Older entries rotate automatically.").font(.caption).foregroundStyle(.secondary)
+            Text("Up to 2,000 computer entries retained. Older entries rotate automatically.").font(.caption).foregroundStyle(NativeTheme.muted)
             Section(destinations.selectedLabel) {
                 HStack {
                     Button("Newer") { let previous = Array(logPrevious.dropLast()); Task { await pageLogs(logPrevious.last ?? "", previous: previous) } }.disabled(logPrevious.isEmpty || logsLoading).accessibilityIdentifier("logs-newer")
@@ -152,7 +161,7 @@ struct EngineRoomView: View {
                 if logsLoading { ProgressView("Loading logs…") }
             }
             Section("Account events") {
-                Text("Shared event metadata. Full diagnostics remain on their owning computer.").font(.caption).foregroundStyle(.secondary)
+                Text("Shared event metadata. Full diagnostics remain on their owning computer.").font(.caption).foregroundStyle(NativeTheme.muted)
                 ForEach(Array(shared.snapshot["logs"].array.dropFirst(accountLogPage * 50).prefix(50)), id: \.self) { item in
                     NativeLogRow(item: item, timezone: shared.snapshot["preferences"]["timezone"].string) { item }
                 }
@@ -220,13 +229,13 @@ private struct NativeResourcesView: View {
                 TextField("Filter processes and tabs by name", text: $query).accessibilityIdentifier("resource-filter")
                 HStack { Toggle("System", isOn: $system); Toggle("Loaded", isOn: $loaded); Toggle("Unloaded", isOn: $unloaded) }.toggleStyle(.button).font(.caption)
                 Button("Refresh usage", systemImage: "arrow.clockwise") { Task { await refresh() } }.accessibilityIdentifier("resource-refresh")
-                Text("Shared process usage appears once in its system row. iOS cannot inspect other apps’ memory.").font(.caption).foregroundStyle(.secondary)
+                Text("Shared process usage appears once in its system row. iOS cannot inspect other apps’ memory.").font(.caption).foregroundStyle(NativeTheme.muted)
             }
             ForEach(rows) { row in
                 VStack(alignment: .leading, spacing: 5) {
                     Text(row.title).font(.headline)
                     Text(row.kind == "system" ? "App/system process" : row.kind == "loaded" ? "Loaded tab" : "Unloaded tab").font(.caption)
-                    Text(row.shared ? "Shared process usage shown above" : "CPU \(row.metric("cpuPercent", suffix: "%")) · Memory \(row.metric("memoryBytes", suffix: " MB", scale: 1_048_576))").font(.caption).foregroundStyle(.secondary)
+                    Text(row.shared ? "Shared process usage shown above" : "CPU \(row.metric("cpuPercent", suffix: "%")) · Memory \(row.metric("memoryBytes", suffix: " MB", scale: 1_048_576))").font(.caption).foregroundStyle(NativeTheme.muted)
                     if row.kind != "system" {
                         HStack {
                             if row.canUnload { Button("Unload") { action("unload", row.tab["id"].string) } }
@@ -283,12 +292,12 @@ private struct NativeLogRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack { Text(item["level"].string.uppercased()).font(.caption.bold()); Text(item["event"].string.isEmpty ? item["code"].string : item["event"].string).font(.caption) }
             Text(item["summary"].string.isEmpty ? item["message"].string : item["summary"].string).lineLimit(3)
-            if let date = ProviderAllowance.date(item["createdAt"].string) { Text(nativeTimestamp(date, timezone: timezone)).font(.caption2).foregroundStyle(.secondary) }
+            if let date = ProviderAllowance.date(item["createdAt"].string) { Text(nativeTimestamp(date, timezone: timezone)).font(.caption2).foregroundStyle(NativeTheme.muted) }
             DisclosureGroup("Details", isExpanded: $expanded) {
                 if expanded {
                 if let detail {
-                    if detail["truncated"].bool { Text("This entry exceeded the diagnostic size limit. Retained content follows.").font(.caption).foregroundStyle(.secondary) }
-                    if detail["legacy"].bool { Text("Imported legacy entry; previously omitted details are unavailable.").font(.caption).foregroundStyle(.secondary) }
+                    if detail["truncated"].bool { Text("This entry exceeded the diagnostic size limit. Retained content follows.").font(.caption).foregroundStyle(NativeTheme.muted) }
+                    if detail["legacy"].bool { Text("Imported legacy entry; previously omitted details are unavailable.").font(.caption).foregroundStyle(NativeTheme.muted) }
                     ScrollView { VStack(alignment: .leading) { Text(detail["message"].string); Text(detail["details"].pretty); Text(JSON.object(detail.object.filter { !["message", "details", "summary"].contains($0.key) }).pretty) }.font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 360)
                 } else if let failure { Text(failure).foregroundStyle(.orange); Button("Retry") { self.failure = nil } }
                 else { ProgressView("Loading details…").task { do { detail = try await load() } catch { failure = error.localizedDescription } } }
@@ -300,20 +309,26 @@ private struct NativeLogRow: View {
 struct SharedAccountView: View {
     @EnvironmentObject var life: LifeStore
     @EnvironmentObject var shared: SharedAppStore
-    @State private var origin = "https://proteus.example"
+    @State private var origin = ""
+    private var signInDisabled: Bool { life.busy || origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var body: some View {
         NativeForm {
             Section("Website account") {
-                TextField("HTTPS website", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Text("Team lists, links, notification history and preferences require separate app access. Life access remains independent of Computer pairing.").font(.footnote).foregroundStyle(.secondary)
-                Button(life.credential?.appAuthorized == true ? "Reconnect website account" : "Connect website account") { Task { await life.signIn(website: origin, sharedApp: true); await shared.refresh(life); await NativeNotifications.shared.syncSubscription() } }.disabled(life.busy)
-                if life.signedIn { Text((shared.accountConnected ? "Website account connected" : "Website account saved · refresh to verify connection") + (life.credential?.appAuthorized == true ? " · shared app authorized" : " · shared app authorization needed")).font(.caption); Text(life.website).font(.caption); Button("Sign out", role: .destructive) { Task { await NativeNotifications.shared.disable(); await life.signOut(); shared.reset(for: life.accountIdentity) } } }
+                TextField("HTTPS website", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("website-account-origin")
+                Text("Sign in for the private relay. Shared tools and Life records are optional.").font(.footnote).foregroundStyle(NativeTheme.muted)
+                if !life.signedIn {
+                    Button("Sign in for relay access") { Task { await life.signIn(website: origin, relayOnly: true) } }.disabled(signInDisabled)
+                }
+                Button(life.credential?.appAuthorized == true ? "Reconnect website account" : "Connect website account") { Task { await life.signIn(website: origin, sharedApp: true); await shared.refresh(life); await NativeNotifications.shared.syncSubscription() } }.disabled(signInDisabled)
+                if let website = life.website { Text(life.credential?.relayOnly == true ? "Relay access only" : shared.accountConnected ? "Website account connected" : "Website account saved").font(.caption); Text(website).font(.caption); Button("Sign out", role: .destructive) { Task { await NativeNotifications.shared.disable(); await life.signOut(); shared.reset(for: life.accountIdentity) } } }
                 if let error = life.error { Text(error).foregroundStyle(.orange) }; if let error = shared.error { Text(error).foregroundStyle(.orange) }
             }
             if life.credential?.appAuthorized == true { SharedPreferencesView(); NativeBrowserProfilePreferences() }
-            Section("Account & Security") { Link("Manage passkeys, MFA and active connections", destination: URL(string: life.website + "/security")!) }
-            Section { NavigationLink("Life account") { LifeAccountView() }; Text("Computer pairing keys remain in Keychain. Relay connection errors never erase saved pairing keys or history.").font(.caption).foregroundStyle(.secondary) }
-        }.background(NativeTheme.background).navigationTitle("Account & Security").onAppear { origin = life.website }
+            if let security = life.websiteURL(path: "/security") {
+                Section("Account & Security") { Link("Manage passkeys, MFA and active connections", destination: security) }
+            }
+            Section { NavigationLink("Life account") { LifeAccountView() }; Text("Computer pairing keys remain in Keychain. Relay connection errors never erase saved pairing keys or history.").font(.caption).foregroundStyle(NativeTheme.muted) }
+        }.nativeEditorSurface().navigationTitle("Account & Security").onChange(of: life.website, initial: true) { _, website in origin = website ?? "" }
     }
 }
 
@@ -342,7 +357,7 @@ struct NativeBrowserProfilePreferences: View {
     var body: some View {
         Section("Browser profiles") {
             Toggle("Enable additional profiles", isOn: $shared.profilesEnabled)
-            Text("Names and settings sync through your account. Website sign-ins stay on this device. Default preserves your existing browser session.").font(.caption).foregroundStyle(.secondary)
+            Text("Names and settings sync through your account. Website sign-ins stay on this device. Default preserves your existing browser session.").font(.caption).foregroundStyle(NativeTheme.muted)
             Button("Refresh profiles") { Task { await shared.refresh(life) } }
             ForEach(shared.browserProfiles, id: \.self) { profile in
                 HStack {
@@ -357,7 +372,7 @@ struct NativeBrowserProfilePreferences: View {
             if shared.profilesEnabled && shared.profilesVerified {
                 Button("Add profile") { selected = .null; name = ""; renaming = true }
             }
-            Text("Apple Passwords and Bitwarden use system Password AutoFill. Open Browser settings to configure AutoFill; desktop browser extensions do not run in the native browser.").font(.caption).foregroundStyle(.secondary)
+            Text("Apple Passwords and Bitwarden use system Password AutoFill. Open Browser settings to configure AutoFill; desktop browser extensions do not run in the native browser.").font(.caption).foregroundStyle(NativeTheme.muted)
         }
         .alert(selected == .null ? "New browser profile" : "Rename profile", isPresented: $renaming) {
             TextField("Profile name", text: $name)
@@ -412,8 +427,8 @@ struct NativeBrowserHistoryView: View {
                 Picker("Computer", selection: Binding(get: { host }, set: { value in host = value; profile = ""; openFailure = nil; rows = []; cursor = nil; preloaded = []; more = false; profileOwner = value; ownerProfiles = [] })) { ForEach(destinations.destinations) { item in Text(item.label).tag(item.id) } }
                 Picker("Profile", selection: $profile) { ForEach(historyProfiles, id: \.self) { item in Text(item["name"].string).tag(item["id"].string) } }.accessibilityIdentifier("owner-history-profile")
                 TextField("Search all owner history", text: $query).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Text(shared.historyStatus[host] ?? "Connect a computer to load its history.").font(.caption).foregroundStyle(.secondary)
-                if remote?.connected != true { Text("Offline search covers the cached last 30 days only.").font(.caption).foregroundStyle(.secondary) }
+                Text(shared.historyStatus[host] ?? "Connect a computer to load its history.").font(.caption).foregroundStyle(NativeTheme.muted)
+                if remote?.connected != true { Text("Offline search covers the cached last 30 days only.").font(.caption).foregroundStyle(NativeTheme.muted) }
                 if let openFailure { Text(openFailure).font(.caption).foregroundStyle(.orange) }
             }
             Section { Button("History synchronization") { synchronization = true }.disabled(remote == nil).accessibilityIdentifier("owner-history-settings") }
@@ -421,7 +436,7 @@ struct NativeBrowserHistoryView: View {
                 Section(day.formatted(date: .abbreviated, time: .omitted)) {
                     ForEach(rows.filter { ProviderAllowance.date($0["visitedAt"].string).map { Calendar.current.isDate($0, inSameDayAs: day) } == true }, id: \.self) { item in
                         Button { openFailure = shared.openHistoryVisit(item, ownerHostID: host) == nil ? shared.error : nil } label: {
-                            VStack(alignment: .leading) { Text(item["title"].string.isEmpty ? item["url"].string : item["title"].string); Text(item["url"].string).font(.caption).foregroundStyle(.secondary).lineLimit(1); if let date = ProviderAllowance.date(item["visitedAt"].string) { Text(date.formatted(date: .omitted, time: .shortened)).font(.caption2).foregroundStyle(.secondary) } }
+                            VStack(alignment: .leading) { Text(item["title"].string.isEmpty ? item["url"].string : item["title"].string); Text(item["url"].string).font(.caption).foregroundStyle(NativeTheme.muted).lineLimit(1); if let date = ProviderAllowance.date(item["visitedAt"].string) { Text(date.formatted(date: .omitted, time: .shortened)).font(.caption2).foregroundStyle(NativeTheme.muted) } }
                         }
                     }
                 }
@@ -432,7 +447,7 @@ struct NativeBrowserHistoryView: View {
         .task(id: host + "|" + profile + "|" + query) { await reload() }
         .task(id: host + "|" + String(remote?.connected ?? false)) { await loadOwnerProfiles() }
         .onAppear { if host.isEmpty { host = destinations.selectedID ?? "" } }
-        .sheet(isPresented: $synchronization) { if let remote { NavigationStack { NativeHistorySynchronizationView(remote: remote).navigationTitle("History synchronization").navigationBarTitleDisplayMode(.inline).toolbar { Button("Done") { synchronization = false } } }.id(host) } }
+        .nativeSheet(isPresented: $synchronization) { if let remote { NavigationStack { NativeHistorySynchronizationView(remote: remote).navigationTitle("History synchronization").navigationBarTitleDisplayMode(.inline).toolbar { Button("Done") { synchronization = false } } }.id(host) } }
     }
     private func loadOwnerProfiles() async {
         if profileOwner != host { profileOwner = host; ownerProfiles = []; profile = "" }
@@ -551,8 +566,8 @@ struct NativeHistorySynchronizationView: View {
         NativeList {
             Section("Owning computer") {
                 Text(remote.displayName).font(.headline)
-                Text(remote.connected ? "Changes apply to this computer’s history and existing paired connections." : "Reconnect this computer to view or change its history settings.").font(.caption).foregroundStyle(.secondary)
-                Text("Website sessions stay separate. Sharing does not pair a new computer or grant website access. All available history cannot recover visits already pruned.").font(.caption).foregroundStyle(.secondary)
+                Text(remote.connected ? "Changes apply to this computer’s history and existing paired connections." : "Reconnect this computer to view or change its history settings.").font(.caption).foregroundStyle(NativeTheme.muted)
+                Text("Website sessions stay separate. Sharing does not pair a new computer or grant website access. All available history cannot recover visits already pruned.").font(.caption).foregroundStyle(NativeTheme.muted)
             }
             if draft != nil {
                 Section("History recording") {
@@ -560,7 +575,7 @@ struct NativeHistorySynchronizationView: View {
                     Picker("History retention", selection: Binding(get: { draft?.retentionDays ?? 0 }, set: { draft?.retentionDays = $0 })) {
                         Text("Keep all history").tag(0); Text("One week").tag(7); Text("One month").tag(30); Text("90 days").tag(90); Text("One year").tag(365)
                     }.accessibilityIdentifier("history-settings-retention")
-                    Text("This device caches 30 days; the owning computer’s retention controls its stored history.").font(.caption).foregroundStyle(.secondary)
+                    Text("This device caches 30 days; the owning computer’s retention controls its stored history.").font(.caption).foregroundStyle(NativeTheme.muted)
                 }.disabled(!remote.connected || busy)
                 ForEach(peers, id: \.self) { peer in
                     let id = peer["hostId"].string
@@ -573,16 +588,16 @@ struct NativeHistorySynchronizationView: View {
                             Toggle(profile["name"].string.isEmpty ? profile["id"].string : profile["name"].string, isOn: Binding(get: { draft?.peer(id)["profileIds"].array.contains(profile["id"]) ?? false }, set: { draft?.selectProfile(profile["id"].string, host: id, enabled: $0) })).accessibilityIdentifier("history-peer-profile-" + id + "-" + profile["id"].string)
                         }
                         let saved = draft?.original["peers"].array.first { $0["hostId"].string == id } ?? .null
-                        if let date = ProviderAllowance.date(saved["lastSyncAt"].string) { Text("Last synced " + date.formatted()).font(.caption).foregroundStyle(.secondary) }
+                        if let date = ProviderAllowance.date(saved["lastSyncAt"].string) { Text("Last synced " + date.formatted()).font(.caption).foregroundStyle(NativeTheme.muted) }
                         if !saved["error"].string.isEmpty { Text(saved["error"].string).font(.caption).foregroundStyle(.orange) }
-                        if peer["paused"].bool { Text("This paired connection is paused on its owner.").font(.caption).foregroundStyle(.secondary) }
+                        if peer["paused"].bool { Text("This paired connection is paused on its owner.").font(.caption).foregroundStyle(NativeTheme.muted) }
                     }.disabled(!remote.connected || busy)
                 }
-                if peers.isEmpty { Section { Text("Pair another computer on this owner to configure replication.").font(.caption).foregroundStyle(.secondary) } }
+                if peers.isEmpty { Section { Text("Pair another computer on this owner to configure replication.").font(.caption).foregroundStyle(NativeTheme.muted) } }
             }
             Section {
                 if busy { ProgressView("Loading history settings") }
-                if let status { Text(status).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("history-settings-status") }
+                if let status { Text(status).font(.caption).foregroundStyle(NativeTheme.muted).accessibilityIdentifier("history-settings-status") }
                 Button("Refresh settings") { Task { await load() } }.disabled(!remote.connected || busy)
                 Button("Save sync settings") { Task { await save() } }.disabled(draft == nil || !remote.connected || busy).accessibilityIdentifier("history-settings-save")
             }
@@ -615,14 +630,14 @@ struct NativePasswordAutoFillPreferences: View {
     @State private var autofillError: String?
     var body: some View {
         Section("Password AutoFill") {
-            Text("Apple Passwords and Bitwarden use system Password AutoFill in website sign-in fields. On iPhone or iPad, enable AutoFill Passwords and Passkeys in Settings → General → AutoFill & Passwords, and select Passwords. On earlier iOS versions, look under Settings → Passwords → Password Options. Apple handles credential selection and Face ID or Touch ID. Desktop browser extensions and Ghostery filters do not run inside the native browser.").font(.caption).foregroundStyle(.secondary)
+            Text("Apple Passwords and Bitwarden use system Password AutoFill in website sign-in fields. On iPhone or iPad, enable AutoFill Passwords and Passkeys in Settings → General → AutoFill & Passwords, and select Passwords. On earlier iOS versions, look under Settings → Passwords → Password Options. Apple handles credential selection and Face ID or Touch ID. Desktop browser extensions and Ghostery filters do not run inside the native browser.").font(.caption).foregroundStyle(NativeTheme.muted)
             Button("Open Password AutoFill settings") {
                 Task {
                     do { try await ASSettingsHelper.openCredentialProviderAppSettings(); autofillError = nil }
                     catch { autofillError = error.localizedDescription }
                 }
             }.accessibilityIdentifier("password-autofill-settings")
-            if let autofillError { Text(autofillError).font(.caption).foregroundStyle(.secondary) }
+            if let autofillError { Text(autofillError).font(.caption).foregroundStyle(NativeTheme.muted) }
         }
     }
 }
@@ -632,7 +647,7 @@ struct NativeDownloadPreferences: View {
     @AppStorage("proteus.keep-screen-awake") private var keepScreenAwake = false
     @State private var choosing = false
     @State private var showing = false
-    var body: some View { Form { Section("Downloads") {
+    var body: some View { NativeForm { Section("Downloads") {
         Text(shared.downloadFolderName)
         Text("Files are saved in this device’s Downloads folder in Proteus by default. Choose a folder in Files to use another location.").font(.caption)
         Button("Choose download folder") { choosing = true }
@@ -643,7 +658,7 @@ struct NativeDownloadPreferences: View {
         Toggle("Keep screen awake", isOn: $keepScreenAwake).accessibilityIdentifier("keep-screen-awake")
         Stepper("Ordinary tabs kept loaded: \(shared.loadedTabLimit)", value: $shared.loadedTabLimit, in: 1...256).accessibilityIdentifier("loaded-tab-limit")
         Text("The default is 6. Higher values use more RAM. Recently used and Persisted tabs stay protected from automatic unloading; increasing this value does not open unopened tabs.").font(.caption)
-    }; NativePasswordAutoFillPreferences() }.sheet(isPresented: $choosing) { NativeDownloadFolderPicker { shared.chooseDownloadDirectory($0); choosing = false } }.sheet(isPresented: $showing) { NativeDownloadsView() } }
+    }; NativePasswordAutoFillPreferences() }.nativeSheet(isPresented: $choosing) { NativeDownloadFolderPicker { shared.chooseDownloadDirectory($0); choosing = false } }.nativeSheet(isPresented: $showing) { NativeDownloadsView() } }
 }
 
 
@@ -730,7 +745,7 @@ struct NativePaletteView: View {
                 Slider(value: $editor.value.brightness, in: -30...30, step: 1).accessibilityIdentifier("palette-lightness")
                 Text("Surface saturation \(Int(palette.value.saturation))%")
                 Slider(value: $editor.value.saturation, in: -30...30, step: 1).accessibilityIdentifier("palette-saturation")
-                Text("Sliders leave bright text, icons and highlights at their selected colors.").font(.caption).foregroundStyle(.secondary)
+                Text("Sliders leave bright text, icons and highlights at their selected colors.").font(.caption).foregroundStyle(NativeTheme.muted)
             }
             ForEach(NativePalette.groups, id: \.0) { group in
                 Section(group.0) { ForEach(group.1.filter { NativePalette.visibleKeys.contains($0.0) }, id: \.0) { item in

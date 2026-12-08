@@ -102,6 +102,40 @@ function fixture({ sameDestination = false } = {}) {
     mutateScope: () => remote.revision++
   };
 }
+test('unavailable update review identifies the scope and pending tab without exposing failure URLs',async()=>{
+ const f=fixture(),original=f.options.request;
+ f.options.scopeLabel=()=> 'General';
+ f.options.request=async(scope,action,args)=>{if(action==='mutate')throw Error('Browser tab is closed or unavailable. https://private.test/secret');return original(scope,action,args);};
+ const sync=createTabSynchronizer(f.options),review=await sync.reviewConflicts();
+ assert.equal(review.unavailable.length,1);const issue=review.unavailable[0];
+ assert.equal(issue.scopeName,'General');assert.equal(issue.reason,'browser-view-unavailable');
+ assert.equal(issue.tabs[0].id,f.owner.id);assert.deepEqual(issue.tabs[0].operations,['browser-navigate']);
+ assert.doesNotMatch(JSON.stringify(review),/private\.test|secret/);
+});
+test('a failed native apply identifies its tab even when the outbox is empty',async()=>{
+ const scope={scope:'team',id:'team'},local=[{id:'tab',type:'browser',title:'Saved'}];
+ const sync=createTabSynchronizer({scopes:()=>[scope],readLocal:async()=>local,request:async()=>({revision:1,tabs:local}),apply:async()=>{throw Object.assign(Error('Browser tab is closed or unavailable.'),{tabSyncIssue:{id:'tab',operation:'apply-history'}});}});
+ const review=await sync.reviewConflicts();assert.deepEqual(review.unavailable[0].tabs,[{id:'tab',title:'Saved',operations:['apply-history']}]);
+});
+test('explicit retry keeps the pending operation and repeats only its original receipt',async()=>{
+ const f=fixture(),original=f.options.request,seen=[];let failing=true;
+ f.options.request=async(scope,action,args,receipt)=>{
+  if(action==='mutate'&&args.operations.some(op=>op.action.startsWith('browser-'))){seen.push(receipt.id);if(failing)throw Error('Temporary unavailable view');}
+  return original(scope,action,args,receipt);
+ };
+ const sync=createTabSynchronizer(f.options);await sync.reviewConflicts();assert.equal(seen.length,1);
+ failing=false;await sync.retrySync(f.scope);assert.equal(seen.length,2);assert.equal(seen[1],seen[0]);
+ await assert.rejects(sync.retrySync({scope:'project',id:'different'}),/no longer open/);
+});
+test('update retry is scoped to the current job and owning window',async()=>{
+ const job={id:randomUUID(),runId:randomUUID(),revision:4,phase:'prepared',file:'/synthetic/job.json'},windowId=randomUUID(),calls=[];
+ const service={retryUpdateWindow:async(...args)=>calls.push(args),reviewUpdateWindows:async()=>[{windowId,conflicts:[],unavailable:[{scope:'project',scopeId:'general'}]}]};
+ const controller={job:()=>job,owns:()=>true,service},value={action:'retry-navigation',id:job.id,expectedRevision:4,windowId,scope:'project',scopeId:'general'};
+ assert.equal((await updateNavigationReview(controller,value,job.runId)).state,'unavailable');
+ assert.deepEqual(calls,[[windowId,{scope:'project',scopeId:'general'}]]);
+ await assert.rejects(updateNavigationReview(controller,{...value,expectedRevision:3},job.runId),/changed/);
+ await assert.rejects(updateNavigationReview(controller,value,randomUUID()),/original/);
+});
 test('update navigation choices bind to a private window review and retire exactly the selected action', async () => {
   for (const decision of ['preserve-both', 'keep-saved', 'defer']) {
     const f = fixture(),

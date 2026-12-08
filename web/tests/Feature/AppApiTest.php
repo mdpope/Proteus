@@ -58,6 +58,38 @@ class AppApiTest extends TestCase
         $this->assertDatabaseCount('app_records', 0);
     }
 
+    public function test_camera_catalog_and_grid_layouts_are_account_scoped_and_revision_checked(): void
+    {
+        $url = '/api/v1/app/security-cameras';
+        $this->getJson($url)->assertUnauthorized();
+        $owner = $this->owner();
+        Passport::actingAs($owner, ['app:read']);
+        $this->getJson($url)->assertOk()->assertJsonPath('revision', 0)->assertJsonPath('enabled', false);
+        $this->putJson($url, [])->assertForbidden();
+        Passport::actingAs($owner, ['app:read', 'app:write']);
+        $camera = [
+            'id' => (string) Str::uuid(), 'name' => 'Synthetic driveway', 'address' => 'nvr.example.test', 'port' => 554,
+            'channel' => 1, 'sd' => ['codec' => 'h264', 'width' => 360, 'height' => 640],
+            'hd' => ['codec' => 'h265', 'width' => 1080, 'height' => 1920], 'vaultItemId' => (string) Str::uuid(),
+        ];
+        $tile = ['cameraId' => $camera['id'], 'quality' => 'hd', 'x' => 0.25, 'y' => 0, 'width' => 0.75, 'height' => 1];
+        $grid = ['id' => (string) Str::uuid(), 'name' => 'Yard', 'tiles' => [$tile]];
+        $catalog = ['expectedRevision' => 0, 'enabled' => true, 'cameras' => [$camera], 'grids' => [$grid]];
+        $this->putJson($url, array_replace_recursive($catalog, ['cameras' => [['address' => 'rtsp://user:password@nvr.example.test']]]))->assertUnprocessable();
+        $this->putJson($url, array_replace_recursive($catalog, ['grids' => [['tiles' => [['width' => 0.8]]]]]))->assertUnprocessable();
+        $this->putJson($url, array_replace_recursive($catalog, ['grids' => [['tiles' => [['cameraId' => (string) Str::uuid()]]]]]))->assertUnprocessable();
+        $this->putJson($url, $catalog)->assertOk()->assertJsonPath('revision', 1)->assertJsonPath('grids.0.tiles.0', $tile);
+        $this->putJson($url, $catalog)->assertConflict();
+        $catalog['expectedRevision'] = 1;
+        $catalog['grids'][0]['name'] = 'Driveway';
+        $this->putJson($url, $catalog)->assertOk()->assertJsonPath('revision', 2)->assertJsonPath('cameras.0.id', $camera['id']);
+        Passport::actingAs($this->owner(), ['app:read', 'app:write']);
+        $this->getJson($url)->assertOk()->assertJsonPath('cameras', [])->assertJsonPath('grids', []);
+        $this->putJson($url, $catalog)->assertConflict();
+        Passport::actingAs($owner, ['app:read']);
+        $this->getJson($url)->assertOk()->assertJsonPath('grids.0.name', 'Driveway');
+    }
+
     public function test_bootstrap_excludes_collections_and_opt_in_pages_detect_changes(): void
     {
         $user = $this->owner();

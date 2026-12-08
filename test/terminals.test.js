@@ -86,7 +86,14 @@ test('a desktop chat needs separate human approval for terminal history and exac
  const controller=new AbortController(),run={id:'chat',trigger:'chat',schedule:{context:{workspaceId:'test'}}};
  const turn={controller},running=new Map([[run.id,turn]]),prompts=[];
  const engine={running,getRun:()=>run,persist:()=>{},ask:(_run,request)=>new Promise(resolve=>prompts.push({request,resolve}))};
- const terminal=terminalAgentForTurn(f.store,engine,run.id);
+ const placement={destination:{type:'project',id:'project-a'},parentId:'project:local:project-a',projectName:'Build project'};
+ let opens=0;
+ const terminal=terminalAgentForTurn(f.store,engine,run.id,{placementFor:()=>placement,openTab:(session,source,destination)=>{
+  opens++;
+  assert.equal(source.id,run.id);
+  assert.equal(destination,placement);
+  return {tabId:'terminal:'+session.id,parentId:placement.parentId,destination:placement.destination};
+ }});
  assert.equal((await terminal({action:'list'})).terminals[0].id,old.id);
  await assert.rejects(terminal({action:'read-history',terminalId:old.id}),/Request approval/);
  const historyRequest={action:'request-history',terminalId:old.id,operationId:randomUUID()};
@@ -103,9 +110,12 @@ test('a desktop chat needs separate human approval for terminal history and exac
  launch.operationId=randomUUID();
  const pending=terminal(launch),retry=terminal(launch);
  assert.match(prompts[2].request.question,/OS permissions/);
+ assert.match(prompts[2].request.question,/terminal tab in Build project/);
  assert.equal((await terminal({action:'status',operationId:launch.operationId})).status,'pending');
  assert.equal(f.calls.length,1);prompts[2].resolve('approve');
  const created=await pending;assert.equal(created.terminalId,(await retry).terminalId);assert.equal(f.calls.length,2);
+ assert.equal(opens,1);
+ assert.equal(created.placement.parentId,placement.parentId);
  assert.ok(!JSON.stringify(f.calls[1].args).includes('startup-must-be-skipped'));
  assert.throws(()=>f.store.agentAccess.handle({action:'snapshot',terminalId:created.terminalId},'another-chat',controller.signal),/not shared/);
  const snapshot=await terminal({action:'snapshot',terminalId:created.terminalId});
@@ -121,6 +131,7 @@ test('a desktop chat needs separate human approval for terminal history and exac
  running.set(run.id,{controller:new AbortController()});
  const nextTurn=terminalAgentForTurn(f.store,engine,run.id);
  assert.equal((await nextTurn(launch)).active,false);assert.equal(f.calls.length,2);
+ assert.deepEqual((await nextTurn({action:'status',operationId:launch.operationId})).placement,created.placement);
  await assert.rejects(nextTurn({action:'read-history',terminalId:old.id}),/Request approval/);
  run.schedule.executionPermissions={sandboxedCommands:true};
  await assert.rejects(nextTurn(launch),/Scoped schedules/);

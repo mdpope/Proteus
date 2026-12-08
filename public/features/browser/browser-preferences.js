@@ -3,6 +3,7 @@ import {showSitePermissionRows} from './site-permission-rows.js';
 import {mountApplePasswords,mountBitwardenBiometrics} from './password-autofill.js';
 import {mountLinkRoutingPreferences} from './link-routing-preferences.js';
 import {browserSearchEngines,browserDefaultEngine,setBrowserDefaultEngine} from './browser-home.js';
+import {mountElementFilters} from './element-filters.js';
 
 function mountBrowserDNS(ui, container, settings) {
  const section = document.createElement('section');
@@ -178,6 +179,7 @@ export async function renderBrowserPreferences(ui,container){
  const filtering=document.createElement('section');filtering.className='card';
  filtering.innerHTML=`<h2>${e(profile.name)}</h2><label class="checkbox-row"><input data-blocking type="checkbox" ${profile.settings?.blockingEnabled!==false?'checked':''}>Block ads and trackers with Ghostery</label><label>Paused website origins · one per line<textarea data-exceptions>${e((profile.settings?.exceptions||[]).join('\n'))}</textarea></label><button data-save-privacy>Save filtering settings</button>`;
  panels.filtering.append(filtering);
+ if(window.desktop?.browser)mountElementFilters(filtering,profile.id,ui.toast);
  filtering.querySelector('[data-save-privacy]').onclick=()=>void (async()=>{
   const latest=(await ui.api('/api/browser-profiles')).items.find(item=>item.id===profile.id);
   if(!latest)throw Error('This browser profile is unavailable.');

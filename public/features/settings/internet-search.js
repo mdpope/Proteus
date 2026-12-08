@@ -29,11 +29,35 @@ export function mountInternetSearch(ui){
   });if(surface.active())prompt.focus();
 }
 export async function renderInternetDefaults(ui,container,active=()=>true){
-  const settings=ui.state.data.settings,values=structuredClone(settings.internetSearches||{}),providers=internetProviders(ui.state.data),catalogs={};
+  const settings=ui.state.data.settings,values=structuredClone(settings.internetSearches||{}),providers=internetProviders(ui.state.data),catalogs={},edited=new Set();
+  let expectedRevision=settings.revision;
   const draw=()=>{if(!active())return;container.innerHTML=`<section class="card"><h2>Internet Search defaults</h2><p>Each search starts with these provider settings and the selected workspace’s defaults. You can change models after starting a chat.</p>${providers.map(id=>`<fieldset data-search-provider="${ui.escape(id)}"><legend>${ui.escape(providerLabel(id))}</legend><div class="row">${searchDefaultsFields(id,catalogs[id],values[id],ui.escape)}</div>${catalogs[id]?.error?`<p class="note">${ui.escape(catalogs[id].error)}</p>`:''}</fieldset>`).join('')}<div class="actions"><button id="refresh-search-models">Refresh models</button><button id="save-search-defaults" class="primary">Save defaults</button></div><p id="search-default-status" role="status"></p></section>`;
-    container.querySelectorAll('[data-search-option]').forEach(select=>select.onchange=()=>{const id=select.dataset.provider,key=select.dataset.searchOption;values[id]??={};values[id][key]=select.value;if(key==='model'){values[id]={model:select.value};draw();}});
+    container.querySelectorAll('[data-search-option]').forEach(select=>select.onchange=()=>{const id=select.dataset.provider,key=select.dataset.searchOption;edited.add(id);values[id]??={};values[id][key]=select.value;if(key==='model'){values[id]={model:select.value};draw();}});
     container.querySelector('#refresh-search-models').onclick=()=>void load(true);
-    container.querySelector('#save-search-defaults').onclick=async()=>{try{const latest=ui.state.data.settings;const saved=await ui.api('/api/settings',{settings:{...latest,internetSearches:Object.fromEntries(Object.entries(values).filter(([,v])=>v.model))},expectedRevision:latest.revision});ui.state.data.settings=saved;container.querySelector('#search-default-status').textContent='Saved.';}catch(error){ui.toast(error.message);}};
+    container.querySelector('#save-search-defaults').onclick=async()=>{
+      const status=container.querySelector('#search-default-status');
+      const latest=ui.state.data.settings;
+      const internetSearches={...latest.internetSearches};
+      for(const id of edited){
+        const options=values[id];
+        if(!options?.model){
+          status.textContent='Choose a model for '+providerLabel(id)+'.';
+          container.querySelector('[data-provider="'+id+'"][data-search-option="model"]').focus();
+          return;
+        }
+        internetSearches[id]=options;
+      }
+      if(!edited.size){status.textContent='No changes to save.';return;}
+      try {
+        const saved=await ui.api('/api/settings',{settings:{...latest,internetSearches},expectedRevision});
+        ui.state.data.settings=saved;
+        expectedRevision=saved.revision;
+        for(const id of edited){
+          if(JSON.stringify(values[id])===JSON.stringify(saved.internetSearches[id]))edited.delete(id);
+        }
+        status.textContent='Saved.';
+      } catch(error){status.textContent=error.message;}
+    };
   };
   let loading=false;
   const load=async(force=false)=>{if(loading)return;loading=true;try{await Promise.all(providers.map(async id=>{try{catalogs[id]=await ui.api('/api/provider',{provider:id,force});}catch(error){catalogs[id]={...catalogs[id],error:error.message};}if(active())draw();}));}finally{loading=false;}};

@@ -251,7 +251,7 @@ export class ChatControl {
     if(args.action==='create'&&args.purpose==='build'&&args.hostId!==this.localId()&&!(await this.connection(args.hostId)).capabilities.includes('chat.build-coordinator.v1'))throw Error('This destination needs build-coordinator support before saved update defaults can be captured.');
     if(args.action==='create'&&!['update','build'].includes(args.purpose))await this.validateModel(args.hostId,{...args,model:args.model??''});
     this.assertAccess(actor,args.hostId,actionScope,args.chatId,projectId);
-    const task={schemaVersion:1,...(sendModelOptions?{sendModelOptions,sendProvider}:{}),id:randomUUID(),operationId:args.operationId,actor,originChatId,hostId:args.hostId,chatId:args.chatId||null,projectId:actualProjectId,args:structuredClone(args),digest:signature,action:args.action,state:'prepared',status:'dispatching',baseline,notify:args.notify===true,createdAt:new Date().toISOString(),issuedAt:new Date().toISOString()};
+    const task={schemaVersion:1,...(sendModelOptions?{sendModelOptions,sendProvider}:{}),id:randomUUID(),operationId:args.operationId,actor,originChatId,hostId:args.hostId,chatId:args.chatId||null,projectId:actualProjectId,args:structuredClone(args),digest:signature,action:args.action,state:'prepared',status:'dispatching',baseline,notify:args.notify===true||args.purpose==='update'&&!!originChatId&&args.notify!==false,createdAt:new Date().toISOString(),issuedAt:new Date().toISOString()};
     this.save(task);return this.perform(task);
   }
   perform(task){
@@ -307,7 +307,10 @@ export class ChatControl {
     if(task.action==='send'&&run.queuedMessages?.some(m=>m.id===task.id)){view.status='queued';view.pending=null;view.outcome='not-completed';}
     const signature=digest(view),recovered=!!task.deliveryError;delete task.deliveryError;
     if(task.observation===signature){if(recovered)this.save(task);await this.deliver(task);return;}
-    const feedbackKey=view.pending?.id|| (terminal.has(view.status)?(run.turns?.at(-1)?.id||run.updatedAt)+'-'+run.status:null);
+    const job=view.update?.job;
+    const updateIssue=job&&(job.error||job.phase==='attention'||job.phase==='prepared'&&job.blocker||job.outcome==='rollback');
+    const feedbackKey=view.pending?.id|| (terminal.has(view.status)?(run.turns?.at(-1)?.id||run.updatedAt)+'-'+run.status:
+      updateIssue?'update-'+digest([job.id,job.phase,job.outcome,job.error,job.blocker]):null);
     task.observation=signature;task.status=view.status;task.updatedAt=new Date().toISOString();task.feedback=view;delete task.error;
     if(feedbackKey&&task.feedbackKey!==feedbackKey){task.feedbackKey=feedbackKey;task.deliveries??=[];task.deliveries.push({id:randomUUID(),view,at:task.updatedAt});}
     this.save(task);await this.deliver(task);

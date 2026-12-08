@@ -96,7 +96,7 @@ struct NativeHistorySiteIcon: View {
     let item: JSON
     @State private var image: UIImage?
     var body: some View {
-        Group { if let image { Image(uiImage: image).resizable().scaledToFit() } else { Image(systemName: "globe").foregroundStyle(.secondary) } }.frame(width: 20, height: 20).accessibilityHidden(true)
+        Group { if let image { Image(uiImage: image).resizable().scaledToFit() } else { Image(systemName: "globe").foregroundStyle(NativeTheme.muted) } }.frame(width: 20, height: 20).accessibilityHidden(true)
             .task(id: item["favicon"].string) {
                 let text = item["favicon"].string
                 guard text.hasPrefix("data:image/png;base64,"), text.count <= 98304, let data = Data(base64Encoded: String(text.dropFirst(22))) else { image = nil; return }

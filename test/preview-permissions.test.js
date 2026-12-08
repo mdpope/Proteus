@@ -73,6 +73,8 @@ test('scoped runs can remove an old override and remember the exact owner-offere
  const variants={...request,permissionChoices:[...request.permissionChoices,{value:'allow-schedule-scoped',label:'Variations'}]};
  assert.match(previewApprovalChoices(variants),/Remember variations/);
  assert.match(previewRememberEffect(variants,'allow-schedule-scoped'),/writable folders/);
+ const entrypoint={...request,permissionChoices:[...request.permissionChoices,{value:'allow-schedule-entrypoint',label:'Read files'}]};
+ assert.match(previewRememberDialog(entrypoint),/approved data files with cat/);assert.match(previewRememberEffect(entrypoint,'allow-schedule-entrypoint'),/JSON stdin/);
  const structured={...request,details:{...request.details,commandIdentity:{input:'json-stdin'}}};
  assert.match(previewApprovalChoices(structured),/Remember this command with JSON input/);
  assert.doesNotMatch(previewApprovalChoices(structured),/Remember variations/);

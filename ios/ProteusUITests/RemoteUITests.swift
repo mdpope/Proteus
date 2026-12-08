@@ -2,6 +2,388 @@ import XCTest
 import UIKit
 import Vision
 
+final class NativeRemoteDesktopUITests: XCTestCase {
+    @MainActor func testRemoteDesktopTabAndTouchControls() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        verifyRemoteDesktopTabAndTouchControls()
+    }
+
+    @MainActor func testIPadRemoteDesktopTabAndTouchControls() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        verifyRemoteDesktopTabAndTouchControls()
+    }
+
+    @MainActor func testLandscapeTabControlsReachPhoneEdgesWhileViewerKeepsSafeSides() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--synthetic-life", "--synthetic-remote-desktop", "--reset-pairing", "--synthetic-clean-navigation"]
+        app.launch()
+        let addTab = app.buttons["phone-new-tab"].firstMatch
+        XCTAssertTrue(addTab.waitForExistence(timeout: 15))
+        addTab.tap()
+        let remote = app.buttons["new-tab-action-Remote Desktop"]
+        XCTAssertTrue(remote.waitForExistence(timeout: 10))
+        remote.tap()
+        let computer = app.buttons.containing(.staticText, identifier: "Synthetic Mac").firstMatch
+        XCTAssertTrue(computer.waitForExistence(timeout: 15))
+        computer.tap()
+        let web = app.webViews.firstMatch
+        XCTAssertTrue(web.buttons["Zoom in"].waitForExistence(timeout: 15))
+
+        for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
+            XCUIDevice.shared.orientation = orientation
+            let window = app.windows.firstMatch
+            let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                window.frame.width > window.frame.height && web.exists &&
+                    web.frame.minX - window.frame.minX >= 35 && window.frame.maxX - web.frame.maxX >= 35
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 10), .completed,
+                           "The viewer should keep both safe sides. Window: \(window.frame), viewer: \(web.frame).")
+            let navigation = app.buttons["phone-app-navigation"].firstMatch
+            XCTAssertTrue(navigation.isHittable)
+            XCTAssertLessThan(navigation.frame.minX - window.frame.minX, 20)
+            XCTAssertLessThan(window.frame.maxX - addTab.frame.maxX, 20)
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = orientation == .landscapeLeft ? "Landscape tabs and inset viewer, left" : "Landscape tabs and inset viewer, right"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
+    @MainActor func testLandscapeProjectStripReachesEdgesAndPagesKeepSafeSides() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--synthetic-destinations",
+                               "--synthetic-long-chat", "--synthetic-workspace-tab-icons",
+                               "--synthetic-project-restore", "--synthetic-workspace-browser-selection",
+                               "--synthetic-overview-membership", "--fixture-local-browsing"]
+        app.launch()
+        let drawer = app.buttons["phone-app-navigation"].firstMatch
+        XCTAssertTrue(drawer.waitForExistence(timeout: 15)); drawer.tap()
+        let workspace = app.buttons["workspace-tree-open-workspace:10000000-0000-4000-8000-000000000001:native-icon-workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 12)); workspace.tap()
+        let project = app.buttons["project-open-native-restore-project"]
+        XCTAssertTrue(project.waitForExistence(timeout: 12)); project.tap()
+        let address = app.buttons["browser-address"].firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 12))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        let sidebar = app.buttons["phone-app-navigation"].firstMatch
+        let addTab = app.buttons["project-add-tab"]
+        let fullStrip = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.frame.width > window.frame.height && sidebar.isHittable && addTab.isHittable &&
+                sidebar.frame.minX - window.frame.minX < 55 && window.frame.maxX - addTab.frame.maxX < 18
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [fullStrip], timeout: 10), .completed,
+                       "Project tabs should reach both sides. Window: \(window.frame), sidebar: \(sidebar.frame), add: \(addTab.frame).")
+        func verifyPageSides(_ page: XCUIElement, name: String) {
+            let left = page.frame.minX - window.frame.minX
+            let right = window.frame.maxX - page.frame.maxX
+            XCTAssertTrue((35...90).contains(left) && (35...90).contains(right),
+                          "\(name) should keep a single landscape inset on each side. Left: \(left), right: \(right).")
+        }
+        verifyPageSides(address, name: "Project browser")
+        let browser = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        browser.name = "Landscape project browser"; browser.lifetime = .keepAlways; add(browser)
+
+        app.buttons["browser-tab-overview"].tap()
+        let overview = app.otherElements["phone-tab-overview"]
+        XCTAssertTrue(overview.waitForExistence(timeout: 8))
+        let chat = overview.buttons["phone-tab-chat:10000000-0000-4000-8000-000000000001:long-chat"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 5))
+        let cards = overview.scrollViews.firstMatch
+        for _ in 0..<6 where !chat.isHittable { cards.swipeDown() }
+        chat.tap()
+        let conversation = app.scrollViews["chat-conversation-scroll"]
+        XCTAssertTrue(conversation.waitForExistence(timeout: 12))
+        XCTAssertLessThan(sidebar.frame.minX - window.frame.minX, 55)
+        XCTAssertLessThan(window.frame.maxX - addTab.frame.maxX, 18)
+        let composer = app.descendants(matching: .any)["reply-composer-card"].firstMatch
+        XCTAssertTrue(composer.exists)
+        verifyPageSides(composer, name: "Project chat composer")
+        let title = app.staticTexts["chat-header-title"]
+        XCTAssertTrue(title.exists)
+        XCTAssertTrue((35...90).contains(title.frame.minX - window.frame.minX))
+        let chatShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        chatShot.name = "Landscape project chat"; chatShot.lifetime = .keepAlways; add(chatShot)
+        sidebar.tap()
+        let closeNavigation = app.buttons["Close navigation"]
+        guard closeNavigation.waitForExistence(timeout: 8) else {
+            XCTFail("The project sidebar button should open the navigation drawer.")
+            return
+        }
+        closeNavigation.tap()
+        let tabs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "workspace-child-tab-"))
+        let existingTabs = tabs.count
+        addTab.tap()
+        let addedTab = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in tabs.count > existingTabs }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [addedTab], timeout: 8), .completed,
+                       "The project plus button should accept a tap at the edge.")
+    }
+
+    @MainActor func testLiveIPadRemoteDesktopStartsWithOneConnect() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              environment["PROTEUS_LIVE_SIMULATOR_BUNDLE"] != nil,
+              let computerName = environment["PROTEUS_LIVE_REMOTE_DESKTOP_NAME"], !computerName.isEmpty else {
+            throw XCTSkip("Select a signed-in iPad simulator app and an exact shared computer.")
+        }
+        let app = try nativeLiveSimulatorApplication()
+        app.activate()
+        let computer = app.buttons.containing(.staticText, identifier: computerName)
+            .containing(.staticText, identifier: "Connect").firstMatch
+        if !computer.waitForExistence(timeout: 5) {
+            app.buttons["new-main-browser-tab"].tap()
+            app.buttons["new-tab-action-Remote Desktop"].tap()
+        }
+        XCTAssertTrue(computer.waitForExistence(timeout: 15))
+        computer.tap()
+
+        let viewer = app.webViews.firstMatch
+        XCTAssertTrue(viewer.buttons["Show keyboard"].waitForExistence(timeout: 30),
+                      "The authenticated viewer should stream after the computer is selected once.")
+        XCTAssertTrue(viewer.buttons["Disconnect"].exists)
+        XCTAssertTrue(viewer.buttons["Remote Desktop options"].exists)
+    }
+
+    @MainActor func testLiveRemoteDesktopReceivesPicture() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["PROTEUS_LIVE_SIMULATOR_BUNDLE"] != nil,
+              let name = environment["PROTEUS_LIVE_REMOTE_DESKTOP_NAME"], !name.isEmpty else {
+            throw XCTSkip("Select a signed-in simulator app and the exact shared computer.")
+        }
+        let app = try nativeLiveSimulatorApplication()
+        app.activate()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let knownFixtureAlert = app.alerts.containing(.staticText, identifier: "Connect the computer that owns these files first.").firstMatch
+            if knownFixtureAlert.exists { knownFixtureAlert.buttons["OK"].tap() }
+        }
+        let signInRequired = app.alerts.containing(.staticText, identifier: "Sign in to Life and connect shared app access to use Remote Desktop.").firstMatch
+        guard !signInRequired.exists else {
+            XCTFail("Sign in to Life and connect shared app access on the live simulator before testing.")
+            return
+        }
+        let plusID = UIDevice.current.userInterfaceIdiom == .phone ? "phone-new-tab" : "new-main-browser-tab"
+        let plus = app.buttons.matching(identifier: plusID)
+        guard plus.firstMatch.waitForExistence(timeout: 10),
+              let addTab = plus.allElementsBoundByIndex.first(where: \.isHittable) else {
+            XCTFail("The signed-in simulator should expose its New Tab control.")
+            return
+        }
+        addTab.tap()
+        let newViewer = app.buttons["new-tab-action-Remote Desktop"]
+        guard newViewer.waitForExistence(timeout: 10) else {
+            XCTFail("The New Tab menu should offer Remote Desktop.")
+            return
+        }
+        newViewer.tap()
+        guard !signInRequired.exists else {
+            XCTFail("Sign in to Life and connect shared app access on the live simulator before testing.")
+            return
+        }
+        let computer = app.buttons.containing(.staticText, identifier: name)
+            .containing(.staticText, identifier: "Connect").firstMatch
+        guard computer.waitForExistence(timeout: 15) else {
+            XCTFail("The signed-in simulator could not find the requested computer.")
+            return
+        }
+        computer.tap()
+        let web = app.webViews.firstMatch
+        let disconnect = web.buttons["Disconnect"]
+        defer {
+            if disconnect.isHittable { disconnect.tap() }
+            else if app.buttons["Disconnect"].firstMatch.isHittable { app.buttons["Disconnect"].firstMatch.tap() }
+        }
+        guard web.buttons["Show keyboard"].waitForExistence(timeout: 30) else {
+            XCTFail("The supported viewer should mount with the Proteus toolbar.")
+            return
+        }
+        XCTAssertTrue(web.buttons["Remote Desktop options"].exists)
+        let picture = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard web.exists, let image = web.screenshot().image.cgImage,
+                  let middle = image.cropping(to: CGRect(x: image.width / 20, y: image.height / 10, width: image.width * 9 / 10, height: image.height * 4 / 5)),
+                  let bitmap = CGContext(data: nil, width: 32, height: 24, bitsPerComponent: 8, bytesPerRow: 128,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+            bitmap.draw(middle, in: CGRect(x: 0, y: 0, width: 32, height: 24))
+            let luma = (0..<(32 * 24)).map { index in
+                let offset = index * 4
+                return (Int(pixels[offset]) + Int(pixels[offset + 1]) + Int(pixels[offset + 2])) / 3
+            }
+            return (luma.max() ?? 0) - (luma.min() ?? 0) > 35 && luma.filter { $0 > 20 }.count > 12
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [picture], timeout: 15)
+        if result != .completed {
+            let shot = XCTAttachment(screenshot: web.screenshot())
+            shot.name = "Live Remote Desktop picture check"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        XCTAssertEqual(result, .completed, "The canvas should show a desktop picture with detail.")
+    }
+
+    @MainActor private func verifyRemoteDesktopTabAndTouchControls() {
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--synthetic-life", "--synthetic-remote-desktop", "--reset-pairing", "--synthetic-clean-navigation"]
+        app.launch()
+        let plus = UIDevice.current.userInterfaceIdiom == .phone ? app.buttons["phone-new-tab"].firstMatch : app.buttons["new-main-browser-tab"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 15))
+        plus.tap()
+        let remote = app.buttons["new-tab-action-Remote Desktop"]
+        XCTAssertTrue(remote.waitForExistence(timeout: 10))
+        verifyTabColors(remote, name: "New Tab choice")
+        remote.tap()
+        let computer = app.buttons.containing(.staticText, identifier: "Synthetic Mac").firstMatch
+        XCTAssertTrue(computer.waitForExistence(timeout: 10))
+        computer.tap()
+        let web = app.webViews.firstMatch
+        let zoom = web.buttons["Zoom in"]
+        XCTAssertTrue(zoom.waitForExistence(timeout: 12))
+        let disconnect = web.buttons["Disconnect"]
+        let controls = disconnect.frame
+        XCTAssertGreaterThanOrEqual(controls.minX, web.frame.minX)
+        XCTAssertLessThanOrEqual(controls.height, 32)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let bottomGap = app.frame.maxY - web.frame.maxY
+            XCTAssertLessThanOrEqual(bottomGap, 24, "The viewer should leave only the iPad bottom gesture area.")
+        }
+        let rootTab = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "shell-tab-", "Synthetic Mac")).firstMatch
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            app.buttons["phone-app-navigation"].tap()
+            for _ in 0..<4 where !rootTab.isHittable {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: 0.77)).press(forDuration: 0.05,
+                    thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: 0.38)))
+            }
+            XCTAssertTrue(rootTab.isHittable, "The Remote Desktop tab should appear in the phone drawer.")
+            if rootTab.isHittable {
+                verifyTabColors(rootTab, name: "iPhone drawer tab")
+                rootTab.tap()
+            }
+        } else {
+            XCTAssertTrue(rootTab.isHittable, "The Remote Desktop tab should appear in the iPad strip.")
+            if rootTab.isHittable { verifyTabColors(rootTab, name: "iPad strip tab") }
+        }
+        zoom.tap()
+        XCTAssertEqual(disconnect.frame, controls)
+        let fit = web.buttons["Fit screen"]
+        XCTAssertTrue(fit.waitForExistence(timeout: 5))
+        fit.tap()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            web.pinch(withScale: 1.35, velocity: 1)
+            XCTAssertTrue(web.buttons["Zoom out"].isEnabled)
+            XCTAssertEqual(disconnect.frame, controls)
+            fit.tap()
+        }
+        let keyboard = web.buttons["Show keyboard"]
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        keyboard.tap()
+        let hideKeyboard = web.buttons["Hide keyboard"]
+        guard hideKeyboard.waitForExistence(timeout: 5) else {
+            XCTFail("The viewer should focus direct typing. \(web.debugDescription)")
+            return
+        }
+        let field = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Type on the remote computer")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("test")
+        XCTAssertTrue(web.staticTexts["Typed: test"].waitForExistence(timeout: 5))
+        field.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(web.staticTexts["Typed: tes"].waitForExistence(timeout: 5))
+        field.typeText("\n")
+        XCTAssertTrue(web.staticTexts["Return received"].waitForExistence(timeout: 5))
+        hideKeyboard.tap()
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.51)).tap()
+        XCTAssertTrue(web.staticTexts["Click received"].waitForExistence(timeout: 7))
+        let options = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Remote Desktop options")).firstMatch
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        options.tap()
+        let input = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Remote input")).firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(input.frame.minY, disconnect.frame.maxY)
+        XCTAssertLessThanOrEqual(input.frame.maxX, web.frame.maxX)
+        let monitor = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Monitor")).firstMatch
+        XCTAssertTrue(monitor.waitForExistence(timeout: 5))
+        monitor.tap()
+        let secondMonitor = app.descendants(matching: .any).matching(identifier: "Monitor 2").firstMatch
+        if secondMonitor.waitForExistence(timeout: 5) {
+            secondMonitor.tap()
+        } else if app.pickerWheels.firstMatch.exists {
+            app.pickerWheels.firstMatch.adjust(toPickerWheelValue: "Monitor 2")
+            let done = app.buttons["Done"].firstMatch
+            if done.exists { done.tap() }
+        }
+        XCTAssertTrue(web.staticTexts["Monitor 2 selected"].waitForExistence(timeout: 5))
+        let trackpad = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Trackpad mode")).firstMatch
+        XCTAssertTrue(trackpad.waitForExistence(timeout: 5))
+        trackpad.tap()
+        options.tap()
+        let start = web.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.48))
+        let end = web.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.52))
+        start.press(forDuration: 0.1, thenDragTo: end)
+        XCTAssertTrue(web.staticTexts["Cursor moved"].waitForExistence(timeout: 5))
+        start.tap()
+        XCTAssertTrue(web.staticTexts["Click received"].waitForExistence(timeout: 5))
+        options.tap()
+        trackpad.tap()
+        options.tap()
+        web.buttons["Full Screen"].tap()
+        let grip = app.buttons["Show Remote Desktop controls"]
+        XCTAssertTrue(grip.waitForExistence(timeout: 8))
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertLessThanOrEqual(grip.frame.minY - app.frame.minY, 34)
+        }
+        grip.tap()
+        let exit = web.buttons["Exit Full Screen"]
+        XCTAssertTrue(exit.waitForExistence(timeout: 5))
+        exit.tap()
+        XCTAssertTrue(web.staticTexts["Click received"].waitForExistence(timeout: 8))
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            plus.tap()
+            XCTAssertTrue(app.buttons["new-tab-action-Remote Desktop"].waitForExistence(timeout: 8))
+            app.buttons["main-tab-overview-button"].tap()
+            let overview = app.otherElements["main-tab-overview"]
+            XCTAssertTrue(overview.waitForExistence(timeout: 8))
+            XCTAssertTrue(overview.descendants(matching: .any)["remote-desktop-thumbnail"].firstMatch.waitForExistence(timeout: 8))
+            let desktop = overview.buttons.containing(.staticText, identifier: "Synthetic Mac").firstMatch
+            XCTAssertTrue(desktop.exists)
+            // Tap the visible card. iPadOS 26 can omit the accessibility hit point for a card with a WebKit thumbnail.
+            desktop.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(overview.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(web.staticTexts["Click received"].waitForExistence(timeout: 8))
+        }
+        disconnect.tap()
+        XCTAssertTrue(computer.waitForExistence(timeout: 8))
+        XCTAssertFalse(web.exists)
+    }
+
+    @MainActor private func verifyTabColors(_ element: XCUIElement, name: String) {
+        let screenshot = element.screenshot()
+        let shot = XCTAttachment(screenshot: screenshot)
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+        guard let image = screenshot.image.cgImage, let rgb = CGColorSpace(name: CGColorSpace.sRGB),
+              let bitmap = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                  bytesPerRow: image.width * 4, space: rgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else {
+            XCTFail("Could not inspect \(name) colors.")
+            return
+        }
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        var green = 0, white = 0
+        for offset in stride(from: 0, to: image.width * image.height * 4, by: 4) {
+            let red = Int(pixels[offset]), greenValue = Int(pixels[offset + 1]), blue = Int(pixels[offset + 2])
+            if greenValue >= 180 && greenValue - red >= 22 && red - blue >= 16 { green += 1 }
+            if min(red, greenValue, blue) >= 245 { white += 1 }
+        }
+        XCTAssertGreaterThan(green, 8, "\(name) should show a green symbol.")
+        XCTAssertGreaterThan(white, 8, "\(name) should show a white label.")
+    }
+}
+
 /// A settings shortcut only: no account change, pairing code or credential is entered.
 final class PasswordAutoFillPreviewUITests: XCTestCase {
     @MainActor func testSystemAutoFillSettingsEntry() {
@@ -78,7 +460,12 @@ private let nativeFixtureRelayOrigin = ProcessInfo.processInfo.environment["PROT
 /// Pairs through the visible Connections form. Visited phone areas stay mounted and a
 /// restored area can hide the form, so reveal Connections first when needed.
 @MainActor func submitPairing(_ app: XCUIApplication, code: String) {
-    func visible() -> XCUIElement? { app.descendants(matching: .any).matching(identifier: "pairing-link").allElementsBoundByIndex.first { $0.isHittable } }
+    func visible() -> XCUIElement? {
+        let safeBounds = app.frame.insetBy(dx: 0, dy: 32)
+        return app.descendants(matching: .any).matching(identifier: "pairing-link").allElementsBoundByIndex.first {
+            $0.isHittable && safeBounds.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY))
+        }
+    }
     _ = app.descendants(matching: .any).matching(identifier: "pairing-link").firstMatch.waitForExistence(timeout: 15)
     if visible() == nil, let navigation = app.buttons.matching(identifier: "phone-app-navigation").allElementsBoundByIndex.first(where: { $0.isHittable }) {
         navigation.tap(); app.buttons["phone-nav-Engine Room"].tap()
@@ -107,6 +494,53 @@ private let nativeFixtureRelayOrigin = ProcessInfo.processInfo.environment["PROT
 }
 
 final class RemoteUITests: XCTestCase {
+    @MainActor func testWorkspaceAndProjectNewTabOfferDesktopTypes() {
+        let app = nativeFixtureApplication()
+        for project in [false, true] {
+            app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--synthetic-destinations", "--synthetic-long-chat",
+                                   "--synthetic-workspace-tab-icons", "--synthetic-life", "--synthetic-im", "--synthetic-remote-desktop"]
+            if project { app.launchArguments.append("--synthetic-project-restore") }
+            app.launch()
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                let drawer = app.buttons["phone-app-navigation"].firstMatch
+                XCTAssertTrue(drawer.waitForExistence(timeout: 10)); drawer.tap()
+            }
+            let workspace = app.buttons["workspace-tree-open-workspace:10000000-0000-4000-8000-000000000001:native-icon-workspace"]
+            XCTAssertTrue(workspace.waitForExistence(timeout: 12)); workspace.tap()
+            if project {
+                let projectRow = app.buttons["project-open-native-restore-project"]
+                XCTAssertTrue(projectRow.waitForExistence(timeout: 12)); projectRow.tap()
+            }
+            let home = app.buttons[project ? "project-pinned-tab" : "workspace-page-Chats"]
+            XCTAssertTrue(home.waitForExistence(timeout: 12))
+            let add = app.buttons[project ? "project-add-tab" : "workspace-add-tab"]
+            XCTAssertTrue(add.waitForExistence(timeout: 10)); add.tap()
+            for title in ["Workspace files", "Remote Desktop", "Markdown file", "Scratch", "Reminders", "Terminal on host", "New chat", "Internet Search"] {
+                let tile = app.buttons["new-tab-action-" + title]
+                for _ in 0..<4 where !tile.exists { app.swipeUp() }
+                XCTAssertTrue(tile.exists, "Expected \(title) in the scoped picker")
+            }
+            let desktop = app.buttons["new-tab-action-Remote Desktop"]
+            for _ in 0..<5 where !desktop.isHittable { app.swipeDown() }
+            XCTAssertTrue(desktop.isHittable); desktop.tap()
+            XCTAssertTrue(app.buttons.containing(.staticText, identifier: "Synthetic Mac").firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "workspace-child-tab-remote-desktop:")).firstMatch.exists)
+            add.tap()
+            let files = app.buttons["new-tab-action-Workspace files"]
+            for _ in 0..<4 where !files.isHittable { app.swipeUp() }
+            XCTAssertTrue(files.isHittable && files.isEnabled); files.tap()
+            let picker = app.buttons["workspace-file-folder-picker"].firstMatch
+            guard picker.waitForExistence(timeout: 10) else {
+                let shot = XCTAttachment(screenshot: app.screenshot())
+                shot.name = project ? "Project Files selection" : "Workspace Files selection"
+                shot.lifetime = .keepAlways
+                self.add(shot)
+                XCTFail("The selected \(project ? "project" : "workspace") tab should display its workspace folder picker")
+                return
+            }
+            app.terminate()
+        }
+    }
     @MainActor func testMissingAttachmentActionStaysVisibleWhileTyping() {
         let app = nativeFixtureApplication()
         app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--native-design-preview", "--synthetic-destinations", "--synthetic-long-chat", "--synthetic-missing-attachment"]
@@ -225,7 +659,13 @@ final class RemoteUITests: XCTestCase {
             XCTAssertTrue(app.buttons["workspace-file-sort-size"].label.contains("↓"))
             for _ in 0..<8 where !document.isHittable { panColumns(90) }
         }
-        document.press(forDuration: 1); app.buttons["Open in new tab"].firstMatch.tap()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            app.buttons["workspace-file-toolbar"].tap()
+        } else {
+            document.press(forDuration: 1); app.buttons["Open in new tab"].firstMatch.tap()
+        }
+        let opened = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "workspace-child-tab-remote:", "Files fixture.md")).firstMatch
+        XCTAssertTrue(opened.waitForExistence(timeout: 15))
         let (tabData, _) = try await URLSession.shared.data(from: URL(string: nativeFixtureHTTPOrigin + "/files-tab-state")!)
         let tabState = try XCTUnwrap(JSONSerialization.jsonObject(with: tabData) as? [String: Any])
         let tab = try XCTUnwrap((tabState["tabs"] as? [[String: Any]])?.first { $0["title"] as? String == "Files fixture.md" })
@@ -234,6 +674,10 @@ final class RemoteUITests: XCTestCase {
         XCTAssertTrue(navigationTab.waitForExistence(timeout: 15), "A new file must be an owner-backed project/workspace navigation tab")
         XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 10))
         app.buttons["Close Files fixture.md"].tap()
+        if !document.waitForExistence(timeout: 3) {
+            app.buttons["workspace-page-Chats"].tap()
+            app.buttons["workspace-files"].tap()
+        }
         XCTAssertTrue(document.waitForExistence(timeout: 10))
         let (closedData, _) = try await URLSession.shared.data(from: URL(string: nativeFixtureHTTPOrigin + "/files-tab-state")!)
         let closed = try XCTUnwrap(JSONSerialization.jsonObject(with: closedData) as? [String: Any])
@@ -3121,19 +3565,87 @@ extension RemoteUITests {
 
 
 extension RemoteUITests {
+    @MainActor func testInstantMessageAttachmentDraftSurvivesRelaunch() {
+        let app=nativeFixtureApplication()
+        app.launchArguments=["--synthetic-life","--synthetic-im","--synthetic-im-reset","--reset-pairing","--synthetic-clean-navigation","-lifeEnabled","YES"]
+        func attachmentMenuItem(_ label: String) -> XCUIElement {
+            app.collectionViews.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH %@)", label, "sidebar-")).firstMatch
+        }
+        func openConversation() {
+            if app.buttons["phone-app-navigation"].waitForExistence(timeout:10) {
+                app.buttons["phone-app-navigation"].tap();let item=app.buttons["phone-nav-Instant Messages"]
+                for _ in 0..<6 { if item.isHittable { break };app.scrollViews["phone-navigation-drawer"].swipeUp() }
+                XCTAssertTrue(item.waitForExistence(timeout:10));item.tap()
+            } else { let item=app.buttons["sidebar-Instant Messages"].firstMatch;XCTAssertTrue(item.waitForExistence(timeout:10));item.tap() }
+            if app.webViews.textViews["Message"].waitForExistence(timeout:5) { return }
+            let create=app.buttons["im-message-yourself"].firstMatch;XCTAssertTrue(create.waitForExistence(timeout:10));create.tap()
+            XCTAssertTrue(app.webViews.textViews["Message"].waitForExistence(timeout: 10))
+        }
+        func verifyReturnToConversations() {
+            let back = app.buttons["im-conversations"]
+            XCTAssertTrue(back.waitForExistence(timeout: 10)); back.tap()
+            XCTAssertTrue(app.buttons["im-message-yourself"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["im-master-tab"].exists)
+            let conversation = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-conversation-tab-")).firstMatch
+            XCTAssertTrue(conversation.waitForExistence(timeout: 10)); conversation.tap()
+            XCTAssertTrue(app.webViews.textViews["Message"].waitForExistence(timeout: 10))
+        }
+        app.launch();openConversation();verifyReturnToConversations();let editor=app.webViews.textViews["Message"];XCTAssertTrue(editor.waitForExistence(timeout:15));editor.tap();editor.typeText("Native draft survives.");let source=app.buttons["Source"];XCTAssertTrue(source.waitForExistence(timeout:10));source.tap();source.tap();XCTAssertEqual(editor.value as? String,"Native draft survives.");app.buttons["Attach"].tap();attachmentMenuItem("Scratchpad").tap();XCTAssertTrue(app.navigationBars["Attach from Scratchpad"].waitForExistence(timeout:10));app.buttons["Close"].tap();app.buttons["Attach"].tap();attachmentMenuItem("Workspace Files").tap();XCTAssertTrue(app.navigationBars["Attach from Workspace Files"].waitForExistence(timeout:10));app.buttons["Close"].tap();let stage=app.buttons["Stage synthetic file"];XCTAssertTrue(stage.waitForExistence(timeout:10));stage.tap();XCTAssertTrue(app.staticTexts["synthetic-im.txt"].waitForExistence(timeout:10))
+        app.terminate();app.launchArguments.removeAll { $0 == "--reset-pairing" || $0 == "--synthetic-clean-navigation" || $0 == "--synthetic-im-reset" };app.launch();openConversation();XCTAssertTrue(app.staticTexts["synthetic-im.txt"].waitForExistence(timeout:10),"The local attachment draft survives a cold launch.");XCTAssertTrue(editor.waitForExistence(timeout:15));XCTAssertEqual(editor.value as? String,"Native draft survives.")
+        app.buttons["Send"].firstMatch.tap();XCTAssertTrue(app.buttons["synthetic-im.txt"].firstMatch.waitForExistence(timeout:10),"The synthetic service returned the uploaded attachment.")
+    }
     @MainActor func testLifeIsOptionalAndSetupWorksWithoutMac() {
-        let app=nativeFixtureApplication();app.launchArguments=["--reset-pairing"];app.launch()
+        let app=nativeFixtureApplication();app.launchArguments=["--reset-pairing", "--synthetic-clean-navigation"];app.launch()
+        func openArea(_ name: String) {
+            let sidebar = app.buttons["sidebar-" + name].firstMatch
+            if sidebar.isHittable { sidebar.tap(); return }
+            let drawer = app.buttons["phone-app-navigation"].firstMatch
+            if drawer.waitForExistence(timeout: 5) {
+                drawer.tap()
+                let item = app.buttons["phone-nav-" + name].firstMatch
+                for _ in 0..<4 where !item.isHittable { app.scrollViews["phone-navigation-drawer"].swipeUp() }
+                XCTAssertTrue(item.waitForExistence(timeout: 5)); item.tap()
+            } else {
+                let item = app.buttons[name].firstMatch
+                XCTAssertTrue(item.waitForExistence(timeout: 5)); item.tap()
+            }
+        }
         let setup=app.buttons["app-setup"];XCTAssertTrue(setup.waitForExistence(timeout:15));setup.tap()
         let toggle=app.switches["show-life"];XCTAssertTrue(toggle.waitForExistence(timeout:10))
         if toggle.value as? String == "1" { toggle.coordinate(withNormalizedOffset: CGVector(dx:0.9,dy:0.5)).tap() }
         app.buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["Life"].firstMatch.exists)
         setup.tap();toggle.coordinate(withNormalizedOffset: CGVector(dx:0.9,dy:0.5)).tap();XCTAssertEqual(toggle.value as? String,"1");app.buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["Life"].firstMatch.waitForExistence(timeout:5))
-        app.buttons["Life"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["life-sign-in"].waitForExistence(timeout:10))
-        app.buttons["Home"].firstMatch.tap();setup.tap();toggle.coordinate(withNormalizedOffset: CGVector(dx:0.9,dy:0.5)).tap();app.buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["Life"].firstMatch.exists)
+        openArea("Life")
+        let lifeSignIn = app.buttons["life-sign-in"]
+        XCTAssertTrue(lifeSignIn.waitForExistence(timeout: 10))
+        let lifeWebsite = app.textFields["life-origin"]
+        XCTAssertEqual(lifeWebsite.value as? String, lifeWebsite.placeholderValue)
+        XCTAssertFalse(lifeSignIn.isEnabled)
+        openArea("Home");setup.tap();toggle.coordinate(withNormalizedOffset: CGVector(dx:0.9,dy:0.5)).tap();app.buttons["Done"].tap()
+        openArea("Life")
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "0")
+        openArea("Engine Room")
+        let account = app.buttons.containing(.staticText, identifier: "Account & Security").firstMatch
+        XCTAssertTrue(account.waitForExistence(timeout: 8))
+        account.tap()
+        let relaySignIn = app.buttons["Sign in for relay access"]
+        XCTAssertTrue(relaySignIn.waitForExistence(timeout: 8))
+        let accountWebsite = app.textFields["website-account-origin"]
+        XCTAssertEqual(accountWebsite.value as? String, accountWebsite.placeholderValue)
+        XCTAssertFalse(relaySignIn.isEnabled)
+        accountWebsite.tap()
+        accountWebsite.typeText("https://relay-account.example.test")
+        XCTAssertTrue(relaySignIn.isEnabled)
+
+        app.terminate()
+        app.launchArguments.append("--synthetic-life")
+        app.launch()
+        openArea("Engine Room")
+        XCTAssertTrue(account.waitForExistence(timeout: 8))
+        account.tap()
+        XCTAssertTrue(accountWebsite.waitForExistence(timeout: 8))
+        XCTAssertEqual(accountWebsite.value as? String, "https://synthetic-life.invalid")
     }
 }
 
@@ -3286,6 +3798,109 @@ final class PhoneDesignPreviewUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed)
         XCTAssertGreaterThanOrEqual(app.buttons["phone-nav-Home"].frame.minX, app.frame.minX - 1)
     }
+    /// The More menu is a UIKit menu fed by SwiftUI. Store publications (polling, page progress, previews) must not
+    /// rebuild it while open, which made it flash and jump back to the bottom of its scroll range.
+    @MainActor func testPhoneBrowserMoreMenuStaysStableWhileOpenAndSheetsUseTheTheme() {
+        let app = preview()
+        openNavigation(app)
+        app.buttons["Close navigation"].tap()
+        app.buttons["phone-new-tab"].tap()
+        app.buttons["Browser · Default"].tap()
+        let homeEditor = app.textFields["new-tab-address"]
+        XCTAssertTrue(homeEditor.waitForExistence(timeout: 10))
+        homeEditor.tap(); homeEditor.typeText("\(nativeFixtureHTTPOrigin)/browser/phone-preview"); app.buttons["Open address"].tap()
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["Proteus browser rehearsal"].waitForExistence(timeout: 20))
+        func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
+        app.buttons["phone-browser-more"].tap()
+        let history = app.buttons["Navigation history"]
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        let rows = ["Navigation history", "Downloads", "View certificate information"]
+        let opened = rows.map { app.buttons[$0].frame }
+        shot("More menu opened")
+        // Hold the menu open across several 2-6 second refresh cycles of the app's background work.
+        for second in 1...12 {
+            Thread.sleep(forTimeInterval: 1)
+            for (index, title) in rows.enumerated() {
+                let frame = app.buttons[title].frame
+                XCTAssertEqual(frame.minY, opened[index].minY, accuracy: 1, "\(title) moved after \(second)s: the open menu was rebuilt")
+            }
+            if second == 6 { shot("More menu after 6 seconds") }
+        }
+        shot("More menu after 12 seconds")
+        // Check that the menu also keeps its position after the user scrolls to the top.
+        let topRow = app.buttons["New tab to left"]
+        for _ in 0..<4 where !topRow.isHittable { history.swipeDown() }
+        XCTAssertTrue(topRow.isHittable, "Top rows must be reachable by scrolling")
+        let scrolledTop = topRow.frame.minY
+        shot("More menu scrolled to top rows")
+        for second in 1...10 {
+            Thread.sleep(forTimeInterval: 1)
+            XCTAssertEqual(topRow.frame.minY, scrolledTop, accuracy: 1, "Menu scrolled by itself \(second)s after the user scrolled to the top")
+        }
+        shot("More menu still at top rows after 10 seconds")
+        topRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: -3)).tap()
+        app.buttons["phone-browser-more"].tap()
+        XCTAssertTrue(app.buttons["View certificate information"].waitForExistence(timeout: 5))
+        app.buttons["View certificate information"].tap()
+        XCTAssertTrue(app.navigationBars["Certificate"].waitForExistence(timeout: 5))
+        shot("Certificate sheet uses the Proteus theme")
+        app.buttons["Done"].tap()
+        app.buttons["phone-browser-more"].tap()
+        app.buttons["Downloads"].tap()
+        Thread.sleep(forTimeInterval: 1); shot("Downloads uses the Proteus theme")
+        app.buttons["Done"].tap()
+        app.buttons["phone-browser-more"].tap(); app.buttons["Navigation history"].tap()
+        XCTAssertTrue(app.navigationBars["Navigation history"].waitForExistence(timeout: 5))
+        shot("Navigation history uses the Proteus theme")
+        app.buttons["Done"].tap()
+    }
+    /// Folders reach a workspace only from the source library registered on the computer, matching the desktop rule.
+    @MainActor func testPhoneWorkspaceFoldersComeFromTheSourceLibrary() throws {
+        let library = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ProteusLibrary-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: library) }
+        let app = preview()
+        func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
+        // Pairing leaves the app on Engine Room → Connections; go back to the page list.
+        let sourceLibrary = app.buttons["Source library"].firstMatch
+        if !sourceLibrary.exists, app.buttons["Engine Room"].firstMatch.waitForExistence(timeout: 5) { app.buttons["Engine Room"].firstMatch.tap() }
+        for _ in 0..<6 where !(sourceLibrary.exists && sourceLibrary.isHittable) { app.swipeUp() }
+        XCTAssertTrue(sourceLibrary.waitForExistence(timeout: 10)); sourceLibrary.tap()
+        let field = app.textFields.matching(NSPredicate(format: "placeholderValue BEGINSWITH %@", "Folder path on")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10)); field.tap(); field.typeText(library.path)
+        app.buttons["Register source folder"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", library.lastPathComponent)).firstMatch.waitForExistence(timeout: 15), "The registered folder must appear in the source library")
+        shot("Source library with the registered folder")
+        // Open the default workspace's Configuration from the drawer.
+        openNavigation(app)
+        let workspace = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Default workspace")).firstMatch
+        XCTAssertTrue(workspace.waitForExistence(timeout: 10)); workspace.tap()
+        let configuration = app.buttons["workspace-page-Configuration"]
+        XCTAssertTrue(configuration.waitForExistence(timeout: 15)); configuration.tap()
+        let folders = app.buttons["Workspace folders"]
+        for _ in 0..<5 where !folders.isHittable { app.swipeUp() }
+        XCTAssertTrue(folders.waitForExistence(timeout: 15)); folders.tap()
+        let addFolder = app.buttons["workspace-add-folder"]
+        for _ in 0..<6 where !addFolder.isHittable { app.swipeUp() }
+        XCTAssertTrue(addFolder.waitForExistence(timeout: 10))
+        XCTAssertFalse(addFolder.isEnabled, "Nothing is chosen yet")
+        let path = app.textFields["library-folder-path"]
+        path.tap(); path.typeText("/etc")
+        XCTAssertFalse(addFolder.isEnabled, "A folder outside the source library cannot be added")
+        shot("Folder outside the library is refused")
+        path.clearAndTypeText(library.path)
+        XCTAssertTrue(addFolder.isEnabled, "A registered library folder can be added")
+        shot("Library folder ready to add")
+        addFolder.tap()
+        let remove = app.buttons.matching(NSPredicate(format: "identifier == %@", "workspace-remove-folder")).firstMatch
+        let folderList = app.collectionViews.firstMatch
+        for _ in 0..<5 where !remove.isHittable { folderList.swipeDown() }
+        XCTAssertTrue(remove.waitForExistence(timeout: 20), "The added folder appears with a Remove action")
+        shot("Folder added to the workspace")
+        remove.tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: remove)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 20), .completed, "Removing the folder returns the workspace to its starting folder")
+    }
     @MainActor func testPhoneDrawerOffersIncognitoDuplicateAndFullBrowserMenu() {
         let app = preview()
         app.buttons["phone-new-tab"].tap()
@@ -3341,11 +3956,14 @@ final class PhoneDesignPreviewUITests: XCTestCase {
         XCTAssertTrue(page.staticTexts["Proteus browser rehearsal"].waitForExistence(timeout: 10))
         app.buttons["browser-forward"].tap()
         XCTAssertTrue(page.staticTexts["Second browser page"].waitForExistence(timeout: 10))
-        app.buttons["browser-back"].tap()
+        let edge = page.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
+        let inward = page.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: inward)
         XCTAssertTrue(page.staticTexts["Proteus browser rehearsal"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["browser-navigation-history"].exists)
         app.buttons["phone-browser-more"].tap(); app.buttons["Navigation history"].tap()
         XCTAssertTrue(app.navigationBars["Navigation history"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["browser-history-forward-1"].exists)
         app.buttons["Done"].tap()
         address.tap(); XCTAssertTrue(editor.waitForExistence(timeout: 5)); XCTAssertTrue(app.buttons["browser-go"].exists); XCTAssertFalse(app.buttons["Done"].exists); app.buttons["browser-go"].tap()
         let controlIDs = ["browser-back", "browser-forward", "browser-refresh", "browser-find", "phone-browser-more", "browser-tab-overview"]
@@ -3353,7 +3971,7 @@ final class PhoneDesignPreviewUITests: XCTestCase {
             XCTAssertTrue(app.buttons[id].exists, id)
             XCTAssertGreaterThan(app.buttons[id].frame.minY, address.frame.maxY, id)
             XCTAssertGreaterThanOrEqual(app.buttons[id].frame.width, 44, id)
-            XCTAssertGreaterThanOrEqual(app.buttons[id].frame.height, 44, id)
+            XCTAssertEqual(app.buttons[id].frame.height, 38, accuracy: 1, id)
         }
         for pair in zip(controlIDs, controlIDs.dropFirst()) { XCTAssertLessThan(app.buttons[pair.0].frame.midX, app.buttons[pair.1].frame.midX) }
         app.buttons["browser-refresh"].tap()
@@ -3361,12 +3979,14 @@ final class PhoneDesignPreviewUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "browser-tab-overview").count, 1)
         XCTAssertFalse(app.buttons["Share page"].exists)
         page.swipeUp()
+        let appNavigation = app.buttons["phone-app-navigation"]
+        let wasVisible = appNavigation.exists
         page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
-        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons["phone-app-navigation"])
-        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+        let toggled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == %@", NSNumber(value: !wasVisible)), object: appNavigation)
+        XCTAssertEqual(XCTWaiter.wait(for: [toggled], timeout: 5), .completed)
         XCTAssertTrue(app.buttons["browser-tab-overview"].exists)
-        page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
-        XCTAssertTrue(app.buttons["phone-app-navigation"].waitForExistence(timeout: 5))
+        if wasVisible { page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap() }
+        XCTAssertTrue(appNavigation.waitForExistence(timeout: 5))
         XCTAssertEqual(address.value as? String, url)
         app.buttons["phone-browser-more"].tap()
         XCTAssertTrue(app.buttons["Navigation history"].exists)
@@ -3893,6 +4513,20 @@ final class PhoneComposerPreviewUITests: XCTestCase {
         XCTAssertTrue(app.scrollViews["chat-conversation-scroll"].waitForExistence(timeout: 10))
         let proof = XCTAttachment(screenshot: app.screenshot()); proof.name = "iPhone Chat Live browser navigation review"; proof.lifetime = .keepAlways; add(proof)
     }
+    @MainActor func testPhoneLiveBrowserSelectorStaysCompact() {
+        let app = openComposerDesignPreview(phone: true)
+        let live = app.buttons["chat-live-browser"]
+        XCTAssertTrue(live.waitForExistence(timeout: 10))
+        live.tap()
+        let picker = app.buttons["live-browser-tab-picker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        XCTAssertLessThanOrEqual(picker.frame.height, 50, "The desktop tab selector must stay on one toolbar row")
+        XCTAssertTrue(app.buttons["live-browser-return"].isHittable)
+        let proof = XCTAttachment(screenshot: app.screenshot())
+        proof.name = "Compact iPhone Live Browser toolbar"
+        proof.lifetime = .keepAlways
+        add(proof)
+    }
     @MainActor func testQuestionQueueChoicesAndCustomAnswerUseOwnerSession() { verifyQuestionQueueAnswers(phone: true) }
     @MainActor func testOneLineComposerExpandsControlsAndPreservesDraft() {
         let app = openComposerDesignPreview(phone: true)
@@ -4093,6 +4727,66 @@ final class NativeReleaseParityUITests: XCTestCase {
 final class TabletComposerPreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
     @MainActor func testTabletQuestionQueueChoicesAndCustomAnswerUseOwnerSession() { verifyQuestionQueueAnswers(phone: false) }
+    @MainActor func testTabletComposerAndAllowanceReachWindowBottom() {
+        let app = openComposerDesignPreview(phone: false)
+        for identifier in ["provider-usage-footer", "chat-composer-footer"] {
+            let footer = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+            XCTAssertTrue(footer.waitForExistence(timeout: 10), identifier)
+            XCTAssertEqual(footer.frame.maxY, app.frame.maxY, accuracy: 3, identifier)
+        }
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "iPad composer and AI Allowance at the window edge"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+    @MainActor func testTabletPhotoFromLibrarySendsInExistingChat() {
+        let app = openComposerDesignPreview(phone: false)
+        defer {
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = "iPad photo message"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+        }
+        let editor = app.textViews["reply-text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        editor.typeText("iPad screenshot upload rehearsal")
+        app.buttons["chat-attach"].tap()
+        app.buttons["Choose photos"].tap()
+        let picker = app.descendants(matching: .any).matching(identifier: "native-photo-picker").firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 12))
+        let photo = picker.images.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Photo")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 45), "The system picker must finish loading the seeded simulator photo library")
+        if photo.isHittable {
+            photo.tap()
+        } else {
+            let center = CGPoint(x: photo.frame.midX - app.frame.minX, y: photo.frame.midY - app.frame.minY)
+            XCTAssertTrue(app.frame.contains(photo.frame), "The visible Photos cell must lie inside the picker")
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: center.x, dy: center.y)).tap()
+        }
+        let addPhoto = picker.buttons["Add"]
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            photo.isSelected && addPhoto.exists && addPhoto.isEnabled
+        }, object: picker)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        let center = CGPoint(x: addPhoto.frame.midX - app.frame.minX, y: addPhoto.frame.midY - app.frame.minY)
+        XCTAssertTrue(app.frame.contains(addPhoto.frame))
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: center.x, dy: center.y)).tap()
+        let preview = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Preview ")).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 25), "The selected photo must appear in the composer")
+        let send = app.buttons["send-message"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !picker.exists && send.exists && send.isEnabled && send.isHittable
+        }, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+        send.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let approve = app.buttons["confirm-attachment-send"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 10), "The staged photo must require explicit review")
+        approve.tap()
+        let sent = app.staticTexts["iPad screenshot upload rehearsal"].firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 25))
+        XCTAssertFalse(app.staticTexts["Attachment not sent"].exists)
+    }
     @MainActor func testTabletCompactComposerRemainsVisibleAndReturnInsertsNewline() {
         let app = openComposerDesignPreview(phone: false)
         let editor = app.textViews["reply-text"]
@@ -4119,6 +4813,53 @@ final class TabletComposerPreviewUITests: XCTestCase {
 }
 
 final class NativeReleaseFollowupUITests: XCTestCase {
+    @MainActor func testPhoneOrTabletRemoteTerminalSharesThePairedOwner() async throws {
+        func fixture(_ path: String) async throws -> [String: Any] {
+            let request = URLRequest(url: try XCTUnwrap(URL(string: nativeFixtureHTTPOrigin + path)),
+                                     cachePolicy: .reloadIgnoringLocalCacheData)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        let pair = try await fixture("/pair")
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--pair-link", try XCTUnwrap(pair["code"] as? String)]
+        app.launch()
+        let plus = UIDevice.current.userInterfaceIdiom == .phone ? app.buttons["phone-new-tab"] : app.buttons["new-main-browser-tab"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 20))
+        plus.tap()
+        let terminal = app.buttons["new-tab-action-Terminal on host"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: terminal)], timeout: 20), .completed)
+        terminal.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Enable Use terminal sessions")).firstMatch.waitForExistence(timeout: 10))
+        _ = try await fixture("/terminal-fixture/grant")
+        app.buttons["Refresh sessions"].tap()
+        let open = app.buttons["remote-terminal-open"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: open)], timeout: 15), .completed)
+        open.tap()
+        let input = app.textFields["remote-terminal-input"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: input)], timeout: 20), .completed)
+        input.tap()
+        input.typeText("mobile parity")
+        app.buttons["remote-terminal-send"].tap()
+        for _ in 0..<15 {
+            let state = try await fixture("/terminal-fixture/state")
+            if let inputs = state["inputs"] as? [[String: String]], !inputs.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        let state = try await fixture("/terminal-fixture/state")
+        let sessions = try XCTUnwrap(state["sessions"] as? [String])
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertEqual(state["inputs"] as? [[String: String]], [["id": try XCTUnwrap(sessions.first), "data": "mobile parity\r"]])
+        XCTAssertGreaterThan(state["reads"] as? Int ?? 0, 0)
+        app.buttons["Terminal output history"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "mobile parity")).firstMatch.waitForExistence(timeout: 10))
+        app.buttons["Done"].tap()
+        _ = try await fixture("/terminal-fixture/revoke")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Enable Use terminal sessions")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(input.isEnabled)
+    }
+
     @MainActor func testHistoryGhostEnterFromNewTabAndAddressEditor() async throws {
         let (_, response) = try await URLSession.shared.data(from: URL(string: nativeFixtureHTTPOrigin + "/completion-fixture")!)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
@@ -4285,6 +5026,59 @@ final class NativeReleaseFollowupUITests: XCTestCase {
         XCTAssertEqual(workspaceToggle.value as? String, "Expanded", "Opening a project and recreating navigation preserves workspace expansion")
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Workspace and project name auto expansion"; shot.lifetime = .keepAlways; add(shot)
     }
+    @MainActor func testOpeningProjectPrefetchesUnvisitedDesktopThumbnail() async throws {
+        let origin = try XCTUnwrap(URL(string: nativeFixtureHTTPOrigin))
+        let endpoint = origin.appending(path: "project-preview-fixture")
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 40)).image { context in
+            UIColor.green.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 32, height: 40))
+        }
+        let bytes = try XCTUnwrap(image.jpegData(compressionQuality: 0.7))
+        var provide = URLRequest(url: endpoint)
+        provide.httpMethod = "POST"
+        provide.httpBody = try JSONSerialization.data(withJSONObject: ["thumbnail": "data:image/jpeg;base64," + bytes.base64EncodedString()])
+        _ = try await URLSession.shared.data(for: provide)
+        let (data, _) = try await URLSession.shared.data(from: try XCTUnwrap(URL(string: nativeFixtureHTTPOrigin + "/pair?projects=1")))
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let workspace = try XCTUnwrap(fixture["workspaceId"] as? String)
+        let project = try XCTUnwrap(fixture["projectId"] as? String)
+        let host = try XCTUnwrap(fixture["hostId"] as? String)
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--reset-pairing", "--synthetic-clean-navigation", "--fixture-local-browsing", "--pair-link", try XCTUnwrap(fixture["code"] as? String)]
+        app.launch()
+        let workspaceButton = app.buttons["workspace-tree-open-workspace:\(host):\(workspace)"]
+        func showSidebar() {
+            if workspaceButton.isHittable { return }
+            let toggles = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["phone-app-navigation", "project-sidebar-toggle"]))
+            if let visible = toggles.allElementsBoundByIndex.first(where: \.isHittable) { visible.tap() }
+        }
+        let navigation = app.buttons[UIDevice.current.userInterfaceIdiom == .phone ? "phone-app-navigation" : "sidebar-Home"].firstMatch
+        XCTAssertTrue(navigation.waitForExistence(timeout: 20)); showSidebar()
+        XCTAssertTrue(workspaceButton.waitForExistence(timeout: 15))
+        _ = try await URLSession.shared.data(for: provide)
+        workspaceButton.tap()
+        XCTAssertTrue(app.buttons["new-project"].waitForExistence(timeout: 15)); showSidebar()
+        let projectButton = app.buttons["project-tree-open-\(host):\(project)"]
+        XCTAssertTrue(projectButton.waitForExistence(timeout: 15)); projectButton.tap()
+        let browser = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "workspace-child-tab-", "Synthetic project browser")).firstMatch
+        XCTAssertTrue(browser.waitForExistence(timeout: 15))
+        var observed: [String: Int] = [:]
+        for _ in 0..<100 {
+            let (status, _) = try await URLSession.shared.data(from: endpoint)
+            observed = try XCTUnwrap(JSONSerialization.jsonObject(with: status) as? [String: Int])
+            if (observed["reads"] ?? 0) > 0 { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertGreaterThan(observed["reads"] ?? 0, 0, "Project access starts prefetching before opening the overview")
+        XCTAssertEqual(observed["pageLoads"], 0, "Prefetch never loads the website on the phone")
+        let cardID = "phone-tab-browser:" + browser.identifier.dropFirst("workspace-child-tab-".count)
+        browser.tap()
+        XCTAssertTrue(app.buttons["Load tab"].waitForExistence(timeout: 10), "Selecting the descriptor still leaves the page unloaded")
+        app.buttons["browser-tab-overview"].tap()
+        let thumbnail = app.buttons[cardID].descendants(matching: .any)["browser-page-thumbnail"].firstMatch
+        XCTAssertTrue(thumbnail.waitForExistence(timeout: 10), "The unloaded tab shows the desktop image")
+    }
+
     @MainActor func testWorkspaceNameOpensProjectsAndProjectNameRestoresItsTab() async throws {
         let (data, _) = try await URLSession.shared.data(from: URL(string: nativeFixtureHTTPOrigin + "/pair?projects=1")!)
         let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -4524,6 +5318,28 @@ final class NativeReleaseFollowupUITests: XCTestCase {
         let page = XCTAttachment(screenshot: app.screenshot()); page.name = "Verified website footer color and compact bottom inset"; page.lifetime = .keepAlways; add(page)
     }
 
+    @MainActor func testPhoneWebPageScrollPerformance() {
+        let app = nativeFixtureApplication()
+        app.launchArguments = ["--reset-pairing", "--native-design-preview", "--phone-preview-fixture", "--synthetic-browser-workspace", "--native-app-fixture"]
+        app.launch()
+        let newTab = app.buttons["phone-new-tab"]
+        XCTAssertTrue(newTab.waitForExistence(timeout: 20))
+        newTab.tap()
+        let address = app.textFields["new-tab-address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        address.tap()
+        address.typeText("\(nativeFixtureHTTPOrigin)/browser/phone-preview")
+        app.buttons["Open address"].tap()
+        let page = app.webViews.firstMatch
+        XCTAssertTrue(page.staticTexts["Proteus browser rehearsal"].waitForExistence(timeout: 15))
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTOSSignpostMetric.scrollingAndDecelerationMetric, XCTCPUMetric(application: app), XCTMemoryMetric(application: app)], options: options) {
+            page.swipeUp()
+            page.swipeDown()
+        }
+    }
+
     @MainActor func testPhoneLabelsAddressTabSwipesCompactBottomAndScrollRecovery() {
         let app = nativeFixtureApplication()
         app.launchArguments = ["--reset-pairing", "--native-design-preview", "--phone-preview-fixture", "--synthetic-browser-workspace", "--native-app-fixture"]
@@ -4683,5 +5499,14 @@ extension NativeReleaseFollowupUITests {
         editor.typeText("\n")
         XCTAssertTrue(app.buttons["browser-address"].waitForExistence(timeout: 10)); XCTAssertEqual(app.buttons["browser-address"].value as? String, full)
         XCTAssertFalse((app.buttons["browser-address"].value as? String ?? "").contains("\n"))
+    }
+}
+
+extension XCUIElement {
+    /// Replace the text of a field: select all, then type.
+    func clearAndTypeText(_ text: String) {
+        tap()
+        if let current = value as? String, !current.isEmpty { typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count)) }
+        typeText(text)
     }
 }

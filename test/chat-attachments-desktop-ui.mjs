@@ -25,6 +25,18 @@ try{
   fs.writeFileSync(keptPath,image);fs.writeFileSync(missingPath,image);
   const draft='Describe this other tiny test image.';
   await page.locator('#followup').fill(draft);
+  await page.locator('#followup').evaluate(input=>{
+    const dataTransfer=new DataTransfer();
+    dataTransfer.items.add(new File(['synthetic document'],'drop-note.txt',{type:'text/plain'}));
+    dataTransfer.items.add(new File(['synthetic bytes'],'drop-image.png',{type:'image/png'}));
+    input.dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}));
+  });
+  await page.getByRole('button',{name:'Remove drop-note.txt',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Remove drop-image.png',exact:true}).waitFor();
+  assert.equal(await page.locator('.composer .attachment-chip').count(),2);
+  assert.equal(await page.locator('#followup').inputValue(),draft);
+  await page.getByRole('button',{name:'Remove drop-note.txt',exact:true}).click();
+  await page.getByRole('button',{name:'Remove drop-image.png',exact:true}).click();
   await page.locator('#run-attachments input[type=file]').setInputFiles([keptPath,missingPath]);
   await page.getByRole('button',{name:'Remove missing.png'}).waitFor();
   fs.unlinkSync(missingPath);

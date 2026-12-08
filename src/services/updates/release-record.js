@@ -8,7 +8,8 @@ export function currentRelease(root){
  const current=JSON.parse(fs.readFileSync(pointer,'utf8'));
  if(current.schemaVersion!==1||!/^[-a-z0-9]{1,80}$/.test(current.id||''))throw Error('Invalid current release record.');
  const record=JSON.parse(fs.readFileSync(path.join(root,'docs/releases',current.id,'release.json'),'utf8'));
- if(record.schemaVersion!==1||record.id!==current.id||record.version!==current.version||!['open','closed'].includes(record.status))throw Error('Current release identity differs from its record.');
+ if(record.schemaVersion!==1||record.id!==current.id||record.version!==current.version||!['open','rollout','closed'].includes(record.status))throw Error('Current release identity differs from its record.');
+ if(record.status==='rollout'&&!/^[a-f0-9]{40}$/.test(record.sourceCommit||''))throw Error('An ongoing rollout requires its frozen source commit.');
  return record;
 }
 
@@ -23,6 +24,7 @@ export function openRelease(root,{id,name,date,plan}){
   if(current.version!==metadata.version)throw Error('The open release and package versions differ.');
   return current;
  }
+ if(current&&current.version!==metadata.version)throw Error('The current release and package versions differ.');
  if(!/^\d+\.\d+\.\d+$/.test(metadata.version))throw Error('Open a release from a normal three-part version.');
  const parts=metadata.version.split('.').map(Number),version=[parts[0],parts[1],parts[2]+1].join('.');
  const base='docs/releases/'+id,directory=path.join(root,base);

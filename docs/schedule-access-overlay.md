@@ -50,6 +50,32 @@ varying commands within the same reviewed OS policy and source identity. It is n
 an old shell rule or folder grant. Dynamic planning can use this explicit bounded authority; it
 does not imply network, credential-service or arbitrary filesystem access.
 
+For a recurring entry point, `proteus_exec` accepts `variableArgs` with the zero-based argument
+index and a data type. Index zero identifies the executable and is always fixed. For example,
+`[{"index": 2, "type": "date"}, {"index": 3, "type": "data-file"}]` can describe the date and
+existing data file in `["/usr/bin/python3", "hourly.py", "2026-12-02", "data/inbox.json"]`.
+The owner can choose **Remember this command with reviewed data arguments for this schedule**.
+Dates use `YYYY-MM-DD`.
+Identifiers use letters, digits, underscores and hyphens. Data files must resolve to regular
+files of an approved data format inside the reviewed sandbox folders. The entry point should
+treat values at these positions as data.
+
+Later invocations can reuse the approval without repeating `variableArgs`. The matcher checks
+the executable, working directory, remaining arguments, reviewed source fingerprints and
+effective sandbox before reuse. JSON stdin has separate exact consent. The working tree remains
+part of the source fingerprint. A workflow with frequent unrelated source changes can use a
+reviewed working directory containing its entry point and dependencies, with other approved
+data roots supplied as folder grants. The permission request and history can show source and
+sandbox differences. Older approval records have fingerprints without individual source paths.
+
+A scoped run can ask for a folder when a repair requires additional access. Call
+`proteus_folder_access` with the exact owner-local folder, `read` or `read-write`, a reason
+and an operation ID. `scope: "turn"` gives the current scoped executor access after the owner
+approves, and expires when that turn ends. `scope: "schedule"` is a separate owner decision
+that records a folder grant for future runs of the same schedule. Use `proteus_exec` for the
+work with its normal command approval. Use `proteus_schedules` to request access to inspect or
+update the saved schedule. Source-owned schedules still use the reviewed reconciliation path.
+
 Scoped runs require the schedule's saved approval mode. When an older chat override blocks
 continuation, open Chat Details, choose **Use schedule permissions**, then choose **Continue**.
 The desktop approval prompt offers **Remember exact command for schedule** when the owner offers

@@ -16,9 +16,10 @@ class Socket extends EventTarget {
   interrupted(code){const event=new Event('close');event.code=code;this.dispatchEvent(event);}
 }
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+const relayGrant=async()=>({ticket:'fixture.'+'a'.repeat(86)});
 async function pairing(onCredential=async()=>{}){
  const socket=new Socket(),host={hostId,relay:'wss://relay.example.test',inviteKey:keyHex,expiresAt:new Date(Date.now()+60000).toISOString()},stages=[];
- const client=new BrowserRemoteClient(host,{socketFactory:()=>socket,onCredential,timeoutMs:500});client.addEventListener('stage',event=>stages.push(event.detail.stage));
+ const client=new BrowserRemoteClient(host,{socketFactory:()=>socket,relayGrant,onCredential,timeoutMs:500});client.addEventListener('stage',event=>stages.push(event.detail.stage));
  const connected=client.connect();await tick();await client.receive({type:'challenge',challenge});
  await client.receive({type:'paired',box:await seal(await importKey(keyHex),{id:deviceId,key:keyHex,pairedAt:new Date().toISOString()},`${challenge}:paired`)});
  return {client,socket,connected,stages};
@@ -28,13 +29,13 @@ test('browser pairing separates invitation, account-save, authentication and rea
  assert.equal(saved.deviceId,deviceId);assert.equal(client.status,'connecting');assert.equal(client.credentialSaved,true);
  const auth=socket.sent.at(-1),value=await unseal(client.host.key,auth.box,`${challenge}:auth`);assert.equal(value.nonce.length,64);
  await client.receive({type:'ready',box:await seal(client.host.key,{protocol:1},`${client.prefix}:ready`)});await connected;
- assert.deepEqual(stages,['relay','pairing','account-save','authentication','connected']);assert.equal(client.status,'online');client.close();
+ assert.deepEqual(stages,['relay-account','relay','pairing','account-save','authentication','connected']);assert.equal(client.status,'online');client.close();
 });
 test('failed account-save and rejected invitations identify their stage without exposing secrets',async()=>{
- const socket=new Socket(),client=new BrowserRemoteClient({hostId,relay:'wss://relay.example.test',inviteKey:keyHex},{socketFactory:()=>socket,onCredential:async()=>{throw new Error('token=private-fixture');}});
+ const socket=new Socket(),client=new BrowserRemoteClient({hostId,relay:'wss://relay.example.test',inviteKey:keyHex},{socketFactory:()=>socket,relayGrant,onCredential:async()=>{throw new Error('token=private-fixture');}});
  const connected=client.connect();const failure=assert.rejects(connected,/account save failed.*no account destination was confirmed/);await tick();await client.receive({type:'challenge',challenge});await client.receive({type:'paired',box:await seal(await importKey(keyHex),{id:deviceId,key:keyHex},`${challenge}:paired`)});await failure;assert.equal(client.credentialSaved,undefined);
  const expired=new BrowserRemoteClient({hostId,relay:'wss://relay.example.test',inviteKey:keyHex,expiresAt:'2000-01-01T00:00:00Z'},{socketFactory:()=>{throw new Error('Must not open expired invitation');}});await assert.rejects(expired.connect(),/Invitation expired/);
- for(const code of [1008,1012,1013,1006]){const ws=new Socket(),remote=new BrowserRemoteClient({hostId,relay:'wss://relay.example.test',inviteKey:keyHex},{socketFactory:()=>ws});const promise=remote.connect(),rejected=assert.rejects(promise,code===1008?/Relay refused.*relay/:code===1012?/Computer disconnected.*relay/:code===1013?/Computer is offline/:/interrupted.*relay.*1006/);await tick();ws.interrupted(code);await rejected;}
+ for(const code of [1008,1012,1013,1006,4003]){const ws=new Socket(),remote=new BrowserRemoteClient({hostId,relay:'wss://relay.example.test',inviteKey:keyHex},{socketFactory:()=>ws,relayGrant});const promise=remote.connect(),rejected=assert.rejects(promise,code===1008?/Relay refused.*relay/:code===1012?/Computer disconnected.*relay/:code===1013?/Computer is offline/:code===4003?/Private relay account authorization ended/:/interrupted.*relay.*1006/);await tick();ws.interrupted(code);await rejected;}
 });
 test('structured and saved browser failures retain the actual safe reason across presentation',()=>{
  for(const result of [{structuredContent:{error:'Debugger is already attached to the target; token=synthetic-secret; api-key=synthetic-api-secret'}},{content:JSON.stringify({error:{message:'Debugger is already attached to the target',password:'synthetic-secret'}})},{isError:true,content:[{type:'text',text:'Debugger is already attached to the target'}]}]){

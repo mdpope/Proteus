@@ -13,3 +13,4 @@
 .terminal-transcript pre { max-height: 55vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .terminal-history-page{min-height:6rem;max-height:55vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;}
+.remote-terminal-page .browser-agent-toggle[aria-pressed="true"]:disabled{opacity:1}

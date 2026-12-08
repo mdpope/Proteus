@@ -90,4 +90,4 @@ function openLookup({parent,appOrigin,contents,hit,valid,search,palette,sourceBo
   void popup.loadURL(popupURL).catch(parentClosed);
 }
 
-module.exports={captureBrowserText,captureMenuText,openLookup,lookup};
+module.exports={captureBrowserText,captureMenuText,openLookup,lookup,pointInFrame};

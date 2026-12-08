@@ -56,6 +56,16 @@ try{
  assert.equal(store.sessions.size,1);
  assert.match(await page.locator('[data-terminal-status]').textContent(),/Terminal destination.*Started in/);
  assert.equal(await page.locator('[data-terminal-share]').isDisabled(),true);
+ const robot=page.locator('[data-terminal-share]');
+ assert.equal(await robot.getAttribute('aria-pressed'),'false');
+ const ownerShare=enabled=>store.agentAccess.set(original.id,enabled,store.info(store.find(original.id)).agentAccessRevision);
+ ownerShare(true);
+ await until(async()=>await robot.getAttribute('aria-pressed')==='true');
+ assert.equal(await robot.getAttribute('aria-label'),'Terminal shared with agents');
+ assert.equal(await robot.evaluate(button=>getComputedStyle(button).opacity),'1');
+ assert.equal(await robot.isDisabled(),true,'The device terminal grant leaves agent sharing with the owning computer');
+ ownerShare(false);
+ await until(async()=>await robot.getAttribute('aria-pressed')==='false');
  await page.locator('.terminal-canvas textarea').focus();
  await page.keyboard.type('SYNTHETIC_REMOTE');await page.keyboard.press('Enter');
  await until(()=>store.snapshot(original.id).data.includes('OWNER_RESULT:SYNTHETIC_REMOTE'));

@@ -26,7 +26,7 @@ if (existing && existing.Config.Labels?.['org.proteusapp.proteus.relay'] !== 'tr
 console.log('Building the relay image…'); docker(['build', '-t', 'proteus-relay:local', path.join(root, 'relay')]);
 await api({ action: 'configure', enabled: false });
 if (existing) docker(['rm', '-f', 'proteus-relay']);
-docker(['run', '--detach', '--name', 'proteus-relay', '--label', 'org.proteusapp.proteus.relay=true', '--restart', 'unless-stopped', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--env-file', envFile, '--env', `PROTEUS_RELAY_ALLOWED_CLIENT_ORIGINS=${clientOrigins}`, '-p', '0.0.0.0:4318:4318', 'proteus-relay:local']);
+docker(['run', '--detach', '--name', 'proteus-relay', '--label', 'org.proteusapp.proteus.relay=true', '--restart', 'unless-stopped', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--env-file', envFile, '--env', `PROTEUS_RELAY_ALLOWED_CLIENT_ORIGINS=${clientOrigins}`, '-p', '0.0.0.0:4318:4318', 'proteus-relay:local', 'node', 'server.mjs', '--local-network']);
 const relayURL = `ws://${address}:4318`;
 let reachable = false;
 for (let attempt = 0; attempt < 20; attempt++) {

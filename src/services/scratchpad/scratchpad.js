@@ -90,7 +90,7 @@ export class Scratchpad {
    check(); return result;
   }
   if(['tree','asset'].includes(args.action)){if(agent)throw Error('Use project-scoped Scratchpad list/read actions from chats.');const result=await binding.client.request(args.action,{path:args.path,...(args.action==='tree'?{associations:this.bindingForRebuild().associations}:{})});check();return result;}
-  const target = this.association({projectId: Object.hasOwn(args, 'projectId') ? args.projectId : agent ? turn.scratchProjectId : null, workspaceId: args.workspaceId});
+  let target;try{target=this.association({projectId: Object.hasOwn(args, 'projectId') ? args.projectId : agent ? turn.scratchProjectId : null, workspaceId: args.workspaceId});}catch(error){if(args.action==='restore')error.code='SCRATCH_REJECTED';throw error;}
   if (args.action === 'request-access') {
    if (!agent) throw Error('Scratchpad access requests belong to active chats.');
    return requestScratchAccess(this.engine, runId, binding.rootId, target, args, () => this.config.rootId === binding.rootId && !this.configuring);
@@ -99,8 +99,9 @@ export class Scratchpad {
   const authorize = (scope, action = args.action) => {check(); if (agent) assertScratchAccess(this.engine, runId, binding.rootId, scope, action);};
   const scoped = agent || Object.hasOwn(args, 'projectId') || Object.hasOwn(args, 'workspaceId');
   let row;
-  if (['read','update','rename','move','delete'].includes(args.action)) {
+  if (['read','update','rename','move','delete','restore'].includes(args.action)) {
    row = await binding.client.request('row', args.id); authorize(row);
+   if(args.action==='restore'&&!Object.hasOwn(args,'projectId')&&!Object.hasOwn(args,'workspaceId'))try{target=this.association({projectId:row.projectId,workspaceId:row.workspaceId});}catch(error){error.code='SCRATCH_REJECTED';throw error;}
   } else authorize(target);
   let result;
   if (args.action === 'read') result = await binding.client.request('read', {id: args.id});
@@ -112,8 +113,9 @@ export class Scratchpad {
    check(); result = await binding.client.request('sync', {scope: scoped ? target.scope : undefined});
   } else {
    if (args.action === 'move') {authorize(target, 'create'); authorize(row, 'delete');}
-   const mutation = Object.fromEntries(['action','id','expectedRevision','operationId','title','body','format','category'].filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]]));
-   if (['create','move'].includes(args.action)) mutation.association = target;
+   if (args.action === 'restore') authorize(target, 'create');
+   const mutation = Object.fromEntries(['action','id','expectedRevision','operationId','title','body','format','category','path'].filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]]));
+   if (['create','move','restore'].includes(args.action)) mutation.association = target;
    check(); result = await binding.client.request('mutate', mutation);
   }
   check();

@@ -165,20 +165,20 @@ try {
   assert.equal(await page.getByRole('button', { name: /open sign-in page/i }).count(), 0);
   await page.evaluate(() => { window.claude.status = { state: 'connected', accountLabel: 'Synthetic account' }; });
   await advancePoll();
-  await page.getByText('Claude is connected.').waitFor();
+  await page.getByText('Connected · Claude login').waitFor();
   await page.getByText('Account: Synthetic account').waitFor();
   assert.deepEqual(await page.evaluate(() => window.claude.refreshed), ['claude']);
   assert.equal(await isExpanded(), true);
   await summary.focus();
   await page.evaluate(() => window.claude.refreshCatalog({ available: true, error: 'Model probe failed', attemptedAt: '2026-11-30T19:01:00Z' }, 'connected'));
-  await page.getByText('Claude is connected.').waitFor();
+  await page.getByText('Connected · Claude login').waitFor();
   assert.equal(await primary.count(), 0, 'A generic catalog failure leaves the owner’s connection status intact');
   await page.evaluate(() => window.claude.refreshCatalog({ available: false, authenticationRequired: true, attemptedAt: '2026-11-30T19:02:00Z' }, 'idle'));
   await primary.waitFor();
   assert.equal(await isExpanded(), true);
   assert.equal(await isFocused(summary), true, 'A confirmed account change preserves focus');
   await page.evaluate(() => window.claude.refreshCatalog({ available: true, checkedAt: '2026-11-30T19:03:00Z' }, 'connected'));
-  await page.getByText('Claude is connected.').waitFor();
+  await page.getByText('Connected · Claude login').waitFor();
   assert.equal(await primary.count(), 0, 'A later verified external sign-in updates the mounted panel');
 
   await page.evaluate(() => {

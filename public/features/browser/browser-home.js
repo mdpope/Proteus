@@ -8,6 +8,11 @@ export const browserSearchEngines={google:'Google',duckduckgo:'DuckDuckGo',bing:
 export function browserDefaultEngine(){try{const value=globalThis.localStorage?.getItem('proteus-browser-search-engine');return engines[value]?value:'google';}catch{return 'google';}}
 export function setBrowserDefaultEngine(value){if(!engines[value])throw new Error('Unknown search engine.');globalThis.localStorage?.setItem('proteus-browser-search-engine',value);}
 const HISTORY_PAGE_SIZE=25;
+const actionRenderers=new WeakMap();
+const mountedHomes=new WeakMap();
+export function refreshBrowserHomeActions(){
+  document.querySelectorAll('[data-browser-home-actions]').forEach(host=>actionRenderers.get(host)?.());
+}
 export function browserTarget(raw,engine=browserDefaultEngine()){return browserAddress(raw,engines[engine]||engines.google);}
 export function searchTarget(query,engine=browserDefaultEngine()){if(!engines[engine])throw new Error('Unknown search engine.');const value=String(query||'').trim();if(!value)throw new Error('Enter a search.');return engines[engine]+encodeURIComponent(value);}
 export function historyTimestamp(value,timeZone){
@@ -16,18 +21,41 @@ export function historyTimestamp(value,timeZone){
 }
 export function historyDevice(item){return String(item.deviceName||'').trim()||'Unknown device';}
 export async function renderBrowserHome(area,options){
+  const key=JSON.stringify([options.tabId,options.profileId,options.incognito,options.accountKey]);
+  const previous=mountedHomes.get(area);
+  if(options.tabId&&previous?.key===key&&area.firstElementChild===previous.root){
+    previous.refresh(options);
+    return;
+  }
   const escape=options.escape;
   let identity,shared=[];
   let localCursor=null,localLoaded=false,query='',generation=0,loadingMore=false;
   let shownHistoryIds=new Set();
   const act=fn=>async event=>{event?.preventDefault();try{await fn(event);}catch(error){options.toast(error.message);}};
   area.classList.add('browser-home');
-  area.innerHTML=`<div class="browser-home-inner"><h1>${options.incognito?'Incognito':'New Tab'}</h1>${options.incognito?'<p>This independent session is cleared when closed. Shared history is read-only here. No downloads or saved tab state.</p>':''}${tabSelectionHTML(options.incognito?[]:options.actions||[])}<form id="browser-home-search"><input id="browser-home-query" type="search" placeholder="Search the web" aria-label="Search the web"><div class="actions"><button data-engine="google" class="primary">Google</button><button data-engine="duckduckgo">DuckDuckGo</button><button data-engine="bing">Bing</button></div></form><form id="browser-home-address"><label>Website address<input id="browser-home-url" placeholder="https://example.com" aria-label="Website address"></label><button aria-label="Open address" title="Open address">↵</button></form><section><h2>Shared links</h2><div id="browser-shared-links">Loading shared links…</div><form id="browser-link-form"><div class="row"><label>Name<input id="browser-link-title" required maxlength="100"></label><label>URL<input id="browser-link-url" type="url" required></label></div><button>Add shared link</button></form></section><div class="heading"><h2>Proteus history</h2></div><p class="note">Proteus visits retained on this computer, including visits received through configured synchronization. System browser history is never imported.</p><div class="history-toolbar"><label><input id="history-enabled" type="checkbox" checked> Retain history</label><select id="history-retention" aria-label="History retention"><option value="0">Keep all history</option><option value="7">7 days</option><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">365 days</option></select><button id="history-clear">Clear history</button></div><div id="browser-home-history"></div><p id="browser-history-error" class="note" role="alert" hidden></p><button id="browser-history-more" type="button" aria-label="More Proteus history" hidden>More</button></div>`;
+  area.innerHTML=`<div class="browser-home-inner"><h1>${options.incognito?'Incognito':'New Tab'}</h1>${options.incognito?'<p>This independent session is cleared when closed. Shared history is read-only here. No downloads or saved tab state.</p>':''}<div data-browser-home-actions></div><form id="browser-home-search"><input id="browser-home-query" type="search" placeholder="Search the web" aria-label="Search the web"><div class="actions"><button data-engine="google" class="primary">Google</button><button data-engine="duckduckgo">DuckDuckGo</button><button data-engine="bing">Bing</button></div></form><form id="browser-home-address"><label>Website address<input id="browser-home-url" placeholder="https://example.com" aria-label="Website address"></label><button aria-label="Open address" title="Open address">↵</button></form><section><h2>Shared links</h2><div id="browser-shared-links">Loading shared links…</div><form id="browser-link-form"><div class="row"><label>Name<input id="browser-link-title" required maxlength="100"></label><label>URL<input id="browser-link-url" type="url" required></label></div><button>Add shared link</button></form></section><div class="heading"><h2>Proteus history</h2></div><p class="note">Proteus visits retained on this computer, including visits received through configured synchronization. System browser history is never imported.</p><div class="history-toolbar"><label><input id="history-enabled" type="checkbox" checked> Retain history</label><select id="history-retention" aria-label="History retention"><option value="0">Keep all history</option><option value="7">7 days</option><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">365 days</option></select><button id="history-clear">Clear history</button></div><div id="browser-home-history"></div><p id="browser-history-error" class="note" role="alert" hidden></p><button id="browser-history-more" type="button" aria-label="More Proteus history" hidden>More</button></div>`;
   const root=area.firstElementChild;
   if(options.incognito)area.querySelector('.history-toolbar').hidden=true;
   const active=()=>area.isConnected&&area.firstElementChild===root;
   const find=selector=>area.querySelector(selector);
-  area.querySelectorAll('[data-new-tab-action]').forEach(button=>button.onclick=act(()=>options.actions[Number(button.dataset.newTabAction)].run()));
+  const actionHost=find('[data-browser-home-actions]');
+  let activeActions=[],actionSignature;
+  const renderActions=()=>{
+    const next=options.incognito?[]:(typeof options.actions==='function'?options.actions():options.actions)||[];
+    const signature=JSON.stringify(next.map(({id,label,icon,disabled,reason})=>[id,label,icon,disabled,reason]));
+    const focused=actionHost.contains(document.activeElement);
+    const focusedId=focused?activeActions[Number(document.activeElement.dataset.newTabAction)]?.id:null;
+    activeActions=next;
+    if(signature===actionSignature)return;
+    actionSignature=signature;
+    actionHost.innerHTML=tabSelectionHTML(next);
+    const buttons=[...actionHost.querySelectorAll('[data-new-tab-action]')];
+    buttons.forEach((button,index)=>button.onclick=act(()=>activeActions[index].run()));
+    if(focused)(buttons[next.findIndex(action=>action.id===focusedId)]||find('#browser-home-url')).focus({preventScroll:true});
+  };
+  actionRenderers.set(actionHost,renderActions);
+  mountedHomes.set(area,{root,key,refresh(next){options=next;renderActions();}});
+  renderActions();
   find('#browser-home-search').onsubmit=act(event=>options.navigate(searchTarget(find('#browser-home-query').value,event.submitter?.dataset.engine||browserDefaultEngine())));
   find('#browser-home-address').onsubmit=act(()=>options.navigate(browserTarget(find('#browser-home-url').value)));
   const links=async()=>{try{const value=await options.api('/api/app');if(!active())return;identity=value.identity;shared=value.links||[];find('#browser-shared-links').innerHTML=shared.map((link,i)=>`<div class="browser-shared-link"><button data-link-open="${i}">${escape(link.title||link.url)}</button><button data-link-remove="${i}" aria-label="Remove ${escape(link.title||'link')}">×</button></div>`).join('')||'<p class="note">No shared links yet.</p>';find('#browser-link-form').hidden=options.incognito===true;if(options.incognito)area.querySelectorAll('[data-link-remove]').forEach(button=>button.hidden=true);area.querySelectorAll('[data-link-open]').forEach(button=>button.onclick=act(()=>options.navigate(browserTarget(shared[Number(button.dataset.linkOpen)].url))));area.querySelectorAll('[data-link-remove]').forEach(button=>button.onclick=act(async()=>{const link=shared[Number(button.dataset.linkRemove)];await options.api('/api/app',{path:'/links/'+link.id,method:'DELETE',body:{expectedRevision:link.revision},identity});await links();}));}catch(error){if(active()){find('#browser-shared-links').textContent=error.message+' Connect your Proteus account in App Setup.';find('#browser-link-form').hidden=true;}}};

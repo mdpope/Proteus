@@ -55,14 +55,17 @@ export class ScratchStore {
   try{const stat=fs.fstatSync(fd);if(!stat.isFile()||stat.size>limit)throw Error('Choose a text scratch no larger than 2 MiB.');const bytes=Buffer.alloc(limit+1);let length=0,count;while(length<bytes.length&&(count=fs.readSync(fd,bytes,length,bytes.length-length,null))>0)length+=count;if(length>limit)throw Error('Scratch grew beyond 2 MiB.');const data=bytes.subarray(0,length),text=new TextDecoder('utf-8',{fatal:true}).decode(data);return {text,revision:hash(data)};}finally{fs.closeSync(fd);}
  }
  current(relative){try{return this.readFile(relative);}catch(error){if(error.code==='ENOENT')return null;throw error;}}
- replace(relative,text,expected) {
-  const file=this.file(relative,{mkdir:true}),current=this.current(relative);
+ replace(relative,text,expected,{mkdir=true,exclusive=false}={}) {
+  const file=this.file(relative,{mkdir}),current=this.current(relative);
   if((current?.revision??null)!==expected)throw Error('Scratch changed on disk. Synchronize and review the conflict before saving.');
   const temp=path.join(path.dirname(file),'.proteus-'+randomUUID()+'.tmp'),fd=fs.openSync(temp,'wx',0o600);
   try{fs.writeFileSync(fd,text);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
   try{
    if((this.current(relative)?.revision??null)!==expected)throw Error('Scratch changed while saving. Your existing file was preserved.');
-   fs.renameSync(temp,file);
+   if(exclusive){
+    try{fs.linkSync(temp,file);}catch(error){if(!['ENOTSUP','EOPNOTSUPP','EPERM','EXDEV'].includes(error.code))throw error;fs.copyFileSync(temp,file,fs.constants.COPYFILE_EXCL);const copy=fs.openSync(file,'r+');try{fs.fsyncSync(copy);}finally{fs.closeSync(copy);}}
+    fs.unlinkSync(temp);
+   }else fs.renameSync(temp,file);
    // Node cannot flush a directory handle on Windows. File data was flushed
    // above; retain the additional directory durability step on POSIX systems.
    if(process.platform!=='win32'){
@@ -105,6 +108,13 @@ export class ScratchStore {
   this.db.prepare(`INSERT INTO scratches VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET relative=excluded.relative,scope=excluded.scope,title=excluded.title,category=excluded.category,format=excluded.format,created=excluded.created,updated=excluded.updated,revision=excluded.revision,deleted=excluded.deleted`).run(value.id,relative,directory.scope,value.title,value.category,value.format,value.created,value.updated,revision,deleted);
  }
  row(id){const row=this.db.prepare('SELECT s.*,d.workspace AS workspaceId,d.project AS projectId FROM scratches s JOIN directories d ON d.scope=s.scope WHERE s.id=?').get(id);if(!row)throw Error('Scratch not found. Synchronize externally created files first.');return {...row};}
+ originalPath(row,text){
+  const parsed=normalizeScratch(text,{id:row.id,workspaceId:row.workspaceId,projectId:row.projectId});if(parsed.originalPath)return parsed.originalPath;
+  for(const record of this.db.prepare("SELECT payload,result FROM operations WHERE json_extract(payload,'$.value.id')=? OR json_extract(result,'$.id')=? ORDER BY rowid DESC LIMIT 50").iterate(row.id,row.id)){
+   for(const field of [record.payload,record.result])if(field)try{const value=JSON.parse(field);if((value.value?.id||value.id)===row.id&&(value.deleted===1||value.deleted===true)){const candidate=value.oldRelative||value.originalPath||value.original_path;if(typeof candidate==='string'&&candidate)return candidate;}}catch{}
+  }
+  return null;
+ }
  list({scope,workspaceFilter,search='',category,sort='updated',offset=0,deleted=false}={}) {
   const where=['deleted=?'],args=[deleted?1:0];if(scope){where.push('scope=?');args.push(scope);}if(workspaceFilter){where.push('scope IN (SELECT scope FROM directories WHERE workspace=?)');args.push(workspaceFilter);}if(category!==undefined){where.push('category=?');args.push(category);}if(search){where.push(`(instr(lower(title),lower(?))>0 OR instr(lower(category),lower(?))>0 OR instr(lower(relative),lower(?))>0 OR instr(lower(COALESCE((SELECT text FROM scratch_metadata WHERE id=scratches.id),'')),lower(?))>0)`);args.push(...Array(4).fill(String(search).slice(0,500)));}
   const order={updated:'updated DESC,id',created:'created DESC,id',title:'title COLLATE NOCASE,id',category:'category COLLATE NOCASE,title COLLATE NOCASE,id'}[sort];if(!order)throw Error('Unknown scratch sort.');
@@ -124,6 +134,12 @@ export class ScratchStore {
   for(const directory of this.db.prepare('SELECT relative FROM directories').all()){
    const parts=directory.relative.split('/').filter(Boolean);
    for(let i=1;i<=parts.length;i++){const path=parts.slice(0,i).join('/');if(!paths.has(path)){rows.push({path,kind:'directory',virtual:true});paths.add(path);}}
+  }
+  rows.push({path:'.Trash',kind:'directory',trash:true,virtual:!fs.existsSync(this.file('.Trash'))});
+  for(const row of this.db.prepare("SELECT s.*,d.workspace AS workspaceId,d.project AS projectId FROM scratches s JOIN directories d ON d.scope=s.scope WHERE s.deleted=1 AND s.relative LIKE '.Trash/%'").all()){
+   let file;try{file=this.current(row.relative);}catch{continue;}if(!file)continue;
+   let originalPath=null;try{originalPath=this.originalPath(row,file.text);}catch{}
+   rows.push({path:row.relative,kind:'file',trash:true,scratchId:row.id,scratchTitle:row.title,revision:row.revision,originalPath,workspaceId:row.workspaceId,projectId:row.projectId});
   }
   return {items:rows.map(row=>row.kind==='directory'&&destinations.has(row.path)
    ? {...row,association:destinations.get(row.path)}:row)};
@@ -156,25 +172,45 @@ export class ScratchStore {
  mutateValidated(args) {
   if(!uuid.test(args.operationId||''))throw Error('A stable UUID operationId is required.');
   const digest=hash(JSON.stringify(args)),old=this.db.prepare('SELECT * FROM operations WHERE id=?').get(args.operationId);
-  if(old){if(old.digest!==digest)throw Error('This operationId belongs to different scratch changes.');if(old.status==='complete')return JSON.parse(old.result);return this.apply(args.operationId,JSON.parse(old.payload));}
-  const action=args.action;if(!['create','update','rename','move','delete'].includes(action))throw Error('Unsupported scratch mutation.');
+  if(old){if(old.digest!==digest)throw Error('This operationId belongs to different scratch changes.');if(old.status==='complete')return JSON.parse(old.result);return this.applySafe(args.operationId,JSON.parse(old.payload));}
+  const action=args.action;if(!['create','update','rename','move','delete','restore'].includes(action))throw Error('Unsupported scratch mutation.');
   const row=action==='create'?null:this.row(args.id);
-  if(row&&(row.deleted||row.revision!==args.expectedRevision))throw Error('Scratch revision changed. Reload before editing.');
+  if(row&&((action==='restore'?!row.deleted||!row.relative.startsWith('.Trash/'):row.deleted)||row.revision!==args.expectedRevision))throw Error('Scratch revision changed. Reload before editing.');
   const before=row?this.readFile(row.relative):null;if(row&&before.revision!==row.revision)throw Error('Scratch changed on disk. Synchronize before editing.');
-  const directory=action==='create'||action==='move'?this.directory(args.association):this.db.prepare('SELECT * FROM directories WHERE scope=?').get(row.scope);
+  const directory=action==='create'||action==='move'||action==='restore'?this.directory(args.association):this.db.prepare('SELECT * FROM directories WHERE scope=?').get(row.scope);
   const first=normalizeScratch(before?.text??args.body??'',{id:row?.id,title:args.title,workspaceId:directory.workspace,projectId:directory.project});
   if(action==='create'&&this.db.prepare('SELECT 1 FROM scratches WHERE id=?').get(first.id))throw Error('This scratch identity already exists. Use its authorized update operation.');
   const source=args.body!==undefined&&action!=='create'?first.text.slice(0,first.text.length-first.body.length)+args.body:first.text;
-  const value=normalizeScratch(source,{id:first.id,workspaceId:directory.workspace,projectId:directory.project,changes:{...(args.title!==undefined?{title:args.title}:{}),...(args.category!==undefined?{category:args.category}:{}),...(args.format!==undefined?{format:args.format}:{}),updated:new Date().toISOString()}});
+  const value=normalizeScratch(source,{id:first.id,workspaceId:directory.workspace,projectId:directory.project,changes:{...(args.title!==undefined?{title:args.title}:{}),...(args.category!==undefined?{category:args.category}:{}),...(args.format!==undefined?{format:args.format}:{}),...(action==='delete'?{original_path:row.relative}:action==='restore'?{original_path:null}:{}),updated:new Date().toISOString()}});
   if(Buffer.byteLength(value.text)>limit)throw Error('Scratch exceeds the 2 MiB text limit.');
   const rename=!row||directory.scope!==row.scope||value.title!==row.title||action==='rename'&&row.relative.endsWith('--'+row.id+'.md');
-  const relative=action==='delete'?'.Trash/'+value.id+'--'+args.operationId+'.md':rename?this.availablePath(directory.relative,name(value.title),'.md',row?.relative):row.relative;
-  const payload={value,directory,relative,oldRelative:row?.relative??null,oldRevision:before?.revision??null,deleted:action==='delete'?1:0};
-  this.db.prepare('INSERT INTO operations VALUES(?,?,?, ?,NULL)').run(args.operationId,digest,'pending',JSON.stringify(payload));return this.apply(args.operationId,payload);
+  let relative=action==='delete'?'.Trash/'+value.id+'--'+args.operationId+'.md':rename?this.availablePath(directory.relative,name(value.title),'.md',row?.relative):row.relative;
+  if(action==='restore'){
+   relative=args.path??this.originalPath(row,before.text);
+   if(typeof relative!=='string'||!relative||relative.split('/')[0].normalize('NFKC').toLowerCase()==='.trash'||! /\.(md|markdown|txt)$/i.test(relative))throw Error('Choose a destination folder and filename for this scratch.');
+   const parent=path.posix.dirname(relative),folder=parent==='.'?'':parent;
+   this.file(relative);const stat=fs.lstatSync(this.file(folder));if(!stat.isDirectory())throw Error('The destination folder is unavailable. Choose another folder.');
+   const folded=value=>value.normalize('NFKC').toLowerCase(),target=folded(relative),scope=folded(directory.relative);
+   if(scope&&target!==scope&&!target.startsWith(scope+'/'))throw Error('The destination is outside the selected Scratchpad scope.');
+   for(const other of this.db.prepare('SELECT scope,relative FROM directories').all()){const otherPath=folded(other.relative);if(other.scope!==directory.scope&&otherPath&&otherPath.length>scope.length&&(target===otherPath||target.startsWith(otherPath+'/')))throw Error('The destination belongs to another Scratchpad scope.');}
+   const base=folded(path.posix.basename(relative));
+   if(fs.readdirSync(this.file(folder)).some(entry=>folded(entry)===base)||this.db.prepare('SELECT relative FROM scratches WHERE id<>?').all(row.id).some(entry=>folded(entry.relative)===folded(relative)))throw Error('A file already exists at that destination. Choose another filename.');
+  }
+  const payload={value,directory,relative,oldRelative:row?.relative??null,oldRevision:before?.revision??null,deleted:action==='delete'?1:0,restore:action==='restore'};
+  this.db.prepare('INSERT INTO operations VALUES(?,?,?, ?,NULL)').run(args.operationId,digest,'pending',JSON.stringify(payload));return this.applySafe(args.operationId,payload);
+ }
+ applySafe(operationId,payload){
+  try{return this.apply(operationId,payload);}catch(error){
+   if(payload.restore&&['EEXIST','ENOENT'].includes(error.code)){
+    let source,target;try{source=this.current(payload.oldRelative);target=this.current(payload.relative);}catch{}
+    if(source?.revision===payload.oldRevision&&target?.revision!==hash(payload.value.text)){this.db.prepare("DELETE FROM operations WHERE id=? AND status='pending'").run(operationId);error.code='SCRATCH_REJECTED';error.message='The destination became unavailable or occupied. Choose another folder or filename.';}
+   }
+   throw error;
+  }
  }
  apply(operationId,payload) {
-  const {value,directory,relative,oldRelative,oldRevision,deleted}=payload,next=hash(value.text),existing=this.current(relative);
-  if(existing?.revision!==next)this.replace(relative,value.text,relative===oldRelative?oldRevision:null);
+  const {value,directory,relative,oldRelative,oldRevision,deleted,restore}=payload,next=hash(value.text),existing=this.current(relative);
+  if(existing?.revision!==next)this.replace(relative,value.text,relative===oldRelative?oldRevision:null,{mkdir:!restore,exclusive:!!restore});
   if(oldRelative&&oldRelative!==relative){const old=this.current(oldRelative);if(old){if(old.revision!==oldRevision)throw Error('Original scratch changed during a move. Both copies are preserved; resolve the conflict before retrying.');fs.unlinkSync(this.file(oldRelative));}}
   this.db.exec('BEGIN IMMEDIATE');
   try{this.index(value,relative,directory,next,deleted);const result=this.row(value.id);this.db.prepare('UPDATE operations SET status=?,payload=NULL,result=? WHERE id=?').run('complete',JSON.stringify(result),operationId);this.db.exec('COMMIT');return result;}catch(error){this.db.exec('ROLLBACK');throw error;}

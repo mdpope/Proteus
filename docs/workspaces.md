@@ -1,3 +1,11 @@
+## Dec 6 — Workspace Files on iPhone and iPad
+
+**New Tab → Workspace files** opens a browser in the current workspace or project. It starts
+in the workspace's primary available folder. **Choose folder** lists working folders, shared
+repositories and every-chat folders returned by the owner. The workspace picker can request
+folders from another workspace on the same computer, subject to that workspace's Browse Files grant.
+On iPhone, **Open in New Tab** opens a full-width file viewer from the selected row.
+
 ## Nov 30 — synchronize dormant project tabs
 
 The desktop matches an owner update against an index of the window’s local tab IDs. Multiple local views of one shared tab keep their relative order. An unloaded browser can receive a title, history change, move or close without starting its page. The sync also preserves local drag order if it changes while native tab calls are in flight.
@@ -454,7 +462,8 @@ See [browser agent access](2026-10-18-browser-agent-access.md).
 Desktop shows the local workspace tree first. Web uses the account's default computer; native
 uses its saved selected destination. Browsing a different owner does not silently change that
 primary destination. Remove inline computer names from workspace headers. A divider and Other
-Computers expander contain named computer headings and independent workspace/project trees.
+Computers row contain named computer headings and independent workspace/project trees. On
+desktop, click anywhere on the Other Computers row or a computer row to expand or collapse it.
 All identities, cached descriptors, expansion and commands remain scoped to their owning host.
 Offline saved navigation stays visible without claiming a live connection or loading pages.
 

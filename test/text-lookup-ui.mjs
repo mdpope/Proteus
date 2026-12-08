@@ -43,11 +43,9 @@ try{
     return new Function('browser','Menu','BrowserWindow','webContents','args','return ('+source+')(browser,Menu,BrowserWindow,webContents,args)')(main.getBrowser(),Menu,BrowserWindow,webContents,args);
   },{source:action.toString(),args});
   await until(()=>withBrowser((browser,_menu,_window,_contents,id)=>{const view=browser.get(id).view;return view?.getVisible()&&!view.webContents.isLoading();},one.id),'Incognito browser visible');
-  await withBrowser(async(browser,Menu,_window,_contents,id)=>{
+  await withBrowser(async(browser,_menu,_window,_contents,id)=>{
     const contents=browser.get(id).view.webContents;
     await contents.executeJavaScript("document.querySelector('h1').outerHTML='<p id=words style=\"font:20px monospace\">lantern and \u0022Café &amp; crème\u0022</p>'");
-    globalThis.lookupNativeMenu=null;
-    Menu.prototype.popup=function(){globalThis.lookupNativeMenu=this;};
     globalThis.lookupSearchURLs=[];
     contents.session.webRequest.onBeforeRequest({urls:['https://www.google.com/search*']},(details,callback)=>{
       globalThis.lookupSearchURLs.push(details.url);callback({cancel:true});
@@ -56,6 +54,11 @@ try{
 
   const counts=()=>withBrowser((browser,_menu,BrowserWindow,webContents,id)=>({windows:BrowserWindow.getAllWindows().length,contents:webContents.getAllWebContents().length,visible:browser.get(id).view?.getVisible(),cpu:process.cpuUsage()}),one.id);
   const before=await counts();
+  async function nativeMenu(){
+    let menu;
+    await until(()=>{menu=app.windows().find(win=>!win.isClosed()&&win.url().endsWith('/browser-page-menu.html'));return !!menu;},'native context menu');
+    return menu;
+  }
   async function open(phrase){
     const requestsBefore=dictionary.length;
     await withBrowser(async(browser,_menu,_window,_contents,{id,phrase})=>{
@@ -66,14 +69,15 @@ try{
         if(${phrase})selected.addRange(range);
         const rect=range.getBoundingClientRect();return {x:Math.round(rect.left+8),y:Math.round((rect.top+rect.bottom)/2)};
       })()`);
-      globalThis.lookupNativeMenu=null;
       contents.sendInputEvent({type:'mouseDown',button:'right',clickCount:1,...point});
       contents.sendInputEvent({type:'mouseUp',button:'right',clickCount:1,...point});
     },{id:one.id,phrase});
-    await until(()=>withBrowser(()=>globalThis.lookupNativeMenu?.items.some(item=>item.label.startsWith('Lookup '))),'native Lookup menu');
+    const command=(await nativeMenu()).getByRole('menuitem',{name:/^Lookup /});
+    await command.waitFor();
     assert.equal(dictionary.length,requestsBefore,'opening the context menu alone makes no dictionary request');
-    const label=await withBrowser(()=>{const item=globalThis.lookupNativeMenu.items.find(item=>item.label.startsWith('Lookup '));item.click();return item.label;});
+    const label=await command.textContent();
     assert.match(label,phrase?/Café/:/^Lookup lantern$/);
+    await command.click();
     let popup;
     await until(()=>{popup=app.windows().find(window=>window.url().endsWith('/lookup.html'));return !!popup;},'Lookup window');
     await popup.getByRole('button',{name:'Search Google'}).waitFor();
@@ -108,13 +112,12 @@ try{
   await page.evaluate(()=>{
     const draft=document.createElement('textarea');draft.id='lookup-fixture-draft';draft.value='ice cream unsent';
     Object.assign(draft.style,{position:'fixed',zIndex:9999,left:'220px',top:'160px',width:'250px',font:'20px monospace'});
-    document.querySelector('#main').append(draft);draft.focus();draft.setSelectionRange(0,9);
+    document.body.append(draft);draft.focus();draft.setSelectionRange(0,9);
   });
-  await withBrowser(()=>{globalThis.lookupNativeMenu=null;});
   await page.locator('#lookup-fixture-draft').click({button:'right',position:{x:22,y:12}});
-  await until(()=>withBrowser(()=>globalThis.lookupNativeMenu?.items.some(item=>item.label==='Lookup ice cream')),'native draft editor Lookup menu');
-  const hasEdit=await withBrowser(()=>{const items=globalThis.lookupNativeMenu.items;items.find(item=>item.label==='Lookup ice cream').click();return items.some(item=>item.role==='copy');});
-  assert.equal(hasEdit,true);
+  const editorMenu=await nativeMenu();
+  await editorMenu.getByRole('menuitem',{name:/^Copy(?: |$)/}).waitFor();
+  await editorMenu.getByRole('menuitem',{name:'Lookup ice cream',exact:true}).click();
   const lookup=page.getByRole('dialog',{name:'Lookup'});
   await lookup.getByText('Looking up…').waitFor();
   await until(()=>!!finishPending,'pending dictionary request entered service');

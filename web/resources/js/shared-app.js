@@ -27,7 +27,7 @@ export const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => 
 export async function appRequest(path = '', method = 'GET', body) {
     const response = await fetch('/app-api' + path, {method, credentials:'same-origin',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(15000), headers:{Accept:'application/json','Content-Type':'application/json','X-CSRF-TOKEN':document.querySelector('meta[name="csrf-token"]')?.content || '', 'X-Proteus-Account':account}, ...(body ? {body:JSON.stringify(body)} : {})});
     const value = await response.json().catch(()=>({}));
-    if (!response.ok) throw new Error(value.message || 'Shared app data is unavailable.');
+    if (!response.ok) throw Object.assign(new Error(value.message || 'Shared app data is unavailable.'),{status:response.status});
     return value;
 }
 export const dateTime = (value, timezone = window.proteusPreferences?.timezone || 'UTC') => {

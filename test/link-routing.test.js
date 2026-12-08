@@ -9,6 +9,23 @@ const {matches,routeRule,selectWindow,targetKey}=require('../desktop/link-routin
 const {LinkRoutingStore}=require('../desktop/link-routing/store.cjs');
 const {BrowserRegistration}=require('../desktop/link-routing/registration.cjs');
 const destination={hostId:'local',workspaceId:'studio',projectId:'chat'};
+test('recent project survives restart independently of picker choices and preferences',t=>{
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'proteus-project-activity-'));
+ t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const store=new LinkRoutingStore(home);
+ assert.equal(store.recentProject(),null);
+ const preferences=store.read().revision;
+ store.recordProjectActivity(destination);
+ const feature={hostId:'local',feature:'team'};
+ store.recordLast(feature);
+ store.recordProjectActivity(feature);
+ const active={hostId:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',workspaceId:'other',projectId:'review'};
+ store.recordProjectActivity(active);
+ const restarted=new LinkRoutingStore(home);
+ assert.deepEqual(restarted.recentProject(),active);
+ assert.deepEqual(restarted.last(),feature);
+ assert.equal(restarted.read().revision,preferences);
+});
 test('feature destinations retain stable defaults and rules without impersonating a project or remote owner',t=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'proteus-feature-links-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
  const store=new LinkRoutingStore(home);
@@ -99,4 +116,15 @@ test('SafariSelector handoff targets its installed bundle explicitly without inv
  await assert.rejects(openSafariSelector(url,{platform:'linux',launch}),/macOS/);
  await assert.rejects(openSafariSelector(url,{platform:'darwin',launch:async()=>{throw Error('missing');}}),/installed/);
  assert.equal(calls.length,1);
+});
+
+test('the current site opens once in the system browser without carrying over the authenticated address',async()=>{
+ const {openPublicSite}=require('../desktop/link-routing/preferred-browser.cjs'),calls=[];
+ const system=async url=>calls.push(['system',url]),launch=async (command,args)=>calls.push([command,args]);
+ const address='https://example.invalid/callback/private-path?code=fixture#session';
+ await openPublicSite(address,{platform:'darwin',handlerName:()=> 'Chrome',system,launch});
+ await openPublicSite(address,{platform:'darwin',handlerName:()=> 'Proteus',system,launch});
+ assert.deepEqual(calls,[['system','https://example.invalid/'],['/usr/bin/open',['-b','com.apple.Safari','https://example.invalid/']]]);
+ await assert.rejects(openPublicSite('https://user:fixture@example.invalid/',{system,launch}),/public HTTP/);
+ assert.equal(calls.length,2);
 });

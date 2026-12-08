@@ -9,9 +9,9 @@ struct NativeOperationFilterButton: View {
         Button(action: action) {
             Text(title).font(.caption).lineLimit(1).fixedSize()
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(selected ? NativeTheme.accent.opacity(0.18) : Color.secondary.opacity(0.09),
+                .background(selected ? NativeTheme.accent.opacity(0.18) : NativeTheme.control,
                             in: RoundedRectangle(cornerRadius: 5))
-                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(selected ? NativeTheme.accent : Color.secondary.opacity(0.35)) }
+                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(selected ? NativeTheme.accent : NativeTheme.line) }
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
@@ -106,17 +106,17 @@ struct NativeAttentionNotifications: View {
         ForEach(visible) { item in
             notification(item)
         }
-        if visible.isEmpty { Text(items.isEmpty ? "No notifications need action." : "No matching notifications.").foregroundStyle(.secondary) }
+        if visible.isEmpty { Text(items.isEmpty ? "No notifications need action." : "No matching notifications.").foregroundStyle(NativeTheme.muted) }
     }
 
     private func notification(_ item: NativeAttentionItem) -> some View {
         let category = NativeAttentionCategory(item.value)
         return VStack(alignment: .leading, spacing: 6) {
             Text(item.value["title"].string).font(.headline)
-            Text(category.rawValue + " · " + item.hostName).font(.caption).foregroundStyle(.secondary)
+            Text(category.rawValue + " · " + item.hostName).font(.caption).foregroundStyle(NativeTheme.muted)
             if !item.value["body"].string.isEmpty { Text(item.value["body"].string) }
             if item.value["browserIssue"]["kind"].string == "history-conflict" {
-                Text("Resolve this history conflict on \(item.hostName).").font(.caption).foregroundStyle(.secondary)
+                Text("Resolve this history conflict on \(item.hostName).").font(.caption).foregroundStyle(NativeTheme.muted)
             }
             HStack {
                 if !item.value["chatId"].string.isEmpty {

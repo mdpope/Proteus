@@ -8,7 +8,7 @@ import {mergeManagedServers} from '../services/integrations/managed-run.js';
 import {questionAttachmentTools} from '../services/chats/question-attachments.js';
 import {providerActivity} from '../shared/provider-activity.js';
 import {claudeMessageContent} from './provider-attachment-input.js';
-import {chatControlTools} from '../services/chats/chat-control-tools.js';
+import {chatControlTools,ownsToolAuthorization} from '../services/chats/chat-control-tools.js';
 import {randomUUID} from 'node:crypto';
 import {privateTemporaryDirectory} from '../shared/private-paths.cjs';
 import {windowsProviderExecutable} from './windows-provider.js';
@@ -101,7 +101,7 @@ export function claudeAllowanceError(model,windows=[]){
  const exhausted=windows.filter(window=>window.remainingPercent===0||window.status==='rejected');
  const reset=exhausted.map(window=>window.resetAt).filter(value=>typeof value==='string'&&Number.isFinite(Date.parse(value))).sort()[0];
  const reason=exhausted.length?'Claude reports an exhausted allowance window.':'Claude returned rate_limit; it did not distinguish subscription exhaustion from temporary throttling.';
- return Object.assign(new Error(`${reason} Model: ${model||'provider default'}. Account: this computer’s Claude Code sign-in. ${reset?'Provider-reported reset: '+humanTime(reset)+'.':'Reset time was not supplied.'} This is a provider limit, not a Proteus release hold. Retry when available; switching providers requires an explicit choice.`),{code:'PROVIDER_RATE_LIMIT'});
+ return Object.assign(new Error(`${reason} Model: ${model||'provider default'}. Account: this computer’s Claude Code sign-in. ${reset?'Provider-reported reset: '+humanTime(reset)+'.':'Reset time was not supplied.'} This is a provider limit, not a Proteus release hold. Retry when available; switching providers requires an explicit choice.`),{code:'PROVIDER_RATE_LIMIT',...(reset?{resetAt:new Date(reset).toISOString()}:{})});
 }
 
 export function claudeAccountAvailable(account={}) {
@@ -111,11 +111,19 @@ export function claudeAccountAvailable(account={}) {
     (typeof account.subscriptionType==='string'&&account.subscriptionType.length>0)||
     (typeof account.email==='string'&&account.email.length>0);
 }
+const claudeCodeSignIn='Sign in to Claude Code from Engine Room.';
+function claudeSignInError(setupToken){
+  return Object.assign(new Error(setupToken?'Claude could not authenticate the separate setup token. Check the Keychain item in Engine Room.':claudeCodeSignIn),{code:'PROVIDER_AUTH_REQUIRED'});
+}
+function claudeSignedOut(account){
+  return (account?.tokenSource==='none'||account?.apiKeySource==='none')&&!claudeAccountAvailable(account);
+}
 // get_usage percentages are 0–100; streamed rate_limit_event utilization is 0–1.
 // Only copy allowance windows. Session totals, account profile and behavior/transcript data stay private.
-export function claudeQuota(value) {
+export function claudeQuota(value,authenticationMode='claude-code') {
   const source='Claude Code /usage';
-  if(value?.rate_limits_available!==true||!value.rate_limits||typeof value.rate_limits!=='object')return {provider:'claude',source,available:false,windows:[],error:'Claude subscription allowance is unavailable for this sign-in. API-key and third-party sessions do not report subscription quota.'};
+  const unavailable=authenticationMode==='setup-token'?'Claude Code did not report an allowance for this setup-token session.':'Claude Code did not report an allowance for its active sign-in.';
+  if(value?.rate_limits_available!==true||!value.rate_limits||typeof value.rate_limits!=='object')return {provider:'claude',source,authenticationMode,available:false,windows:[],error:unavailable};
   const windows=[];
   const add=(id,label,window)=>{
     if(!window||typeof window!=='object')return;
@@ -125,7 +133,7 @@ export function claudeQuota(value) {
   };
   for(const [id,window] of Object.entries(value.rate_limits))if(/^(five_hour|seven_day(?:_[a-z0-9_]+)?)$/.test(id))add(id,({five_hour:'5-hour allowance',seven_day:'Weekly allowance',seven_day_oauth_apps:'Weekly connected-app allowance',seven_day_opus:'Weekly Opus allowance',seven_day_sonnet:'Weekly Sonnet allowance'})[id]||id.replaceAll('_',' '),window);
   for(const [index,window] of (Array.isArray(value.rate_limits.model_scoped)?value.rate_limits.model_scoped:[]).entries())if(typeof window?.display_name==='string')add('model_'+index,window.display_name,window);
-  return {provider:'claude',source,available:windows.length>0,windows,...(!windows.length?{error:'Claude returned no subscription allowance windows.'}:{})};
+  return {provider:'claude',source,authenticationMode,available:windows.length>0,windows,...(!windows.length?{error:unavailable}:{})};
 }
 // Only signal the process group created for this child. EPERM is unknown liveness,
 // never evidence that a process exited. All signal exceptions stay inside this promise.
@@ -253,17 +261,17 @@ export class ClaudeProvider {
     if(!this.cleanupClients.size)this.cleanupError=null;
     return this.cleanupError;
   }
-  async status(){
+  async status({setupTokenProbe=null}={}){
     if(this.cleanupClients.size&&await this.retryPendingCleanup())return {provider:'claude',available:false,models:[],error:this.cleanupError.message,authenticationCommand:{executable:this.options.command||claudeExecutable(),args:['auth','login']}};
-    const authenticationMode=this.options.setupToken?.status().mode||'claude-code';
+    const authenticationMode=setupTokenProbe?'setup-token':this.options.setupToken?.status().mode||'claude-code';
     const authenticationCommand={executable:this.options.command||claudeExecutable(),args:authenticationMode==='setup-token'?['setup-token']:['auth','login']};
-    let tokenEnvironment=this.setupEnvironment();
+    let tokenEnvironment=setupTokenProbe||this.setupEnvironment();
     try{if(tokenEnvironment)tokenEnvironment=await tokenEnvironment;}catch(error){return {provider:'claude',authenticationMode,authenticationCommand,available:false,models:[],error:error.message};}
     const client=this.client(['--no-session-persistence','--system-prompt','Proteus capability discovery.'],undefined,null,tokenEnvironment||{});let status;
     try{
       const result=await client.initialize();const account=result.account||{};
       const available=claudeAccountAvailable(account);
-      status={provider:'claude',authenticationMode,authenticationCommand,authenticationRequired:!available&&!tokenEnvironment,available,models:(result.models||[]).map(m=>claudeModel(m,result)),error:available?null:tokenEnvironment?'The separate Claude setup token is unavailable. Replace it in Keychain or switch authentication modes.':'Sign in to Claude Code from Engine Room.',capabilities:{steering:true,steeringMode:this.options.steerMode==='interrupt'?'interrupt-and-continue':'queued',context:'Selected instructions and skills; native Claude sessions; tool approvals through Proteus.'}};
+      status={provider:'claude',authenticationMode,authenticationCommand,authenticationRequired:!available&&!tokenEnvironment,available,models:available?(result.models||[]).map(m=>claudeModel(m,result)):[],error:available?null:tokenEnvironment?'The separate Claude setup token is unavailable. Replace it in Keychain or switch authentication modes.':claudeCodeSignIn,capabilities:{steering:true,steeringMode:this.options.steerMode==='interrupt'?'interrupt-and-continue':'queued',context:'Selected instructions and skills; native Claude sessions; tool approvals through Proteus.'}};
     }catch(error){status={provider:'claude',authenticationMode,authenticationCommand,available:false,models:[],error:tokenEnvironment?'Claude could not initialize with the separate setup token. Check the token or update Claude Code.':error.message};}
     try{await client.close();}catch(error){this.cleanupClients.add(client);this.cleanupError=error;status={...status,available:false,error:error.message};}
     if(this.cleanupError)status={...status,available:false,authenticationRequired:false,error:this.cleanupError.message};
@@ -275,16 +283,23 @@ export class ClaudeProvider {
     this.quotaPending=this.readQuota().finally(()=>{this.quotaPending=null;});return this.quotaPending;
   }
   async readQuota(){
-    const unavailable=error=>({provider:'claude',windows:[],available:false,source:'Claude Code /usage',error});
+    const authenticationMode=this.options.setupToken?.status().mode||'claude-code';
+    const unavailable=error=>({provider:'claude',windows:[],available:false,source:'Claude Code /usage',authenticationMode,error});
     if(this.cleanupClients.size&&await this.retryPendingCleanup())return unavailable(this.cleanupError.message);
     let tokenEnvironment=this.setupEnvironment();
     try{if(tokenEnvironment)tokenEnvironment=await tokenEnvironment;}catch(error){return unavailable(error.message);}
     const client=this.client(['--no-session-persistence','--system-prompt','Proteus read-only account usage discovery.'],undefined,null,tokenEnvironment||{});this.quotaClient=client;
     const deadline=Date.now()+(this.options.quotaTimeoutMs??8000),remaining=()=>Math.max(1,deadline-Date.now());let quota;
-    try{await client.initialize({},remaining());quota=claudeQuota(await client.request({subtype:'get_usage'},remaining()));}
+    try{
+      const metadata=await client.initialize({},remaining());
+      if(claudeSignedOut(metadata?.account)){
+        this.rateLimits?.clear();
+        quota={...unavailable(claudeSignInError(tokenEnvironment).message),authenticationRequired:true};
+      }else quota=claudeQuota(await client.request({subtype:'get_usage'},remaining()),authenticationMode);
+    }
     catch(error){
       const message=/timed out/i.test(error.message)?'Claude account usage request timed out.':'This Claude runtime could not provide structured subscription usage. Update Claude Code or check Usage in the Claude app.';
-      quota=this.rateLimits?.size?{provider:'claude',windows:[...this.rateLimits.values()],available:true,source:'Claude runtime rate-limit events',observedAt:this.rateLimitsObservedAt,error:message}:unavailable(message);
+      quota=this.rateLimits?.size&&this.rateLimitsAuthenticationMode===authenticationMode?{provider:'claude',authenticationMode,windows:[...this.rateLimits.values()],available:true,source:'Claude runtime rate-limit events',observedAt:this.rateLimitsObservedAt,error:message}:unavailable(message);
     }
     try{await client.close();}catch(error){this.cleanupClients.add(client);this.cleanupError=error;quota=unavailable(error.message);}
     if(this.quotaClient===client)this.quotaClient=null;return quota;
@@ -329,7 +344,7 @@ export class ClaudeProvider {
     arm();
     const permit=async(name,input,id)=>{
       if(!claudeToolAllowed(name,{managed,servers:configured}))return {behavior:'deny',message:'The selected source/agent tool filter does not authorize this operation.'};
-      if(scopedTools.some(tool=>name==='mcp__proteus_app__'+tool.name))return {behavior:'allow',updatedInput:input};
+      if(bridge&&appTools.some(tool=>ownsToolAuthorization(tool.name)&&name==='mcp__proteus_app__'+tool.name))return {behavior:'allow',updatedInput:input};
       if(Object.keys(managedMcp).some(server=>name.startsWith('mcp__'+server+'__')))return {behavior:'allow',updatedInput:input};
       if(name==='AskUserQuestion'){const answers={};for(const q of input.questions||[])answers[q.question]=await askUser({type:'question',question:q.question,choices:q.options?.map(x=>x.label),optionDetails:q.options?.map(x=>({label:x.label,description:x.description||''})),providerQuestionId:q.id});return {behavior:'allow',updatedInput:{...input,answers}};}
       if(scopedTools.length&&['Bash','Task','Agent','WebFetch','WebSearch','NotebookEdit'].includes(name))return {behavior:'deny',message:'Use proteus_exec or explicitly authorized connector tools for this scoped schedule.'};
@@ -391,6 +406,7 @@ export class ClaudeProvider {
       if(agents.claude(m))return;
       if(m.type==='stream_event'){const event=m.event;if(event?.type==='message_start')currentId=event.message.id;if(event?.type==='content_block_delta'&&event.delta?.type==='text_delta')stream(currentId,event.delta.text);}
       if(m.type==='assistant'){
+        if(m.error==='authentication_failed'){this.rateLimits?.clear();reject(claudeSignInError(tokenEnvironment));return;}
         if(m.error){reject(m.error==='rate_limit'?claudeAllowanceError(run.schedule.model,Date.now()-Date.parse(this.rateLimitsObservedAt)<60000?[...(this.rateLimits?.values()||[])]:[]):new Error(`Claude ${m.error}`));return;}
         for(const block of m.message?.content||[]){if(block.type==='text'){if(run.liveMessages)delete run.liveMessages[m.message.id];emit('assistant',block.text);}if(block.type==='tool_use'){
           const tool={callId:block.id,name:block.name,summary:toolSummary(block.name,block.input),arguments:displayText(block.input,6000),status:'running',startedAt:new Date().toISOString()};calls.set(block.id,tool);emit('tool',tool.summary,{tool});}}
@@ -400,7 +416,7 @@ export class ClaudeProvider {
       if(m.type==='system'&&m.subtype==='compact_boundary')emit('system','Claude compacted conversation context.');
       if(m.type==='rate_limit_event'){
         const q=m.rate_limit_info||m.rateLimitInfo||{},id=q.rateLimitType||q.rate_limit_type;
-        if(id){this.rateLimits??=new Map();this.rateLimitsObservedAt=new Date().toISOString();const reset=q.resetsAt??q.resets_at;this.rateLimits.set(id,{id,label:id.replaceAll('_',' '),remainingPercent:Number.isFinite(q.utilization)?Math.max(0,Math.min(100,100-q.utilization*100)):null,resetAt:Number.isFinite(reset)?new Date(reset*1000).toISOString():null,status:q.status,unlimited:false});}
+        if(id){const mode=tokenEnvironment?'setup-token':'claude-code';if(this.rateLimitsAuthenticationMode!==mode)this.rateLimits=new Map();this.rateLimitsAuthenticationMode=mode;this.rateLimits??=new Map();this.rateLimitsObservedAt=new Date().toISOString();const reset=q.resetsAt??q.resets_at;this.rateLimits.set(id,{id,label:id.replaceAll('_',' '),remainingPercent:Number.isFinite(q.utilization)?Math.max(0,Math.min(100,100-q.utilization*100)):null,resetAt:Number.isFinite(reset)?new Date(reset*1000).toISOString():null,status:q.status,unlimited:false});}
       }
       if(m.type==='result'){
         if(resultSeen)return;resultSeen=true;if(m.usage){run.usage=accumulateClaudeUsage(run.usage,m.usage);recordTurnUsage(run,{inputTokens:m.usage.input_tokens,outputTokens:m.usage.output_tokens});}run.contextUsage=m.modelUsage||null;update();
@@ -418,18 +434,17 @@ export class ClaudeProvider {
     try {let result;
       try{result=await client.initialize({PreToolUse:[{matcher:'.*',hookCallbackIds:['proteus_permission']}]});}
       catch(error){if(Object.keys(selected).length)throw new Error('Claude could not initialize the selected MCP connections on this computer. Check their configuration and retry.');throw error;}
+      if(claudeSignedOut(result.account)){this.rateLimits?.clear();throw claudeSignInError(tokenEnvironment);}
       if(result.hooks_applied!==true)throw new Error('Claude did not confirm the Proteus permission hooks. Update Claude Code before running this chat.');
       if(Object.keys(configured).length){
-        const names=Object.keys(configured),deadline=Date.now()+30_000;let states=[];
-        do{
-          states=await this.mcpState(client,names,Math.max(1000,Math.min(5000,deadline-Date.now())),configured);
-          run.mcpConnections=Object.fromEntries(states.map(item=>[item.name,{status:item.status,observedAt:new Date().toISOString(),...(item.error?{error:item.error}:{})}]));update();
-          const unavailable=states.find(item=>['failed','needs-auth','disabled','not-connected'].includes(item.status));
-          if(unavailable)throw new Error(`Claude MCP ${unavailable.name}: ${unavailable.status}. ${unavailable.error||'Check the selected server on this computer.'}`);
-          if(states.every(item=>item.status==='connected'))break;
-          await new Promise(resolve=>setTimeout(resolve,250));
-        }while(Date.now()<deadline);
-        if(states.some(item=>item.status!=='connected'))throw new Error('Claude MCP connection is still pending. Check the selected server on this computer and retry.');
+        const names=Object.keys(configured);
+        let states;
+        try{states=await this.mcpState(client,names,5000,configured);}
+        catch{states=names.map(name=>({name,status:'not-connected',error:'Claude did not report this connection’s status.'}));}
+        run.mcpConnections=Object.fromEntries(states.map(item=>[item.name,{status:item.status,observedAt:new Date().toISOString(),...(item.error?{error:item.error}:{})}]));
+        const unavailable=states.filter(item=>item.status!=='connected');
+        if(unavailable.length)emit('system','Claude will continue with its available tools. Selected MCP connections: '+unavailable.map(item=>item.name+' ('+item.status+')').join(', ')+'.');
+        update();
       }
       const model=(result.models||[]).map(m=>claudeModel(m,result)).find(m=>m.id===run.schedule.model);if(!model)throw new Error('Choose an available Claude model from the provider catalog.');validateModelOptions(run.schedule,model);
       // Fast mode requires both model support and runtime opt-in. Do not silently ignore a selection.

@@ -115,6 +115,17 @@ export class ContentTabs {
   readValidated(){try{if(fs.statSync(this.file).size>16_000_000)throw new Error();const data=JSON.parse(fs.readFileSync(this.file,'utf8'));if(data.schemaVersion!==1||typeof data.scopes!=='object'||!data.scopes)throw new Error();if(Object.keys(data.scopes).length>1000)throw new Error();for(const row of Object.values(data.scopes))if(row.closed&&(typeof row.closed!=='object'||Array.isArray(row.closed)||Object.keys(row.closed).length>MAX_CLOSED_TABS||Object.entries(row.closed).some(([id,revision])=>!ID.test(id)||!Number.isSafeInteger(revision)||revision<1||revision>row.revision)))throw new Error();for(const [key,row]of Object.entries(data.scopes)){const [scope,...id]=key.split(':');this.key(scope,id.join(':'));if(!/^(chat|team|workspace|project|main):/.test(key)||!row||!Number.isSafeInteger(row.revision)||row.revision<0||!Array.isArray(row.tabs)||row.tabs.length>1000||new Set(row.tabs.map(tab=>contentTab(tab).id)).size!==row.tabs.length)throw new Error();row.tabs=row.tabs.filter(tab=>!Object.hasOwn(row.closed||{},tab.id));}return data;}catch(error){if(error.code==='ENOENT')return {schemaVersion:1,scopes:{}};throw new Error('Saved content tabs could not be read. The original file was preserved.');}}
   key(scope,id){if(!['chat','team','workspace','project','main'].includes(scope)||!ID.test(id||'')||(scope==='team'&&id!=='team'&&!/^window:[a-f0-9-]{36}$/i.test(id))||(scope==='main'&&id!=='main'&&!/^window:[a-f0-9-]{36}$/i.test(id)))throw new Error('Choose an explicit chat or Team tab scope.');return scope+':'+id;}
   get(scope,id){const key=this.key(scope,id),row=structuredClone(this.readShared().scopes[key]),names=this.profiles?new Map(this.profiles().map(profile=>[profile.id,profile.name])):null;return {scope,id,revision:row?.revision||0,...(Object.keys(row?.closed||{}).length?{closed:row.closed}:{}),tabs:(row?.tabs||[]).map(value=>{const tab=contentTab(value);return names&&tab.type==='browser'?{...tab,profileName:names.get(tab.profileId||'default')||'Unavailable profile'}:tab;})};}
+  async browserPreviewDescriptors(projectId,ids){
+    const key=this.key('project',projectId),row=this.readShared().scopes[key];
+    const candidates=(row?.tabs||[]).filter(tab=>ids.has(tab.id)&&tab.type==='browser'&&!tab.hidden&&!tab.setup);
+    const previews=await Promise.all(candidates.map(async raw=>{
+      const tab=contentTab(raw);
+      const {history}=await this.historyStore?.navigationGet({tabId:this.navigationKey('project',projectId,tab.id),limit:1})||{};
+      const url=history?.entries[history.index]?.url||tab.url;
+      return {id:tab.id,profileId:tab.profileId||'default',url};
+    }));
+    return this.readShared().scopes[key]===row?previews:[];
+  }
   member(scope,id,tabId){
     const key=this.key(scope,id);
     for(let attempt=0;attempt<2;attempt++){
@@ -148,9 +159,15 @@ export class ContentTabs {
       const data=this.read(),sourceRow=data.scopes[sourceKey],target=data.scopes[targetKey]||{revision:0,tabs:[]};
       if(sourceRow.revision!==expectedRevision||target.revision!==destination.expectedRevision)throw new Error('Content tabs changed. Refresh before moving this tab.');
       if(target.tabs.length>=1000||target.tabs.some(item=>item.id===tab.id))throw new Error('Destination already contains this tab or is full.');
+      let insertion=target.tabs.length;
+      if(destination.anchorId!==undefined){
+        const anchor=target.tabs.findIndex(item=>item.id===destination.anchorId);
+        if(anchor<0||typeof destination.after!=='boolean')throw new Error('The destination tab changed. Choose another insertion point.');
+        insertion=anchor+Number(destination.after);
+      }
       sourceRow.tabs=sourceRow.tabs.filter(item=>item.id!==tab.id);sourceRow.revision++;sourceRow.closed={...sourceRow.closed,[tab.id]:sourceRow.revision};
       if(target.closed)delete target.closed[tab.id];
-      target.tabs.push(tab);target.revision++;data.scopes[targetKey]=target;
+      target.tabs.splice(insertion,0,tab);target.revision++;data.scopes[targetKey]=target;
       if(tab.type==='document')this.authorizeDocumentPlacement(tab.documentId,destination.scope,destination.id);
       // Copy the complete worker-owned stack, including Forward and paged entries.
       // If the descriptor write fails, the original remains authoritative and intact.

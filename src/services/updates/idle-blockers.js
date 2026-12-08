@@ -20,10 +20,15 @@ export function updateIdleBlockers(engine, job, owner = [], building = null) {
    nextStep:coordinator ? 'Let this update coordinator finish its turn; it also blocks restart while active.' : run.status === 'awaiting_input' ? 'Review the pending question or approval in this chat. Only the operator can decide a tool approval.' : 'Let this work finish. Opening its chat lets you inspect its progress.'});
  }
  if (building?.job?.running || building?.job?.phase === 'starting') blockers.push({kind:'build', title:'Windows release build', status:building.job.phase, reasons:[{code:'build', text:'The release build is still running.'}], nextStep:'Wait for the build to finish; inspect its build status for progress.'});
- for (const reason of owner) blockers.push({kind:'owner', title:'Application activity', reasons:[{code:'owner', text:String(reason)}], nextStep:'Let the named operation finish. If it appears stuck, inspect that operation before taking action.'});
+ for (const reason of owner) {
+  if(reason?.terminalId)blockers.push({kind:'terminal',terminalId:reason.terminalId,title:reason.title,directory:reason.directory,
+   reasons:[{code:'terminal',text:reason.text}],nextStep:'Finish this shell or review ending all blocking terminals.'});
+  else blockers.push({kind:'owner', title:'Application activity', reasons:[{code:'owner', text:String(reason)}], nextStep:'Let the named operation finish. If it appears stuck, inspect that operation before taking action.'});
+ }
  return blockers;
 }
 
 export const updateBlockerText = blocker => blocker.kind === 'chat'
  ? `${blocker.title} (Chat ${blocker.chatId}) is ${blocker.status}: ${blocker.reasons.map(reason => reason.text).join(' ')}`
+ : blocker.kind==='terminal'?blocker.title+(blocker.directory?' ('+blocker.directory+')':'')+': '+blocker.reasons[0].text
  : blocker.reasons.map(reason => reason.text).join(' ');

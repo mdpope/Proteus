@@ -13,6 +13,18 @@ import {secret} from '../src/services/remote/remote-crypto.js';
 import {atomicJSON} from '../src/shared/files.js';
 function store(t){const home=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-tabs-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));return {home,tabs:new ContentTabs(home)};}
 const browser={id:'browser-a',type:'browser',title:'Synthetic page',url:'https://example.test/one'};
+test('moving a top-level tab inserts it beside the revision-bound project anchor',async t=>{
+ const {tabs}=store(t);
+ tabs.mutate({scope:'main',id:'main',expectedRevision:0,operations:[{action:'open',tab:browser}]});
+ const anchor={...browser,id:'project-anchor'},previous={...browser,id:'project-first'};
+ tabs.mutate({scope:'project',id:'review',expectedRevision:0,operations:[{action:'open',tab:previous},{action:'open',tab:anchor}]});
+ const request={scope:'main',id:'main',tabId:browser.id,expectedRevision:1,destination:{scope:'project',id:'review',expectedRevision:1,anchorId:anchor.id,after:false}};
+ await assert.rejects(tabs.moveAsync({...request,destination:{...request.destination,anchorId:'stale-anchor'}}),/insertion point/);
+ assert.deepEqual(tabs.get('main','main').tabs,[browser]);
+ const moved=await tabs.moveAsync(request);
+ assert.deepEqual(moved.destination.tabs,[previous,browser,anchor]);
+ assert.deepEqual(moved.source.tabs,[]);
+});
 test('legacy browser-only main registry imports newly managed saved surfaces once and retains closed-tab authority',t=>{
  const {tabs,home}=store(t),session={tabs:[{id:'run-a',type:'run',label:'Saved chat'}, {...browser,label:'Stale browser title'}, {id:'term-view',type:'terminal',terminal:{id:'term-a'},label:'Saved terminal'}, {id:'viewer',type:'markdown',file:path.join(home,'fixture.md'),label:'Saved viewer'}, {id:'child-browser',type:'browser',parentId:'run-a',label:'Chat child',url:browser.url}]};
  fs.writeFileSync(tabs.file,JSON.stringify({schemaVersion:1,extension:'retained',scopes:{'main:main':{revision:7,extension:'retained',tabs:[browser]}}}));

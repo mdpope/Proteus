@@ -1,8 +1,8 @@
 require('./services/console-pipes.cjs').protectConsolePipes(process.stdout,process.stderr);
-const {editContextItems}=require('./services/edit-context-menu.cjs');
+const {editContextItems,applicationEditMenu}=require('./services/edit-context-menu.cjs');
 const {captureBrowserText,captureMenuText,lookup}=require('./browser/lookup.cjs');
 const {browserUpdateActivity,browserUpdateBlockers}=require('./browser/browser-update-activity.cjs');
-const { app, BrowserWindow, ipcMain, shell, dialog, clipboard, Tray, Menu, nativeImage, screen, safeStorage, Notification, powerMonitor, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, clipboard, Tray, Menu, nativeImage, screen, safeStorage, Notification, powerMonitor, powerSaveBlocker, globalShortcut, systemPreferences, desktopCapturer, webContents } = require('electron');
 const path = require('node:path');
 const { BrowserTabs } = require('./browser/browser.cjs');
 const { launchPath, closeToTray, protocolURL } = require('./services/platform.cjs');
@@ -20,6 +20,7 @@ const {KeepAwake}=require('./services/keep-awake.cjs');
 const keepAwake=new KeepAwake(powerSaveBlocker);
 let hostMenu;
 let screenshotShare;
+let regionCapture;
 const {configureDesktopPreview,stageCodexAuthentication,preparePreviewFixtures}=require('./preview-runtime.cjs');
 const desktopPreview=configureDesktopPreview(app);
 let service, window, browser, preview, credentials, terminals, peers, tray, standupWindow, windows, createAppWindow, closing = false;
@@ -95,7 +96,8 @@ else {
     }
     // The provider only receives this bounded interface, never Electron or a CDP endpoint.
     const {prepareAttachmentPreview}=require('./features/attachment-preview.cjs');
-    service = await startServer({attachmentPreview:file=>prepareAttachmentPreview(nativeImage,file),updateRecovery:!!pendingRecovery, ...(desktopPreview?{home:desktopPreview.home,port:0,desktopPreview:{codexHome:desktopPreview.codexHome},withSeed:false}:{port:Number(process.env.PORT || 4317)}), openExternal:(url,options)=>openWebsiteLink(url,{auth:true,...options}), browser: {terminalForTurn:runId=>service?.terminalForTurn?.(runId)??(()=>{throw Error('Terminal service is not ready.');}),updates:updateBridge, projects:true,preview:!!desktopPreview,manageTabs:(args,runId)=>service.tabManagement.handle(args,runId),agent:async(value,runId)=>{if(!windows?.contexts.size)await createAppWindow();return browser.agent(value,runId);}, openDocument:async(args,runId)=>(await import('../src/services/chats/document-tools.js')).openChatDocument(service,args,runId) }, background: true, lifeOptions: { managedSafeStorage:require('./services/managed-credential-storage.cjs').managedCredentialStorage(app,safeStorage), safeStorage, Notification, powerMonitor,client:'desktop',callbackURL:'proteus-desktop://life-oauth/callback',openExternal:url=>openWebsiteLink(url,{auth:true}) } });
+    const previewRemoteDesktop = desktopPreview?.protectedCredentials === true && process.env.PROTEUS_PREVIEW_REMOTE_DESKTOP === "1";
+    service = await startServer({attachmentPreview:file=>prepareAttachmentPreview(nativeImage,file),updateRecovery:!!pendingRecovery, ...(desktopPreview?{home:desktopPreview.home,port:0,desktopPreview:{codexHome:desktopPreview.codexHome,remoteDesktopViewer:previewRemoteDesktop},withSeed:false}:{port:Number(process.env.PORT || 4317)}), openExternal:(url,options)=>openWebsiteLink(url,{auth:true,...options}), browser: {terminalForTurn:runId=>service?.terminalForTurn?.(runId)??(()=>{throw Error('Terminal service is not ready.');}),updates:updateBridge,historyContext:()=>service?.agentHistory,remoteDesktopContext:()=>service?.agentRemoteDesktop, projects:true,preview:!!desktopPreview,manageTabs:(args,runId)=>service.tabManagement.handle(args,runId),agent:async(value,runId)=>{if(!windows?.contexts.size)await createAppWindow();return browser.agent(value,runId);}, openDocument:async(args,runId)=>(await import('../src/services/chats/document-tools.js')).openChatDocument(service,args,runId) }, background: true, lifeOptions: { managedSafeStorage:require('./services/managed-credential-storage.cjs').managedCredentialStorage(app,safeStorage), safeStorage, Notification, powerMonitor,client:'desktop',callbackURL:'proteus-desktop://life-oauth/callback',openExternal:url=>openWebsiteLink(url,{auth:true}) } });
     const { browserResolverOptions } = await import('../src/services/browser/browser-dns.js');
     let resolverOptions;
     try {
@@ -144,6 +146,7 @@ else {
     const trusted = event => { if (new URL(event.senderFrame.url).origin !== service.origin || event.sender !== window.webContents) throw new Error('Untrusted renderer.'); };
     if(process.platform==='darwin'){
       const {installScreenshotShare}=require('./features/screenshot-share/install.cjs');
+      const {installMacRegionCapture,offerScreenRecordingSettings,registerScreenshotExtension,screenRecordingRequester,screenRecordingReset}=require('./features/screenshot-share/mac-capture.cjs');
       screenshotShare=installScreenshotShare({windows,trusted,nativeImage,clipboard,showWindow,browser,
         saveImage:(binding,image)=>service.workspaceExplorer.importScreenshot(binding,image),
       });
@@ -151,9 +154,23 @@ else {
       // smoke test. Only the latter uses mock Keychain storage. An ordinary
       // bundle launched with preview options must not publish into its live group.
       const shareEnabled=desktopPreview?require('../package.json').desktopPreview===true:!app.commandLine.hasSwitch('use-mock-keychain');
-      if(installation&&shareEnabled&&require('node:fs').existsSync(path.join(installation,'Contents','Helpers','ProteusShareContainer')))void screenshotShare.publish(installation).catch(error=>{
-        console.warn('Screenshot sharing is unavailable: '+error.message);
-      });
+      const installedBundleId=bundle=>{try{return require('node:child_process').execFileSync('/usr/bin/plutil',['-extract','CFBundleIdentifier','raw','-o','-',path.join(bundle,'Contents','Info.plist')],{encoding:'utf8',timeout:3000}).trim();}catch{return null;}};
+      const reportScreenshot=message=>{
+        void Promise.resolve(showWindow()).then(()=>windows.current()?.window.webContents.send('proteus:browser-action',{type:'error',message}));
+      };
+      regionCapture=installMacRegionCapture({globalShortcut,systemPreferences,registerShortcut:shareEnabled,
+        receive:bytes=>{const result=screenshotShare.addImage(bytes,'image/png');if(result.message)throw Error(result.message);},
+        requestPermission:async status=>{await showWindow();return offerScreenRecordingSettings({dialog,shell,parent:windows.current()?.window,status,
+          requestAccess:screenRecordingRequester(desktopCapturer),
+          resetAccess:app.isPackaged&&installation?screenRecordingReset(installedBundleId(installation)):null,
+          relaunch:app.isPackaged?()=>{app.relaunch();app.quit();}:null});},
+        report:reportScreenshot});
+      if(installation&&shareEnabled){
+        void registerScreenshotExtension(installation).catch(error=>console.warn('Send to Proteus registration: '+error.message));
+        if(require('node:fs').existsSync(path.join(installation,'Contents','Helpers','ProteusShareContainer')))void screenshotShare.publish(installation).catch(error=>{
+          console.warn('Screenshot sharing is unavailable: '+error.message);
+        });
+      }
     }
     const configureWindowChrome=installWindowChrome({windows,trusted,Menu,isClosing:()=>closing});
     const notices=new Map();
@@ -248,7 +265,7 @@ else {
       return shell.openExternal(url.href);
     });
     windows.handle('proteus:open-external',(event,value)=>{trusted(event);if(event.senderFrame.parent!==null)throw new Error('Untrusted frame.');const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password)throw new Error('Use an HTTPS website address.');return openWebsiteLink(url.href);});
-    windows.handle('proteus:life-account', (event, value) => { trusted(event); if(event.senderFrame.parent!==null||event.senderFrame.routingId!==window.webContents.mainFrame.routingId||event.senderFrame.processId!==window.webContents.mainFrame.processId||closing)throw new Error('Life account access is unavailable.'); if(['begin','upgrade'].includes(value?.action))authWindowId=windows.current().id;return service.life.auth(value?.action, value); });
+    windows.handle('proteus:life-account', (event, value) => { trusted(event); if(event.senderFrame.parent!==null||event.senderFrame.routingId!==window.webContents.mainFrame.routingId||event.senderFrame.processId!==window.webContents.mainFrame.processId||closing)throw new Error('Life account access is unavailable.'); if(['begin','relay-begin','upgrade'].includes(value?.action))authWindowId=windows.current().id;return service.life.auth(value?.action, value); });
     // PTYs are desktop-only. Neither the HTTP API nor embedded web pages receive this bridge.
     terminals = new TerminalStore(service.home, { workspaceFiles: service.workspaceFiles });
     if(process.platform==='win32')service.performanceDiagnostics.ownerPrivateBytes=()=>{
@@ -264,6 +281,14 @@ else {
     service.terminalAgent=(args,owner)=>terminals.agentAccess.handle(args,owner);
     service.terminalForTurn=runId=>terminalAgentForTurn(terminals,service.engine,runId,{
       available:()=>!closing&&!service.engine.updateBarrier&&!service.engine.stopping,
+      placementFor:run=>browserDestination(service,run.id,undefined,{preview:!!projects}),
+      openTab:async(session,run,placement)=>{
+        if(!windows.current())await createAppWindow();
+        const ctx=service.windowForChat(run.id);
+        const result=await requestTabAction(ctx,{action:'select-terminal',session,placement,sourceTitle:run.title});
+        if(!result.opened||!result.tabId||result.parentId!==placement.parentId)throw Error('The shell tab placement did not match the approved destination.');
+        return {windowId:ctx.id,tabId:result.tabId,parentId:result.parentId,destination:placement.destination};
+      },
       projectFor:(id,run)=>{
         const catalog=projects.read(),seen=new Set();
         if(!id&&run)id=projects.membership(run,catalog).projectId;
@@ -291,12 +316,13 @@ else {
       terminalNotice.unref?.();
     });
     const { DesktopPeers } = await import('../src/services/remote/desktop-peers.js');
-    peers = new DesktopPeers(service.home, { safeStorage, localHostId: service.remote.info().hostId,browserHistory:service.browserHistory, diagnostics: service.performanceDiagnostics,accessPolicy:service.computerAccess });
+    peers = new DesktopPeers(service.home, { safeStorage, localHostId: service.remote.info().hostId,browserHistory:service.browserHistory, diagnostics: service.performanceDiagnostics,accessPolicy:service.computerAccess,relayGrant:binding=>service.life.api.relayGrant(binding) });
     peers.computerOrder=()=>service.settings.get().preferences?.computerOrder;
     windows.handle('proteus:desktop-peers', (event, value) => { trusted(event); if(event.senderFrame.parent!==null||event.senderFrame.routingId!==window.webContents.mainFrame.routingId||event.senderFrame.processId!==window.webContents.mainFrame.processId||closing)throw new Error('Desktop peer access is unavailable.');return peers.handle(value); });
     peers.on('event', value => windows.broadcast('proteus:desktop-peer-event',value));
     service.peers=peers;
     void service.browserHistory.importAccount(service.account).catch(()=>{});
+    service.projectTabThumbnail=tab=>browser.projectTabThumbnail(tab);
     const {LiveBrowser}=await import('../src/services/browser/live-browser.js');
     service.liveBrowser=new LiveBrowser({
       list:chatId=>browser.list().filter(info=>{const tab=browser.get(info.id);return !tab.incognito&&info.loaded&&browser.profileAvailable(tab)&&(tab.parentId===chatId||tab.owner===chatId||tab.resumeOwner===chatId||tab.lookupChatId===chatId||tab.automationRuns?.has(chatId));}).map(({id,title,agentControlling,agentPaused})=>{
@@ -332,7 +358,7 @@ else {
     const windowLayouts=new (require('./windows/window-layouts.cjs').WindowLayouts)(service.home);
     const {WindowContentRecovery}=await import('./windows/content-recovery.js');
     const windowContentRecovery=new WindowContentRecovery(service);
-    const checkpointWindow=(ctx,{update=false,review,decision}={})=>ctx.recovery?.restoring||ctx.window.webContents.isCrashed()?(update?Promise.reject(Error('Wait for every window to finish restoring before updating.')):Promise.resolve()):new Promise((resolve,reject)=>{const requestId=require('node:crypto').randomUUID();const timer=setTimeout(()=>{tabActions.delete(requestId);reject(Error('The window did not finish saving. Try again after it responds.'));},10000);tabActions.set(requestId,{resolve,reject,timer,windowId:ctx.id});ctx.window.webContents.send('proteus:tab-management',{action:'window-checkpoint',requestId,settleContent:update,review,decision});});
+    const checkpointWindow=(ctx,{update=false,review,decision,retry}={})=>ctx.recovery?.restoring||ctx.window.webContents.isCrashed()?(update?Promise.reject(Error('Wait for every window to finish restoring before updating.')):Promise.resolve()):new Promise((resolve,reject)=>{const requestId=require('node:crypto').randomUUID();const timer=setTimeout(()=>{tabActions.delete(requestId);reject(Error('The window did not finish saving. Try again after it responds.'));},10000);tabActions.set(requestId,{resolve,reject,timer,windowId:ctx.id});ctx.window.webContents.send('proteus:tab-management',{action:'window-checkpoint',requestId,settleContent:update,review,decision,retry});});
     const windowPositions=id=>{const prefix='window:'+id+':';return viewPositions.get().flatMap(([key,position])=>key.startsWith(prefix)?[[key.slice(prefix.length),position]]:id==='main'&&!key.startsWith('window:')?[[key,position]]:[]);};
     const captureWindow=(ctx,kind,name,expectedRevision)=>windowLayouts.capture({windowId:ctx.id,session:ctx.session.get(),positions:windowPositions(ctx.id),...windows.geometry(ctx.id),kind,name},expectedRevision);
     if(windowLayouts)windows.checkpointForQuit=async({update=false}={})=>{for(const ctx of windows.contexts.values()){ctx.checkpointing=true;try{await checkpointWindow(ctx,{update});captureWindow(ctx,'previous');}finally{ctx.checkpointing=false;}}};
@@ -349,6 +375,7 @@ else {
       if(!ctx)throw Error('The owning window is unavailable. Reopen it and recheck the update.');
       return checkpointWindow(ctx,{update:true,decision});
     };
+    service.retryUpdateWindow=(windowId,retry)=>{const ctx=windows.contexts.get(windowId);if(!ctx)throw Error('The owning window is unavailable.');return checkpointWindow(ctx,{update:true,retry});};
     service.prepareUpdateCheckpoint=()=>windows.checkpointForQuit?.({update:true});
     windows.handle('proteus:window-layouts',async(event,value)=>{
       trusted(event);if(!windowLayouts)throw Error('Window sessions are available in the design preview.');
@@ -444,6 +471,14 @@ else {
     windows.handle('proteus:terminal',async(event,value)=>{
       trusted(event);
       if(event.senderFrame.parent!==null||event.senderFrame.routingId!==window.webContents.mainFrame.routingId||event.senderFrame.processId!==window.webContents.mainFrame.processId||closing)throw Error('Terminal access is unavailable.');
+      if(value?.action==='claude-setup'){
+        // D02-09: a user-only shell with commands supplied by Proteus. The renderer
+        // receives only the session ID; completion is verified by the owner.
+        if(!service.claudeSetupTask)throw Error('Claude setup-token sign-in is unavailable on this computer.');
+        if([...terminals.sessions.values()].some(item=>item.private&&item.status==='running'))throw Error('Finish or close the open Claude setup shell first.');
+        return terminals.createPrivate(await service.claudeSetupTask());
+      }
+      if(value?.action==='private-exit')return terminals.waitForPrivate(value.id);
       if(value?.action==='search'){
         const views=terminalSearchViews();
         return [...terminals.sessions.values()].filter(session=>session.status==='running').map(record=>{
@@ -553,6 +588,53 @@ else {
       return result;
     };
     browser.options.agentWindow=agentWindowFor;
+    if(service.desktopControl)service.desktopControl.protectedContent=async pid=>{
+      if(pid!==process.pid)return false;
+      const {addressHistoryVisible}=require('./browser/browser-address-popup.cjs');
+      for(const {window:target} of windows.contexts.values()){
+        if(target.isDestroyed())continue;
+        if(browser.nativeHistoryMenus?.has(target)||addressHistoryVisible(target))return true;
+        try{
+          const protectedSurface=await target.webContents.executeJavaScript(
+            `!window.desktop||!!document.querySelector('[data-history-rows], .browser-home-inner [data-history-url], .browser-recents:not([hidden])')`);
+          if(protectedSurface)return true;
+        }catch{return true;}
+      }
+      return false;
+    };
+    service.agentHistory={engine:service.engine,history:service.browserHistory,profiles:service.browserProfiles,
+      readTab:(_runId,id)=>{
+        const tab=browser.tabs.get(id);
+        if(!tab||tab.incognito||tab.closePromise||!browser.profileAvailable(tab))throw Error('Choose an available nonprivate browser tab.');
+        return browser.withTabWindow(tab,()=>browser.state(tab,true));
+      }};
+    const openDesktopViewer=async (url,device,placement,disconnect)=>{
+      const address=new URL(url), fields=[...address.searchParams];
+      if(address.protocol!=='https:'||address.username||address.password||address.pathname!=='/proteus/enter'||address.hash||
+         fields.length!==1||fields[0][0]!=='t'||!fields[0][1])throw Error('The Remote Desktop returned an invalid viewer address.');
+      const title='Remote Desktop · '+device.name;
+      const info=await browser.create(url,null,null,{...placement,remoteDesktopTitle:title,remoteDesktopOrigin:address.origin,remoteDesktopDeviceId:device.id,incognito:true,background:true,pendingCreation:true});
+      const tab=browser.get(info.id);
+      if(info.error){await browser.close(info.id);throw Error('The Remote Desktop viewer could not load.');}
+      tab.remoteDesktopClose=disconnect;
+      const viewer={...info,title};
+      return {tab,viewer};
+    };
+    if(!desktopPreview&&service.getRemoteDesktopSettings)service.agentRemoteDesktop={engine:service.engine,
+      identity:()=>service.life.api.identity(),settings:service.getRemoteDesktopSettings,
+      placeViewer:async(run,device,url,disconnect)=>{
+        if(!windows.contexts.size)await createAppWindow();
+        const {id:windowId}=agentWindowFor(run.id);
+        return windows.run(windowId,async()=>{
+          const destination=browserDestination(service,run.id,undefined,{preview:!!projects});
+          const placement=previewChatResourcePlacement(service,run,windows.current().session?.get());
+          const {tab,viewer:info}=await openDesktopViewer(url,device,{...destination,associationChatId:run.id},disconnect);
+          browser.actions.send({type:'background-tab',info,afterId:placement.afterId,created:true});
+          tab.pendingCreation=false;
+          browser.changed();
+          return {tabId:info.id,windowId,destination:info.destination};
+        });
+      }};
     service.windowForChat=runId=>windows.contexts.get(agentWindowFor(runId).id);
     service.agentTabInventory=runId=>{const target=agentWindowFor(runId);return {window:target,tabs:service.tabInventory().filter(tab=>tab.windowId===target.id)};};
     service.chatResourcePlacement=run=>{const ctx=service.windowForChat(run.id),saved=ctx?.session.get();return {...(projects?previewChatResourcePlacement(service,run,saved):chatResourcePlacement(run.id,saved,{workspaceId:Object.hasOwn(run,'workspaceId')?run.workspaceId:run.schedule.context?.workspaceId})),windowId:ctx?.id};};
@@ -600,6 +682,7 @@ else {
       if(notificationDeadline(item,now)<=now)return;
       const focused=[...windows.contexts.values()].find(ctx=>!ctx.closing&&(ctx.window.isFocused()||notificationPanels.get(ctx.window)?.focused?.()));
       if(focused)focused.window.webContents.send('proteus:notification-live',activityAttentionItem(item));
+      if(item.type==='instant-message')return; // The verified IM notifier owns its system alert.
       const preferences=service.activity.data.preferences;
       if(!preferences.systemEnabled||preferences[item.type]===false||!Notification.isSupported())return;
       const notification=new Notification({title:item.title,body:item.body,silent:item.sound===false});
@@ -610,6 +693,20 @@ else {
       });
       notification.show();
     });
+    const instantMessageNotifier=require('./features/notifications/instant-messages.cjs').createInstantMessageNotifier({
+      identity:()=>service.life.api.identity(),preferences:()=>service.activity.data.preferences,Notification,
+      read:(detail,identity)=>service.life.api.instantMessages('messages.list',{conversationId:detail.conversationId,...(detail.parentId?{parentId:detail.parentId}:{})},identity),
+      record:detail=>{service.activity.instantMessage(detail);service.notify();},
+      open:detail=>{const ctx=[...windows.contexts.values()].find(item=>!item.closing&&!item.window.isDestroyed());if(ctx)windows.run(ctx.id,()=>{showWindow();ctx.window.webContents.send('proteus:instant-message-open',detail);});}
+    });
+    windows.handle('proteus:instant-message-notification',(event,detail)=>{trusted(event);if(event.senderFrame!==window.webContents.mainFrame||closing)throw Error('Use the application window.');return instantMessageNotifier(detail);});
+    windows.handle('proteus:keyboard-edit-context-menu',event=>{trusted(event);const ctx=windows.current();if(closing||!ctx||event.senderFrame!==ctx.window.webContents.mainFrame)throw Error('Use the application window.');return require('./browser/browser-page-menu.cjs').openKeyboardEditContextMenu({parent:ctx.window,contents:ctx.window.webContents,palette:errorPalette()});});
+    const instantMessageRelay=require('./features/notifications/instant-message-relay.cjs').createInstantMessageRelay({
+      identity:()=>service.life.api.identity(),ticket:identity=>service.life.api.instantMessages('relay.ticket',{},identity),
+      send:(id,value)=>{const ctx=windows.contexts.get(id);if(ctx&&!ctx.window.isDestroyed())ctx.window.webContents.send('proteus:instant-message-relay-event',value);}
+    });
+    const instantMessageRelayWindows=new WeakSet();
+    windows.handle('proteus:instant-message-relay',(event,value)=>{trusted(event);if(event.senderFrame!==window.webContents.mainFrame||closing||!value||Object.keys(value).some(key=>!['action','channelId'].includes(key)))throw Error('Use the application window.');const ctx=windows.current();if(value.action==='start'){if(!instantMessageRelayWindows.has(ctx.window)){instantMessageRelayWindows.add(ctx.window);ctx.window.once('closed',()=>instantMessageRelay.closeWindow(ctx.id));}return instantMessageRelay.start(ctx.id,value.channelId);}if(value.action==='stop')return instantMessageRelay.stop(ctx.id,value.channelId);throw Error('Choose a messaging relay action.');});
 
     windows.handle('proteus:workspace-session', async (event, value) => { trusted(event); if(value?.action==='reconcile-peer-projects'&&!closing){const hostId=value.hostId;if(!/^[a-f0-9-]{36}$/i.test(hostId||''))throw new Error('Choose a paired computer.');const catalog=await peers.request(hostId,'projects.get',{});const prefix='project:'+hostId+':';const current=workspaceSession.get();if(current)workspaceSession.save(remapPreviewProjectSession(current,catalog,{hostId}));browser.reparentPreviewProjects(placement=>{if(!placement.parentId?.startsWith(prefix))return placement;return remapPreviewBrowserPlacement(placement,catalog,{hostId});});return {catalog};} if(value?.action==='get'){const saved=workspaceSession.get(),recovery=windows.current().recovery;return saved?{...saved,rendererRecovery:recovery?.restoring===true,recoveryGeneration:recovery?.generation||0}:saved;}if(value?.action==='restore-status'){const stages=['state','session','inventory','child','team','unknown'],outcomes=['failed','partial','recovered'],count=item=>Number.isSafeInteger(item)&&item>=0?Math.min(item,100000):undefined;if(!outcomes.includes(value.outcome))return;service.activity.log(value.outcome==='recovered'?'info':'warning','desktop.window-restore','Window tab restoration',{windowId:windows.current().id,outcome:value.outcome,...(stages.includes(value.stage)?{stage:value.stage}:{}),attempts:count(value.attempts),failed:count(value.failed),total:count(value.total)});return;}if(value?.action==='ready'){const ctx=windows.current();const recovered=ctx.recovery?.ready(value.generation)===true;if(recovered){ctx.externalURLReady=true;void externalURLs.drain();}return recovered;} if(value?.action==='save'&&(!closing||windows.current()?.checkpointing)){const saved=service.performanceDiagnostics.measureSync('desktop.session.save',()=>workspaceSession.save(value.session));service.contentTabs.seedWorkspace(saved);return;} });
     const viewPositions=new (require('./windows/view-positions.cjs').ViewPositions)(service.home);
@@ -650,13 +747,39 @@ else {
       const result = await dialog.showOpenDialog(windows.current().window, { properties: [...(options.kind==='update-candidate'?['openFile','openDirectory','treatPackageAsDirectory']:[folder?'openDirectory':'openFile']), ...(options.multiple ? ['multiSelections'] : [])], ...(folder||options.kind==='update-candidate' ? {} : { filters: [{ name: options.kind === 'workspace' ? 'VS Code workspace' : options.kind === 'update-release' ? 'Signed Proteus release' : options.kind === 'life-profile' ? 'Private database profile' : options.kind === 'life-backup' ? 'Private SQL backup' : 'Markdown', extensions: options.kind === 'workspace' ? ['code-workspace'] : ['life-profile','update-release'].includes(options.kind) ? ['json'] : options.kind === 'life-backup' ? ['sql'] : ['md'] }] }) });
       return result.canceled ? [] : result.filePaths;
     });
-    windows.handle('proteus:browser', (event, value) => {
+    windows.handle('proteus:browser', async (event, value) => {
       trusted(event);
       if(event.senderFrame !== window.webContents.mainFrame)throw new Error('Browser access is unavailable from this document.');
       // Checkpointing can finish a renderer paint after quit begins. Its surface
       // cleanup is already superseded by owner shutdown; never dispatch it or
       // turn it into another error notification. All other commands stay closed.
       if(closing){if(value?.action==='hide'||value?.action==='overlay')return;throw new Error('Browser access is unavailable from this document.');}
+      if(value?.action==='remote-desktop-disconnect'){
+        const tab=browser.get(value.id);
+        if(!tab.remoteDesktopOrigin||!browser.ownsWindow(tab))throw Error('Choose a Remote Desktop session in this window.');
+        await browser.close(tab.id,{waitForRemoteDesktop:true});
+        return {closed:true};
+      }
+      if(value?.action==='remote-desktop-open'){
+        if(!service.getRemoteDesktopSettings)throw Error('Live Remote Desktop is unavailable in this window.');
+        const id=value.id;
+        if(id!==undefined&&(!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)||browser.tabs.has(id)))throw Error('The Remote Desktop tab changed. Open the picker again.');
+        const broker=await service.getRemoteDesktopSettings(), identity=value.identity;
+        const {devices}=await broker.handle({action:'viewable',identity});
+        const device=devices.find(item=>item.id===value.deviceId);
+        if(!device)throw Error('Choose a computer shared with this Life account.');
+        const session=await broker.handle({action:'connect',identity,deviceId:device.id,client:'Proteus desktop'});
+        const disconnect=()=>broker.handle({action:'disconnect',identity,sessionId:session.id});
+        try{
+          const {tab,viewer}=await openDesktopViewer(session.url,device,{id,parentId:value.parentId,explicitParent:true},disconnect);
+          tab.pendingCreation=false;
+          browser.changed();
+          return {info:viewer,attended:session.attended};
+        }catch(error){
+          await disconnect().catch(()=>{});
+          throw error;
+        }
+      }
       return browser.command(value);
     });
     windows.handle('proteus:standup-popout', async (event, width) => {
@@ -689,7 +812,7 @@ else {
         service.activity.log(detail.reason==='recovered'?'info':'warning','desktop.renderer-recovery','Window renderer recovery',{windowId:id,...detail});
       }});
       if(desktopPreview)target.on('page-title-updated',event=>{event.preventDefault();target.setTitle(desktopPreview.name);});
-      target.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+      const closeOverlay=require('./windows/renderer-overlay.cjs').installRendererOverlay(target);
       target.webContents.on('context-menu',(event,params)=>{
         if(!params.isEditable)return;
         event.preventDefault();
@@ -699,11 +822,13 @@ else {
           const hit=params.formControlType!=='input-password'&&params.frame&&params.frame.parent===null ? await captureMenuText(contents,params.x,params.y,params.frame) : null;
           if(target.isDestroyed()||contents.isDestroyed())return;
           if(hit){const {lookupLabel}=await lookup;items.unshift({label:lookupLabel(hit.text).replaceAll('&','&&'),click:()=>contents.send('proteus:browser-action',{type:'lookup-renderer',text:hit.text})},{type:'separator'});}
-          Menu.buildFromTemplate(items).popup({window:target});
+          const zoom=contents.getZoomFactor();
+          await require('./browser/browser-page-menu.cjs').openContentsContextMenu({parent:target,contents,
+            frame:params.frame,template:items,flags:params.editFlags,x:params.x*zoom,y:params.y*zoom,palette:errorPalette()});
         })().catch(error=>{if(!contents.isDestroyed())contents.send('proteus:browser-action',{type:'error',message:error.message});});
       });
       target.webContents.on('will-navigate',(event,url)=>{if(new URL(url).origin!==service.origin)event.preventDefault();});
-      target.webContents.on('did-start-navigation',windows.bind(id,details=>{if(details.isMainFrame&&!details.isSameDocument){closeRendererPanel(target);ctx.externalURLReady=false;browser.invalidateRendererSelection();}}));
+      target.webContents.on('did-start-navigation',windows.bind(id,details=>{if(details.isMainFrame&&!details.isSameDocument){closeOverlay();closeRendererPanel(target);ctx.externalURLReady=false;browser.invalidateRendererSelection();}}));
       target.webContents.on('did-finish-load',windows.bind(id,()=>{if(chatLink){target.webContents.send('proteus:open-chat-link',chatLink);chatLink=null;}}));
       target.webContents.on('before-input-event',windows.bind(id,(event,input)=>{
         if(input.type!=='keyDown'||!(input.meta||input.control)||input.shift||input.alt)return;
@@ -725,18 +850,45 @@ else {
       await target.loadURL(service.url).catch(()=>ctx.recovery.failed('initial-load-failed'));if(record.maximized)target.maximize();return target;
     };
     configureWindow(windows.contexts.get(firstRecord.id));
+    const projectRouter=new (require('./link-routing/controller.cjs').LinkRouter)({service,windows,browser,createWindow:()=>createAppWindow(),app,preview:!!desktopPreview});
+    browser.options.openLinkInProject=(url,profileId)=>projectRouter.route(url,{chooseProject:true,profileId});
     if(process.platform==='darwin'){
-      linkRouter=new (require('./link-routing/controller.cjs').LinkRouter)({service,windows,browser,createWindow:()=>createAppWindow(),app,preview:!!desktopPreview});
+      linkRouter=projectRouter;
       windows.handle('proteus:link-routing',(event,value)=>{trusted(event);if(closing)throw Error('Proteus is shutting down.');return linkRouter.preferences(value);});
+      windows.handle('proteus:project-activity',(event,value)=>{
+        trusted(event);
+        if(!closing&&event.senderFrame===window.webContents.mainFrame&&window.isFocused())linkRouter.store.recordProjectActivity(value);
+      });
+      browser.options.projectActivity=destination=>{
+        if(destination?.type==='project')linkRouter.store.recordProjectActivity({hostId:destination.hostId,workspaceId:destination.workspaceId,projectId:destination.id});
+      };
     }
-    service.updateUIHealth=async()=>{for(const ctx of windows.contexts.values()){if(ctx.window.isDestroyed()||ctx.window.webContents.isLoading()||!await ctx.window.webContents.executeJavaScript("!!(document.querySelector('#topbar-home')&&document.querySelector('#main')&&window.desktop)"))return false;}return windows.contexts.size>0;};
+    else app.once('will-quit',()=>projectRouter.close());
+    service.updateUIHealth=async({requireSavedWindows=false}={})=>{
+      const restored=[...windows.contexts.values()];
+      if(!restored.length)return false;
+      if(requireSavedWindows&&records.some(record=>!windows.contexts.has(record.id)))return false;
+      for(const ctx of restored){
+        if(!ctx.externalURLReady||ctx.window.isDestroyed()||ctx.window.webContents.isLoading())return false;
+        if(!await ctx.window.webContents.executeJavaScript("!!(document.querySelector('#topbar-home')&&document.querySelector('#main')&&window.desktop)"))return false;
+      }
+      return restored.length===windows.contexts.size&&restored.every(ctx=>windows.contexts.get(ctx.id)===ctx&&ctx.externalURLReady);
+    };
     service.windowCount=()=>[...windows.contexts.values()].filter(ctx=>!ctx.window.isDestroyed()&&!ctx.window.webContents.isLoading()).length;
     service.browserUpdateActivity=()=>browserUpdateActivity(browser.tabs.values());
-    service.updates=new Updates(service,{packaged:app.isPackaged&&!desktopPreview,installation,freshHome,browserHome:app.getPath('userData'),quit:()=>app.quit(),blockers:()=>terminals.updateBlockers().concat(browserUpdateBlockers(service.browserUpdateActivity()))});
+    service.updates=new Updates(service,{packaged:app.isPackaged&&!desktopPreview,installation,freshHome,browserHome:app.getPath('userData'),quit:()=>app.quit(),endTerminals:ids=>terminals.endUpdateTerminals(ids),blockers:()=>terminals.updateBlockers({details:true}).concat(browserUpdateBlockers(service.browserUpdateActivity()))});
     service.onUpdateResumed=runId=>{const ctx=service.windowForChat(runId);if(ctx)windows.run(ctx.id,()=>{showWindow();ctx.window.webContents.send('proteus:notification-open',{runId});});};
     const mac = process.platform === 'darwin';
     const icon = nativeImage.createFromPath(path.join(__dirname, mac ? 'trayTemplate.png' : 'icon.png')).resize({ width: mac ? 18 : 24, height: mac ? 18 : 24 });
     if (mac) icon.setTemplateImage(true);
+    const remoteDesktopItems=()=>{
+      const agent=service.remoteDesktopAgent;
+      if(!agent||(!agent.installed()&&agent.state==='stopped'))return [];
+      const running=['running','starting','restarting'].includes(agent.state);
+      const act=action=>()=>void Promise.resolve(agent[action]()).catch(error=>dialog.showErrorBox('Remote Desktop',error.message));
+      return [{type:'separator'},{label:'Remote Desktop: '+({running:'Running',starting:'Starting',restarting:'Restarting'}[agent.state]||'Stopped'),enabled:false},
+        ...(running?[{label:'Restart Remote Desktop',click:act('restart')},{label:'Stop Remote Desktop',click:act('stop')}]:[{label:'Start Remote Desktop',click:act('start')}])];
+    };
     const hostMenuTemplate = [
       { label: 'Open '+(desktopPreview?.name||'Proteus'), click: showWindow },
       { label: 'Connections…', click: () => { showWindow(); window.webContents.send('proteus:remote'); } },
@@ -747,11 +899,30 @@ else {
         tray?.setContextMenu(hostMenu);
         tray?.setToolTip(keepAwake.enabled?'Proteus — keeping screen awake':desktopPreview?'Proteus Design Preview — synthetic data':'Proteus — schedules and chats');
       } },
+      ...(regionCapture?[{type:'separator'},{label:'Capture screen selection',click:()=>void regionCapture.capture()},
+        ...(!regionCapture.registered?[{label:'Command+Shift+E unavailable',enabled:false}]:[])]:[]),
+      {id:'remote-desktop-placeholder',visible:false,label:'Remote Desktop'},
       { type: 'separator' },
       { label: closeToTray(process.platform) ? 'Closing a window keeps the host running' : 'Closing the window minimizes; the host keeps running', enabled: false },
       { label: 'Quit Proteus and stop runs', click: () => app.quit() }
     ];
-    hostMenu=Menu.buildFromTemplate(hostMenuTemplate);
+    const buildHostMenu=()=>{const index=hostMenuTemplate.findIndex(item=>item.id==='remote-desktop-placeholder');return Menu.buildFromTemplate([...hostMenuTemplate.slice(0,index),...remoteDesktopItems(),...hostMenuTemplate.slice(index+1)]);};
+    hostMenu=buildHostMenu();
+    service.remoteDesktopAgent?.on('change',()=>{hostMenu=buildHostMenu();tray?.setContextMenu(hostMenu);});
+    if(mac&&service.remoteDesktopAgent){
+      // These checks describe Proteus. A separate MeshAgent capture process can have its own grant.
+      const agent=service.remoteDesktopAgent;
+      agent.permissions=()=>({screen:systemPreferences.getMediaAccessStatus('screen'),accessibility:systemPreferences.isTrustedAccessibilityClient(false)});
+      agent.openSettings=async kind=>{
+        if(kind==='screen'&&systemPreferences.getMediaAccessStatus('screen')==='not-determined'){
+          // Registers this signed build in the Screen Recording list before opening it.
+          await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:0,height:0},fetchWindowIcons:false}).catch(()=>{});
+        }
+        if(kind==='accessibility')systemPreferences.isTrustedAccessibilityClient(true);
+        if(kind==='screen'&&agent.installed())shell.showItemInFolder(agent.binary);
+        await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_'+(kind==='screen'?'ScreenCapture':'Accessibility'));
+      };
+    }
     try {
       tray = new Tray(icon); tray.setToolTip(desktopPreview?'Proteus Design Preview — synthetic data':'Proteus — schedules and chats');
       tray.setContextMenu(hostMenu);
@@ -760,7 +931,9 @@ else {
     const menuWindow=action=>['linux','win32'].includes(process.platform)?(_item,target)=>{const ctx=[...windows.contexts.values()].find(ctx=>ctx.window===target)||windows.current();if(ctx)return windows.run(ctx.id,action);}:action;
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       ...(process.platform==='darwin'?[{label:app.name,submenu:[{role:'about'},{type:'separator'},{role:'hide'},{role:'hideOthers'},{role:'unhide'},{type:'separator'},{role:'quit'}]}]:[]),
-      {label:'File',submenu:[{label:'Search Proteus…',accelerator:'CommandOrControl+P',click:menuWindow(()=>windows.current()?.window.webContents.send('proteus:browser-action',{type:'universal-search'}))},{label:'New Window',accelerator:'CommandOrControl+N',click:()=>void createAppWindow()},{label:'New Tab',accelerator:'CommandOrControl+T',click:menuWindow(()=>browser.requestNewTab())},{type:'separator'},{label:'Close Window',accelerator:'CommandOrControl+Shift+W',click:menuWindow(()=>windows.current()?.window.close())},{label:'Close Tab',accelerator:'CommandOrControl+W',click:menuWindow(closeCurrentTab)},...(['linux','win32'].includes(process.platform)?[{type:'separator'},{label:'Connections…',click:menuWindow(()=>window.webContents.send('proteus:remote'))},{type:'separator'},{label:'Quit Proteus and stop runs',accelerator:'Control+Q',click:()=>app.quit()}]:[])]},{role:'editMenu'},{label:'View',submenu:[{id:'refresh-current-tab',label:'Refresh Current Tab',accelerator:'CommandOrControl+R',click:menuWindow(()=>windows.current()?.window.webContents.send('proteus:browser-action',{type:'refresh-current-tab'}))},{id:'reload-window',label:'Reload Window',click:menuWindow(()=>windows.current()?.recovery.reload())},{role:'forceReload'},{role:'toggleDevTools'},{type:'separator'},{role:'resetZoom'},{role:'zoomIn'},{role:'zoomOut'},{type:'separator'},{role:'togglefullscreen'}]},{role:'windowMenu'}
+      {label:'File',submenu:[{label:'Search Proteus…',accelerator:'CommandOrControl+P',click:menuWindow(()=>windows.current()?.window.webContents.send('proteus:browser-action',{type:'universal-search'}))},{label:'New Window',accelerator:'CommandOrControl+N',click:()=>void createAppWindow()},{label:'New Tab',accelerator:'CommandOrControl+T',click:menuWindow(()=>browser.requestNewTab())},{type:'separator'},{label:'Close Window',accelerator:'CommandOrControl+Shift+W',click:menuWindow(()=>windows.current()?.window.close())},{label:'Close Tab',accelerator:'CommandOrControl+W',click:menuWindow(closeCurrentTab)},...(['linux','win32'].includes(process.platform)?[{type:'separator'},{label:'Connections…',click:menuWindow(()=>window.webContents.send('proteus:remote'))},{type:'separator'},{label:'Quit Proteus and stop runs',accelerator:'Control+Q',click:()=>app.quit()}]:[])]},
+      applicationEditMenu({BrowserWindow,Menu,webContents,windows,browser}),
+      {label:'View',submenu:[{id:'refresh-current-tab',label:'Refresh Current Tab',accelerator:'CommandOrControl+R',click:menuWindow(()=>windows.current()?.window.webContents.send('proteus:browser-action',{type:'refresh-current-tab'}))},{id:'reload-window',label:'Reload Window',click:menuWindow(()=>windows.current()?.recovery.reload())},{role:'forceReload'},{role:'toggleDevTools'},{type:'separator'},{role:'resetZoom'},{role:'zoomIn'},{role:'zoomOut'},{type:'separator'},{role:'togglefullscreen'}]},{role:'windowMenu'}
     ]));
     if(['linux','win32'].includes(process.platform))for(const ctx of windows.contexts.values())ctx.window.setMenuBarVisibility(false);
     await firstWindow.loadURL(service.url).catch(()=>windows.contexts.get(firstRecord.id).recovery.failed('initial-load-failed'));if(firstRecord.maximized)firstWindow.maximize();
@@ -769,7 +942,7 @@ else {
   })().catch(error => { console.error(error.message); app.quit(); });
   app.on('window-all-closed', () => {});
   app.on('before-quit', event => {
-    keepAwake.dispose();linkRouter?.close();screenshotShare?.close();
+    keepAwake.dispose();linkRouter?.close();regionCapture?.close();screenshotShare?.close();
     if (closing || !service) return;
     event.preventDefault(); closing = true;
     (async () => { if(windows?.checkpointForQuit)try{await windows.checkpointForQuit();}catch(error){console.error('Window session checkpoint: '+error.message);}windows?.prepareQuit();browser?.prepareShutdown();windows?.broadcast('proteus:shutdown');credentials?.close(); peers?.close(); await Promise.all([...windows.contexts.values()].map(ctx=>ctx.preview.hide())); await terminals?.dispose(); await browser?.dispose(); await service.close(); })().catch(error => { console.error('Proteus shutdown: ' + error.message); }).finally(() => { tray?.destroy(); app.quit(); });

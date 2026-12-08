@@ -15,6 +15,7 @@ export async function renderUpdates(container,ui,active){
   const status=await ui.api('/api/updates');if(!active())return status;const {identity,job,error,download}=status;
   find('[data-update-status]').innerHTML=`<p>${identity.packaged?'Installed '+esc(identity.buildRevision):'Running from source. Install a desktop release to use Updates.'}</p>${download?`<p>${esc(download.phase)} · ${esc(download.version)} · ${esc(download.buildRevision)}</p>`:''}${job?`<p><strong>${esc(job.phase)}</strong>${job.outcome?' · '+esc(job.outcome):''} · ${esc(job.buildRevision||'')}</p>${renderUpdateIdle(job,esc)}${job.error?`<p class="banner">${esc(job.error)}</p>`:''}${job.phase==='attention'&&identity.barrier?'<p>The update needs inspection. You can resume ordinary work in the verified app.</p><button data-update-resume-work>Resume ordinary work</button>':''}${job.continuation?'<p>The update chat resumed automatically.</p>':''}${Number.isFinite(job.freeSpaceChange)?`<p class="note">Free space change: ${(job.freeSpaceChange/1024**3).toFixed(2)} GiB.</p>`:''}`:''}${error?`<p class="banner">${esc(error)}</p>`:''}`;
   for(const button of container.querySelectorAll('[data-update-blocking-chat]'))button.onclick=()=>ui.openUpdateChat?.({id:button.dataset.updateBlockingChat});
+  bindTerminalUpdateActions(find('[data-update-status]'),job,{api:ui.api,refresh,report:showError});
   for(const button of container.querySelectorAll('[data-update-stop-chat]'))button.onclick=action(async()=>{
    const current=await ui.api('/api/updates'),item=current.job?.id===job?.id&&['prepared','waiting-for-idle'].includes(current.job.phase)&&current.job?.idle?.blockers.find(item=>item.chatId===button.dataset.updateStopChat&&!item.coordinator);
    if(!item)throw Error('This work is no longer an update blocker. Review the current status.');
@@ -41,7 +42,9 @@ export async function renderUpdates(container,ui,active){
       panel.append(status);
       for(const row of review.windows){
         for(const issue of row.unavailable){
-          const line=document.createElement('p');line.textContent='Window '+row.windowId+' · '+(issue.scope||'checkpoint unavailable');panel.append(line);
+          const line=document.createElement('p');line.textContent='Window '+row.windowId+' · '+(issue.scopeName||issue.scope||'checkpoint unavailable')+' · '+(issue.reason||'checkpoint unavailable');panel.append(line);
+          for(const tab of issue.tabs||[]){const detail=document.createElement('p');detail.textContent=(tab.title||'Unnamed tab')+' ('+tab.id+') · '+tab.operations.join(', ');panel.append(detail);}
+          if(issue.scope&&issue.scopeId){const retry=document.createElement('button');retry.textContent='Retry tab sync';retry.onclick=action(async()=>{await ui.api('/api/updates',{action:'retry-navigation',id:job.id,expectedRevision:review.revision,windowId:row.windowId,scope:issue.scope,scopeId:issue.scopeId});await draw();});panel.append(retry);}
         }
         for(const item of row.conflicts){
           const group=document.createElement('fieldset'),legend=document.createElement('legend');
@@ -97,13 +100,42 @@ const dismissalKey='proteus.dismissed-update-notices',dismissedUpdateNotices=new
 export const dismissibleUpdateJob=job=>!!job?.id&&['complete','cancelled'].includes(job.phase);
 function isDismissed(job){try{return dismissedUpdateNotices.has(job.id)||JSON.parse(localStorage.getItem(dismissalKey)||'[]').includes(job.id);}catch{return dismissedUpdateNotices.has(job.id);}}
 function dismiss(job){dismissedUpdateNotices.add(job.id);try{const ids=new Set(JSON.parse(localStorage.getItem(dismissalKey)||'[]'));ids.add(job.id);localStorage.setItem(dismissalKey,JSON.stringify([...ids].slice(-64)));}catch{}}
-export function renderUpdateCard(root,status,runId,escape,open,openChat){
+function bindTerminalUpdateActions(root,job,{api,refresh,report}={}){
+ if(!api||!refresh)return;
+ const react=(selector,callback)=>{
+  const button=root.querySelector(selector);
+  if(button)button.onclick=async()=>{
+   button.disabled=true;
+   try{
+    const {job:current}=await api('/api/updates');
+    if(current?.id!==job.id||!['prepared','waiting-for-idle'].includes(current.phase))throw Error('The update changed. Review its current status.');
+    await callback(current);
+   }catch(error){report?.(error);}
+   finally{button.disabled=false;await refresh().catch(error=>report?.(error));}
+  };
+ };
+ react('[data-end-blocking-terminals]',async current=>{
+  const terminals=current.idle?.blockers.filter(item=>item.kind==='terminal')||[];
+  if(!terminals.length)return;
+  const list=terminals.map(item=>'• '+item.title+(item.directory?' — '+item.directory:'')).join('\n');
+  if(!window.confirm('End these blocking terminals? Running commands in these sessions will stop.\n\n'+list))return;
+  const count=await api('/api/updates',{action:'end-blocking-terminals',id:current.id,expectedRevision:current.revision,terminalIds:terminals.map(item=>item.terminalId)});
+  const failures=count.ended.filter(item=>!item.ended);
+  if(failures.length)report?.(Error(failures.map(item=>item.title+' — '+item.error).join('\n')));
+ });
+ react('[data-update-handoff-again]',async current=>{
+  if(current.phase!=='prepared')return;
+  await api('/api/updates',{action:'handoff',id:current.id,expectedRevision:current.revision});
+ });
+}
+export function renderUpdateCard(root,status,runId,escape,open,openChat,operator){
  const previous=root.querySelector('.update-chat-card'),job=status?.job;
  if(job?.runId!==runId||dismissibleUpdateJob(job)&&isDismissed(job)){previous?.remove();return;}
  const card=previous||document.createElement('section');card.className='card update-chat-card';card.setAttribute('role','status');card.innerHTML=`<strong>Proteus update · ${escape(job.phase)}</strong>${job.outcome?`<p>${escape(job.outcome==='rollback'?'Recovered the compatible previous app.':'Updated app verified.')}</p>`:''}${renderUpdateIdle(job,escape)}${job.error?`<p>${escape(job.error)}</p>`:''}<p class="note">${job.continuation?'This same chat resumed automatically.':'The helper retains this chat’s checkpoint through restart or compatible rollback.'}</p><button data-open-update-status>Update status</button>`;
  card.querySelector('[data-open-update-status]').onclick=open;
  for(const button of card.querySelectorAll('[data-update-blocking-chat]'))button.onclick=()=>openChat?.({id:button.dataset.updateBlockingChat});
  for(const button of card.querySelectorAll('[data-update-stop-chat]'))button.remove();
+ bindTerminalUpdateActions(card,job,operator);
  if(dismissibleUpdateJob(job)){const close=document.createElement('button');close.textContent='Dismiss';close.setAttribute('aria-label','Dismiss completed update notice');close.dataset.dismissUpdateNotice='';close.onclick=()=>{dismiss(job);card.remove();};card.append(close);}
  if(!previous)(root.querySelector('#conversation-host')||root.lastElementChild)?.before(card);
 }
@@ -132,5 +164,5 @@ export function renderUpdateIdle(job,escape){
  const cleanup=job?.recoveryCleanup;
  const detail=(progress?`<p class="note">Recovery verification: ${escape(progress.stage)} · attempt ${progress.attempt} · last progress ${escape(new Date(progress.lastProgressAt).toLocaleString())}${progress.lastFailure?' · '+escape(progress.lastFailure):''}</p>`:'')+(cleanup?`<p class="note">Older recovery ${escape(cleanup.generation)} · ${escape(cleanup.code)} during ${escape(cleanup.operation)}${cleanup.partial?' · partial removal':''}. Maintenance verifies the remaining files and surviving recoveries before resuming.</p>`:'');
  if(!idle)return detail+(job?.blocker?`<p>${escape(job.blocker)}</p>`:'');
- return detail+`<div data-update-idle>${idle.checkpointReviewRequired?'<p><strong>Checkpoint review required</strong></p>':''}<ul>${idle.blockers.map(item=>`<li><strong>${escape(item.title)}</strong>${item.chatId?` · <code style="overflow-wrap:anywhere">${escape(item.chatId)}</code> · ${escape(item.status)}${item.coordinator?' · update coordinator':''}<div class="actions"><button data-update-blocking-chat="${escape(item.chatId)}">${item.status==='awaiting_input'?'Resolve pending item':'Open chat'}</button>${!item.coordinator&&['running','queued','awaiting_input'].includes(item.status)?`<button data-update-stop-chat="${escape(item.chatId)}">Stop this chat…</button>`:''}</div>`:''}<ul>${item.reasons.map(reason=>`<li>${escape(reason.text)}${reason.nextAttemptAt?' Next attempt: '+escape(reason.nextAttemptAt):''}</li>`).join('')}</ul><p class="note">${escape(item.nextStep)}</p></li>`).join('')}</ul><p>${escape(idle.nextStep)}</p></div>`;
+ return detail+`<div data-update-idle>${idle.checkpointReviewRequired?'<p><strong>Checkpoint review required</strong></p>':''}<ul>${idle.blockers.map(item=>`<li><strong>${escape(item.title)}</strong>${item.directory?' · '+escape(item.directory):''}${item.chatId?` · <code style="overflow-wrap:anywhere">${escape(item.chatId)}</code> · ${escape(item.status)}${item.coordinator?' · update coordinator':''}<div class="actions"><button data-update-blocking-chat="${escape(item.chatId)}">${item.status==='awaiting_input'?'Resolve pending item':'Open chat'}</button>${!item.coordinator&&['running','queued','awaiting_input'].includes(item.status)?`<button data-update-stop-chat="${escape(item.chatId)}">Stop this chat…</button>`:''}</div>`:''}<ul>${item.reasons.map(reason=>`<li>${escape(reason.text)}${reason.nextAttemptAt?' Next attempt: '+escape(reason.nextAttemptAt):''}</li>`).join('')}</ul><p class="note">${escape(item.nextStep)}</p></li>`).join('')}</ul>${idle.blockers.some(item=>item.kind==='terminal')?'<button data-end-blocking-terminals>End all blocking terminals…</button>':''}${job.handoffReady&&!idle.checkpointReviewRequired?'<button data-update-handoff-again>Continue update</button>':''}<p>${escape(idle.nextStep)}</p></div>`;
 }

@@ -47,6 +47,38 @@ function supersededFixture(t){
  f.options={...f.options,id:f.old.id,expectedRevision:packages.readJob(f.old.file).revision};
  return f;
 }
+test('operator can retire exact older rollback copies without changing the journals or current and registered backups',t=>{
+ const f=fixture(t),old=f.generation(21,{registered:false}),middle=f.generation(22),recent=f.generation(23),current=f.generation(24,{registered:false}),pid=424242;
+ packages.writeJob(old.file,{phase:'attention',outcome:'rollback'});
+ packages.writeJob(current.file,{phase:'attention',outcome:'rollback',ordinaryWorkResumedAt:'2026-10-24T01:00:00Z'});
+ atomic(path.join(f.root,'current.json'),{file:current.file});
+ fs.writeFileSync(path.join(f.options.installation,'runtime'),'synthetic 24');
+ fs.writeFileSync(path.join(f.options.home,'runner.lock'),String(pid));
+ atomic(path.join(f.options.home,'connection.json'),{pid});
+ f.dependencies.alive=value=>value===pid;
+ const installed=f.dependencies.inspect(f.options.installation);
+ f.dependencies.revalidatedOwner={jobId:current.id,jobRevision:packages.readJob(current.file).revision,
+  identity:{pid,sessionId:'synthetic',packaged:true,home:f.options.home,installation:f.options.installation,sourceFingerprint:installed.sourceFingerprint}};
+ const options={...f.options,abandonedRecoveries:[old.id]};
+ for(const protectedGeneration of [current,middle,recent])assert.throws(()=>maintenance.abandonedRecoveryPlan(f.root,{...options,abandonedRecoveries:[protectedGeneration.id]},f.dependencies),/older unregistered/);
+ assert.throws(()=>maintenance.abandonedRecoveryPlan(f.root,options,{...f.dependencies,inUse:()=>true}),/may be in use/);
+ packages.writeJob(old.file,{outcome:'updated',error:'Timed out: failed candidate stopped before rollback',health:{at:old.at}});
+ assert.throws(()=>maintenance.abandonedRecoveryPlan(f.root,options,f.dependencies),/older unregistered/);
+ packages.writeJob(old.file,{health:null});
+ const plan=maintenance.abandonedRecoveryPlan(f.root,options,f.dependencies),policy=fileDigest(f.policyFile),journal=fileDigest(old.file);
+ assert.deepEqual(plan.retained.map(row=>row.id),[middle.id,recent.id,current.id]);
+ const changed=path.join(old.directory,'changed');fs.writeFileSync(changed,'too new');
+ const apply={...options,planDigest:plan.planDigest};
+ assert.throws(()=>maintenance.retireAbandonedRecoveries(f.root,apply,f.dependencies),/changed/);
+ fs.unlinkSync(changed);
+ const receipt=maintenance.retireAbandonedRecoveries(f.root,apply,f.dependencies);
+ assert.deepEqual(receipt.retired,[old.id]);
+ assert.equal(fs.existsSync(old.directory),false);
+ assert.equal(fileDigest(f.policyFile),policy);
+ assert.equal(fileDigest(old.file),journal);
+ for(const row of [current,middle,recent])assert.equal(fs.existsSync(row.directory),true);
+ assert.deepEqual(maintenance.retireAbandonedRecoveries(f.root,apply,f.dependencies),receipt);
+});
 test('superseded rollback keeps two verified generations and compact evidence while retiring obsolete payloads',t=>{
  const f=supersededFixture(t),before=fs.readFileSync(f.old.file);
  const staging=path.join(path.dirname(f.old.file),'candidate');fs.mkdirSync(staging);fs.writeFileSync(path.join(staging,'runtime'),'unused');
@@ -115,7 +147,7 @@ test('explicit fresh owner reconciliation accepts a normal restart without waivi
  assert.deepEqual(fs.readFileSync(f.old.file),before);
  assert.equal(attention.readAttentionResolution(packages.readJob(f.old.file),f.options).ownerRevalidation.identity.pid,pid);
  const receipt=path.join(path.dirname(f.old.file),'attention-resolution.json'),changed=JSON.parse(fs.readFileSync(receipt));
- changed.ownerRevalidation.identity.sessionId='tampered';atomic(receipt,changed);
+ changed.ownerRevalidation.identity.sessionId='tampered';fs.writeFileSync(receipt,JSON.stringify(changed));
  assert.throws(()=>attention.readAttentionResolution(packages.readJob(f.old.file),f.options),/evidence changed/);
 });
 test('fresh owner observations cannot substitute another process, installation, completed job or package',t=>{

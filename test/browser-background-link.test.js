@@ -16,7 +16,7 @@ const browserSource=fs.readFileSync(new URL('../desktop/browser/browser.cjs',imp
 const linkedMethod=browserSource.slice(browserSource.indexOf('  async createLinkedTab('),browserSource.indexOf('  openPagePopup('));
 const {createLinkedTab}=vm.runInNewContext('({' + linkedMethod + '})');
 test('a native link menu callback keeps its originating window after focus moves elsewhere',async()=>{
- const scope=new AsyncLocalStorage(),created=[],electron={app:{getApplicationNameForProtocol:()=> 'Browser'},Menu:{buildFromTemplate:items=>({items})}};
+ const scope=new AsyncLocalStorage(),created=[],electron={ipcMain:new EventEmitter(),app:{getApplicationNameForProtocol:()=> 'Browser'},Menu:{buildFromTemplate:items=>({items})}};
  const sandbox={module:{exports:{}},URL,process:{platform:'linux'},require:name=>name==='electron'?electron:name==='node:path'?path:name==='./browser-history.cjs'?{}:name==='./browser-downloads.cjs'?{}:name==='./browser-page-preferences.cjs'?pagePreferences:name==='../services/edit-context-menu.cjs'?createRequire(import.meta.url)('../desktop/services/edit-context-menu.cjs'):assert.fail(name)};
  vm.createContext(sandbox);vm.runInContext(fs.readFileSync(new URL('../desktop/browser/browser-actions.cjs',import.meta.url),'utf8'),sandbox);
  const source={id:'source',windowId:'first',profileId:'default',parentId:'project:local:one'},browser={options:{},partition:{on(){}},tabs:new Map([[source.id,source]]),appOrigin:'http://app.test',withTabWindow:(tab,fn)=>scope.run(tab.windowId,fn),createLinkedTab,create:async()=>{await Promise.resolve();created.push(scope.getStore()||'other-focused-window');return {id:'new'};},get:()=>({}),changed(){},sendAction(){}};
@@ -26,7 +26,7 @@ test('a native link menu callback keeps its originating window after focus moves
  assert.deepEqual(created,['first','first','first','first']);
 });
 test('native link menu keeps foreground/background/unloaded choices distinct and captures source ownership',async()=>{
-  const created=[],sent=[],electron={app:{getApplicationNameForProtocol:()=> 'Browser'},Menu:{buildFromTemplate:items=>({items})}};
+  const created=[],sent=[],electron={ipcMain:new EventEmitter(),app:{getApplicationNameForProtocol:()=> 'Browser'},Menu:{buildFromTemplate:items=>({items})}};
   const sandbox={module:{exports:{}},URL,process:{platform:'linux'},require:name=>name==='electron'?electron:name==='node:path'?path:name==='./browser-history.cjs'?{}:name==='./browser-downloads.cjs'?{}:name==='./browser-page-preferences.cjs'?pagePreferences:name==='../services/edit-context-menu.cjs'?createRequire(import.meta.url)('../desktop/services/edit-context-menu.cjs'):assert.fail(name)};
   vm.createContext(sandbox);vm.runInContext(fs.readFileSync(new URL('../desktop/browser/browser-actions.cjs',import.meta.url),'utf8'),sandbox);
   const source={id:'source',profileId:'profile-a',group:'team',parentId:'chat',destination:{type:'chat',id:'chat'},workspaceName:'Workspace',associationChatId:'chat'};
@@ -49,7 +49,7 @@ test('page-opened tabs stay in the background once their opener loses selection'
   const source={id:'source',view:{getVisible:()=>browser.active==='source'}};
   const events=[],descriptors=[];
   let finish;
-  const browser={active:'source',get:()=>({}),create:async(_url,_owner,_history,descriptor)=>{
+  const browser={active:'source',tabs:new Map([['new',{id:'new'}]]),create:async(_url,_owner,_history,descriptor)=>{
     descriptors.push(descriptor);
     await new Promise(resolve=>{finish=resolve;});
     return {id:'new'};
@@ -61,6 +61,26 @@ test('page-opened tabs stay in the background once their opener loses selection'
   assert.equal(events.at(-1).type,'background-tab');
   browser.active='source';const visible=open();finish();await visible;
   assert.equal(events.at(-1).type,'select-tab');
+});
+
+test('a link gets its adjacent loading tab before navigation settles',async()=>{
+ const events=[],source={id:'source'},newTab={id:'new',pendingCreation:true};
+ let complete;
+ const browser={tabs:new Map([[newTab.id,newTab]]),actions:{send:event=>events.push(event)},changed(){},
+  create:async(url,_owner,_history,descriptor)=>{
+   const info={id:newTab.id,url,loading:true};
+   descriptor.onRegistered(info);
+   await new Promise(resolve=>{complete=resolve;});
+   return {...info,loading:false};
+  }};
+ const opening=createLinkedTab.call(browser,source,'https://example.test/slow',{});
+ assert.equal(events.length,1);
+ assert.equal(events[0].afterId,source.id);
+ assert.equal(events[0].info.loading,true);
+ assert.equal(newTab.pendingCreation,false);
+ complete();
+ assert.equal((await opening).loading,false);
+ assert.equal(events.length,1);
 });
 
 test('initial background loading preserves latest source, address bar or selected tab focus and cleans listeners',()=>{

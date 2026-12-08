@@ -54,6 +54,19 @@ try{
  const target=configuration.targets.find(target=>target.projectId===fixture.project.id),rules=[{id:'synthetic',enabled:true,pattern:'127.0.0.1/link-rule',destination:{hostId:'local',workspaceId:target.workspaceId,projectId:target.projectId}}];
  await shell.evaluate(({rules,expectedRevision})=>window.desktop.linkRouting({action:'save',rules,expectedRevision}),{rules,expectedRevision:configuration.configuration.revision});
  const automatic=fixture.origin+'/link-rule/next';await open(automatic);const routed=await wait(async()=>(await inventory()).find(tab=>tab.url===automatic&&tab.loaded));assert.equal(routed.parentId,fixture.parentId);assert.equal(app.windows().some(page=>page.url().endsWith('/picker.html')),false);
+ // An explicit project selection must show the picker even for a URL with a matching rule.
+ const prior=(await inventory()).length;
+ await app.evaluate(({app},{id,url})=>{
+   const browser=process.mainModule.require(app.getAppPath()+'/desktop/main.cjs').getBrowser();
+   const menu=browser.actions.menu(browser.get(id),{linkURL:url});
+   const choice=menu.items.find(item=>item.label==='Open in project…');
+   if(!choice)throw Error('Project menu action missing');
+   choice.click();
+ },{id:routed.id,url:automatic});
+ const explicit=await popup();await explicit.getByRole('searchbox').waitFor();
+ assert.equal(await explicit.locator('#countdown').isVisible(),false);
+ await explicit.keyboard.press('Escape').catch(error=>{if(!explicit.isClosed())throw error;});
+ await wait(()=>explicit.isClosed());assert.equal((await inventory()).length,prior);
  await open(url);const cancel=await popup();await cancel.getByRole('searchbox').waitFor();await cancel.keyboard.type('no matching project');await cancel.keyboard.press('Escape');assert.ok(await cancel.getByRole('option').count()>0);await cancel.keyboard.press('Escape').catch(error=>{if(!cancel.isClosed())throw error;});await wait(()=>cancel.isClosed());assert.equal((await inventory()).filter(tab=>tab.url===url).length,1);
  await shell.evaluate(id=>window.desktop.browser({action:'persist',id,enabled:true}),tab.id);await shell.evaluate(id=>window.desktop.browser({action:'visibility',id,hidden:true}),tab.id);const persisted=(await inventory()).find(row=>row.id===tab.id);assert.equal(persisted.loaded,true);assert.equal(persisted.hidden,true);
  await assert.rejects(shell.evaluate(id=>window.desktop.browser({action:'unload',id}),tab.id),/Persisted/);

@@ -26,13 +26,14 @@ export function previewFolderDialog(){
 }
 export function previewRememberChoices(pending){
  const choices=pending.permissionChoices||[];
- if(pending.details?.kind==='scoped-command')return choices.filter(choice=>choice.value==='allow-schedule-scoped');
+ if(pending.details?.kind==='scoped-command')return ['allow-schedule-entrypoint','allow-schedule-scoped'].flatMap(value=>choices.filter(choice=>choice.value===value));
  const scheduled=choices.some(choice=>choice.value==='allow-schedule');
  return choices.filter(choice=>(scheduled?['allow-schedule','trust-folder-chat','always-tool-chat']:['trust-folder-chat','trust-folder','always-tool-chat','always-tool']).includes(choice.value));
 }
 export function previewPermissionChoiceLabel(choice,pending){
  const kind=pending.details?.kind;
  if(choice.value==='allow-schedule-scoped')return 'This schedule · Command variations in the current sandbox';
+ if(choice.value==='allow-schedule-entrypoint')return pending.details?.commandEntrypoint?.contract==='fixed-argv-data-v1'?'This schedule · This command with reviewed data arguments':'This schedule · Read approved data files with cat';
  if(choice.value==='allow-schedule')return choice.label.replace(/ \(saved automatically\)$/,'');
  if(choice.value==='trust-folder-chat')return choice.label.replace(/^Allow /,'This chat · Allow ');
  if(choice.value==='trust-folder')return choice.label.replace(/^Always allow /,'This workspace · Allow ');
@@ -42,10 +43,15 @@ export function previewPermissionChoiceLabel(choice,pending){
 }
 export function previewRememberDialog(pending){
  const choices=previewRememberChoices(pending);
- return `<h2>Remember permission</h2><div class="preview-remember-toggle" role="group" aria-label="Remember permission scope">${choices.map((choice,i)=>`<button type="button" data-preview-remember-choice="${esc(choice.value)}" aria-pressed="${i===0}">${choice.value.endsWith('-chat')?'This chat':choice.value.startsWith('allow-schedule')?'This schedule':'This workspace'}</button>`).join('')}</div><div class="filepath" data-preview-remember-target>${esc(previewPermissionChoiceLabel(choices[0]||{},pending))}</div><p class="note" data-preview-remember-effect></p><div class="actions"><button id="close-dialog">Cancel</button><button id="dialog-submit" class="primary">Allow and remember</button></div>`;
+ return `<h2>Remember permission</h2><div class="preview-remember-toggle" role="group" aria-label="Remember permission scope">${choices.map((choice,i)=>`<button type="button" data-preview-remember-choice="${esc(choice.value)}" aria-pressed="${i===0}">${choice.value==='allow-schedule-entrypoint'?'This command':choice.value==='allow-schedule-scoped'?'Sandbox variations':choice.value.endsWith('-chat')?'This chat':choice.value.startsWith('allow-schedule')?'This schedule':'This workspace'}</button>`).join('')}</div><div class="filepath" data-preview-remember-target>${esc(previewPermissionChoiceLabel(choices[0]||{},pending))}</div><p class="note" data-preview-remember-effect></p><div class="actions"><button id="close-dialog">Cancel</button><button id="dialog-submit" class="primary">Allow and remember</button></div>`;
 }
 export function previewRememberEffect(pending,value){
  if(value==='allow-schedule-scoped')return 'Other commands can run with the same verified sandbox and source inputs. They can make changes in its writable folders. Network and credential services stay blocked.';
+ if(value==='allow-schedule-entrypoint'){
+  const entry=pending.details?.commandEntrypoint;
+  if(entry?.contract==='fixed-argv-data-v1')return 'Only these argument positions may change: '+entry.variableArgs.map(({index,type})=>index+' ('+type+')').join(', ')+'. The executable, other arguments, reviewed sources and approved folders must match.';
+  return 'The reviewed cat executable may read other regular files inside the approved folders. Its options, JSON stdin and other executables are not included.';
+ }
  if(value==='allow-schedule')return 'Save this specific access for this schedule and its future runs until revoked.';
  if(value==='trust-folder-chat')return 'This folder and its subfolders, for this chat and its continuations.';
  if(value==='trust-folder')return 'This folder and its subfolders, for matching chats and schedules in this workspace.';
@@ -68,6 +74,8 @@ export function previewApprovalRequest(pending){
 export function previewApprovalChoices(pending){
  const exact=pending.details?.kind==='scoped-command'&&pending.permissionChoices?.some(choice=>choice.value==='allow-schedule');
  const rememberedLabel=pending.details?.commandIdentity?.input==='json-stdin'?'Remember this command with JSON input':'Remember exact command for schedule';
- const approveLabel=pending.details?.kind==='schedule-access-reset'?'Reset saved permissions':pending.details?.kind==='folder-access'?(pending.details.args?.scope==='workspace'?'Add folder to workspace':'Add folder to this chat'):'Allow once';
+ const scope=pending.details?.args?.scope;
+ const folderLabels={workspace:'Add folder to workspace',turn:'Allow for this turn',schedule:'Save folder for this schedule'};
+ const approveLabel=pending.details?.kind==='schedule-access-reset'?'Reset saved permissions':pending.details?.kind==='folder-access'?(folderLabels[scope]||'Add folder to this chat'):'Allow once';
  return `${previewApprovalRequest(pending)}<div class="actions"><button id="deny">Deny</button><button class="primary" id="approve">${approveLabel}</button>${exact?`<button type="button" data-preview-allow-exact-command>${rememberedLabel}</button>`:''}${previewRememberChoices(pending).length?`<button type="button" data-preview-remember>${exact?'Remember variations…':'Remember…'}</button>`:''}</div>`;
 }

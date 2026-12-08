@@ -5,6 +5,15 @@ const { ipcRenderer, contextBridge } = require('electron');
 // The main process verifies the exact sender and origin; notifications additionally
 // require the profile's saved website permission.
 if(process.isMainFrame){
+  let contextMenuRevision=0;
+  window.addEventListener('contextmenu',()=>{contextMenuRevision++;},true);
+  window.addEventListener('keydown',event=>{
+    if(!event.isTrusted||event.defaultPrevented||event.metaKey||event.ctrlKey||event.altKey||!(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey))return;
+    const el=event.target,editable=el instanceof HTMLTextAreaElement||el instanceof HTMLInputElement&&['text','search','email','url','tel','password'].includes(el.type)||el?.isContentEditable;
+    if(!editable||el.disabled)return;const revision=contextMenuRevision;
+    // Native Chromium or a site-handled menu wins. Do not suppress the event.
+    setTimeout(()=>{if(!event.defaultPrevented&&revision===contextMenuRevision&&document.activeElement===el&&el.isConnected)ipcRenderer.send('proteus:browser-keyboard-edit');},100);
+  });
   // This isolated bridge exposes no callable API. Main also requires its exact
   // error document, main frame and one-use certificate token.
   window.addEventListener('click',event=>{const button=event.target?.closest?.('button[data-proteus-certificate-accept]');if(!event.isTrusted||!button||!location.href.startsWith('data:text/html'))return;const token=button.dataset.proteusCertificateAccept;if(/^[a-f0-9-]{36}$/.test(token||''))ipcRenderer.send('proteus:certificate-accept',token);},true);
@@ -129,8 +138,33 @@ if(process.isMainFrame){
 let overviewGate=null,cooldown=0;
 ipcRenderer.on('proteus:pinch-boundary',(_event,value)=>{if(value.type==='gesturePinchBegin')overviewGate={started:Date.now(),last:Date.now(),delta:0,explicit:true,blocked:(window.visualViewport?.scale||1)>1.001};else{overviewGate=null;cooldown=Math.max(cooldown,Date.now()+80);}});
 window.visualViewport?.addEventListener('resize',()=>{if(overviewGate&&window.visualViewport.scale>1.001)overviewGate.blocked=true;});
-let hoverHost, hoverText;
+let hoverHost, hoverText, hoveredLink, targetURL='', shiftHeld=false;
+const eventLink=event=>event.composedPath().find(node=>node?.matches?.('a[href],area[href]'));
+function linkHint(url){
+  const anchor=hoveredLink;
+  if(!anchor||anchor.href!==url)return 'Link';
+  if(anchor.hasAttribute('download'))return 'Download';
+  if(!/^https?:/i.test(url))return /^(mailto|tel):/i.test(url)?'External app':'Link';
+  if(shiftHeld)return 'New tab';
+  if(anchor.closest('[onclick]')||anchor.getAttribute('role')==='button')return 'Link';
+  const target=(anchor.target||document.querySelector('base[target]')?.target||'').toLowerCase();
+  if(target==='_blank')return 'New tab';
+  return ['', '_self','_top','_parent'].includes(target)?'This tab':'Link';
+}
+if(process.isMainFrame){
+  window.addEventListener('pointerover',event=>{hoveredLink=eventLink(event);shiftHeld=event.shiftKey;if(targetURL)hoverStatus(targetURL);},true);
+  for(const type of ['keydown','keyup'])window.addEventListener(type,event=>{if(event.key==='Shift'){shiftHeld=event.shiftKey;if(targetURL)hoverStatus(targetURL);}},true);
+  window.addEventListener('blur',()=>{shiftHeld=false;hoverStatus('');});
+  window.addEventListener('click',event=>{
+    if(!event.isTrusted||event.button!==0||!event.shiftKey||event.ctrlKey||event.metaKey||event.altKey)return;
+    const anchor=eventLink(event);
+    if(!anchor||anchor.hasAttribute('download')||!/^https?:/i.test(anchor.href))return;
+    event.preventDefault();event.stopImmediatePropagation();
+    ipcRenderer.send('proteus:navigation-intent',anchor.href);
+  },true);
+}
 function hoverStatus(url) {
+  targetURL=url;
   if(!url){hoverHost?.remove();hoverHost=null;hoverText=null;return;}
   if(!hoverHost){
     hoverHost=document.createElement('div');
@@ -140,7 +174,7 @@ function hoverStatus(url) {
     hoverText.style.cssText='box-sizing:border-box;width:max-content;max-width:100%;padding:5px 9px;border-radius:7px;background:rgba(20,25,26,.86);color:#fff;box-shadow:0 2px 12px #0005;backdrop-filter:blur(12px);font:12px/1.35 system-ui,sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
     shadow.append(hoverText);document.documentElement.append(hoverHost);
   }
-  hoverText.textContent=url;
+  hoverText.textContent=linkHint(url)+' · '+url;
 }
 ipcRenderer.on('proteus:link-hover',(_event,url)=>hoverStatus(url));
 ipcRenderer.on('proteus:gesture-reset',()=>{overviewGate=null;cooldown=Date.now()+650;});

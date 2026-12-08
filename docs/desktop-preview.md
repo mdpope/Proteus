@@ -10,6 +10,11 @@ Managed credential storage explicitly rejects a mock-keychain desktop launch.
 No production installation or remote delivery is needed. Local Jira setup can be tested; ADO
 CLI/PAT alternatives remain implementation work. Do not enter real credentials in Design Preview.
 
+Add `PROTEUS_PREVIEW_REMOTE_DESKTOP=1` to the protected launch to try the live viewer after
+signing in to Life. The preview can connect to computers already shared with the signed-in
+account, under each host's normal sharing policy. The preview does not enroll a host or change
+sharing grants. The ordinary Design Preview continues to show the synthetic Remote Desktop demo.
+
 ## Nov 5 review restart — no deployment
 
 The source preview can skip new Codex authentication staging with

@@ -4,6 +4,17 @@ import {createHash} from 'node:crypto';
 import {canonicalPath} from '../settings/permissions.js';
 const within=(file,root)=>{const rel=path.relative(root,file);return rel===''||(!rel.startsWith('..'+path.sep)&&rel!=='..'&&!path.isAbsolute(rel));};
 
+// Equivalent folder lists have one stable representation. A duplicate read-only
+// grant is a restriction, not permission to promote that path to writable.
+export function canonicalScopedFolders(folders,cwd){
+ const unique=new Map();
+ for(const folder of folders){
+  const resolved=canonicalPath(folder.path,cwd);if(resolved!==folder.path)throw Error('Scoped folder identity changed; review and save current grants.');
+  const prior=unique.get(resolved);unique.set(resolved,prior==='read'||folder.access==='read'?'read':'read-write');
+ }
+ return [...unique].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([path,access])=>({path,access}));
+}
+
 export function validateScopedExecution(schedule){
  const p=schedule.executionPermissions;
  if(p?.sandboxedCommands===undefined)return;
@@ -20,12 +31,12 @@ export function validateScopedExecution(schedule){
 export function scopedExecutionSandbox(schedule){
  if(!schedule.executionPermissions?.sandboxedCommands)return null;
  validateScopedExecution(schedule);
- const cwd=canonicalPath(schedule.workspace.cwd,schedule.workspace.cwd),folders=schedule.executionPermissions.folders;
+ const cwd=canonicalPath(schedule.workspace.cwd,schedule.workspace.cwd),folders=canonicalScopedFolders(schedule.executionPermissions.folders,cwd);
  const filesystem={':root':'deny',':minimal':'read',':tmpdir':'deny',':slash_tmp':'deny',':workspace_roots':{'.':'read','.git':'read','.agents':'read','.codex':'read','.aws':'read'}};
  // Node on macOS loads the OS OpenSSL configuration before running a command.
  // This public runtime directory contains no user credential state.
  if(process.platform==='darwin')filesystem['/System/Library/OpenSSL']='read';
- for(const folder of folders){if(canonicalPath(folder.path,cwd)!==folder.path)throw Error('Scoped folder identity changed; review and save current grants.');filesystem[folder.path]=folder.access==='read-write'?'write':'read';}
+ for(const folder of folders)filesystem[folder.path]=folder.access==='read-write'?'write':'read';
  const roots=[...new Set([cwd,...folders.map(folder=>folder.path)])].sort();
  const name='proteus-scoped-'+createHash('sha256').update(JSON.stringify({filesystem,roots})).digest('hex').slice(0,16);
  return {cwd,sandbox:'workspace-write',runtimeWorkspaceRoots:roots,managedProfile:name,scopedCommands:true,approvalPolicy:'on-request',policy:{networkAccess:false},config:{default_permissions:name,permissions:{[name]:{filesystem,network:{enabled:false}}}}};

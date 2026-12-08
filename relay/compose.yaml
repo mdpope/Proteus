@@ -6,6 +6,10 @@ services:
     environment:
       PROTEUS_RELAY_TOKEN: ${PROTEUS_RELAY_TOKEN:?Set a 64-character random hex token}
       PROTEUS_RELAY_ALLOWED_CLIENT_ORIGINS: ${PROTEUS_RELAY_ALLOWED_CLIENT_ORIGINS:-}
+      PROTEUS_RELAY_ACCOUNT_ISSUER: ${PROTEUS_RELAY_ACCOUNT_ISSUER:?Set the HTTPS Life account website origin}
+      PROTEUS_RELAY_ACCOUNT_AUDIENCE: ${PROTEUS_RELAY_ACCOUNT_AUDIENCE:?Set the exact public WSS relay origin}
+      PROTEUS_RELAY_ACCOUNT_PUBLIC_KEY: ${PROTEUS_RELAY_ACCOUNT_PUBLIC_KEY:?Set the public Ed25519 account signing key}
+      IM_RELAY_SECRET: ${IM_RELAY_SECRET:-}
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]

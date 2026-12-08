@@ -1,3 +1,49 @@
+## 2026-12-06 — Type directly in the mobile Remote Desktop viewer
+
+The iOS keyboard forwards text and common editing keys to the active sharing page as they
+arrive. The sharing page checks its session and input permission before sending the input.
+Proteus leaves typing enabled only while the keyboard field is focused. Trackpad mode is
+opt-in and uses relative touch movement with the same canvas coordinate mapping as direct
+touch. Monitor choices still come from the host. [Remote Desktop](remote-desktop-connection.md)
+
+## 2026-12-06 — Fill mobile project previews from the desktop cache
+
+Project entry can request existing screenshots through the encrypted paired-device connection.
+The desktop keeps a separate permission for project images because ordinary tab metadata
+and Live Browser access cover different content. Requests never create a browser view or
+participate in tab sync. The device keeps its own captures in a separate cache, so imported
+images cannot displace them. [Preview behavior](browser.md#thumbnails-for-inactive-agent-tabs)
+
+## 2026-12-05 — Require a Life account for Internet relay access
+
+Life issues one-use, three-minute Ed25519 tickets to allowlisted accounts. The relay verifies
+the exact issuer, audience, host, role and session binding before accepting a host or client.
+Clients refresh the lease in place. The dedicated OAuth scope supports sign-in with Life features
+disabled. Existing device pairing and per-host registration remain separate authorization
+checks. The website keeps the signing seed and the relay holds the public key.
+[Deployment and account setup](web-remote.md#life-account-admission)
+
+## 2026-12-04 — Run Remote Desktop controls in the private viewer
+
+Desktop and iOS reuse the same gesture and zoom controls inside the MeshCentral guest page.
+The viewer lays out the canvas at the chosen scale so the guest maps click coordinates correctly.
+Monitor choices come from the guest session. iOS keeps the live viewer in memory while users switch
+tabs and restores the computer picker after a cold start. [Remote Desktop](2026-12-02-release-plan.md#d02-20--ship-meshcentral-remote-desktop)
+
+## 2026-12-04 — Preserve AI recovery for managed desktop updates
+
+Build Mac should authorize a pinned signed release for selected managed devices once. The
+destination owner runs routine preflight, migration, restart and preservation checks. The AI
+coordinator and its tools stay available to diagnose exceptions and take over the bound job.
+Qualify verified compressed recovery without weakening the existing rollback or history
+preservation checks. [D02-29](2026-12-02-release-plan.md#d02-29--authorize-managed-desktop-updates-once-from-build-mac)
+
+## 2026-12-04 — Gate MeshCentral behind a Life-ticketed gateway
+
+Nobody signs in to MeshCentral. A small gateway (`relay/meshcentral-gateway.mjs`) holds the only MeshCentral account and is the only public route to it. Life decides who may connect: an accepted grant, sharing on, and the session's consent mode. It then asks the gateway, over a loopback HMAC-signed admin listener, to create a time-limited MeshCentral device share. The viewer receives a single-use, two-minute ticket. The gateway exchanges it for an HttpOnly cookie bound to that one share and proxies only the share page, its static assets and the relay socket. MeshCentral's console, sign-in, account pages, control socket, file transfer and direct agent downloads return 403. Revoking a grant or turning sharing off removes the share, which closes live relay sessions. The installation downloads the agent and its settings only with a short-lived Life-signed ticket.
+
+The desktop companion is MeshAgent in user-mode `connect`. It is spawned by the Proteus owner only while sharing is on. macOS therefore attributes screen capture and input to Proteus, and the service row reports and opens those two privacy settings. MeshCentral tracks the TLS proxy's certificate through `certUrl`, so certificate renewal needs no agent change. Viewers open in a private browser tab, so the viewer cookie never persists in a profile. [D02-20](2026-12-02-release-plan.md#d02-20--ship-meshcentral-remote-desktop)
+
 ## 2026-11-30 — Price DeepSeek requests on the executing computer
 
 DeepSeek's authenticated model list determines which models an account can select. Its public model and pricing tables supply the capabilities and rates that the list omits. The owner joins those sources by the model ID. It computes each request's USD estimate from published prices, the applicable tariff window and the provider's reported usage. This lets a single chat cover multiple models or prices without repricing its earlier turns. Clients receive the amounts and their provenance. The API key stays in the executing computer's protected store. [DeepSeek provider](providers.md#deepseek)

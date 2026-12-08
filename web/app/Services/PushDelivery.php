@@ -87,7 +87,7 @@ class PushDelivery
                 }
                 $subscription = $this->records->query($user, 'push-subscriptions')->where('id', $item['subscriptionId'])->first();
                 $notification = $this->records->query($user, 'notifications')->where('id', $item['notificationId'])->first();
-                if (! $notification || ! $subscription || self::obsolete($this->records->decode($notification))) {
+                if (! $notification || ! $subscription || self::obsolete($this->records->decode($notification)) || ! app(InstantMessageAccess::class)->canNotify($user->id, $this->records->decode($notification))) {
                     $this->records->query($user, 'push-outbox')->where('id', $row->id)->delete();
 
                     continue;
@@ -189,7 +189,7 @@ class PushDelivery
                 }
                 $aps = ['alert' => $alert, 'thread-id' => $route['chatId'] ?? 'proteus'];
                 if (($notification['sound'] ?? true) !== false) {
-                    $aps['sound'] = 'default';
+                    $aps['sound'] = ($notification['type'] ?? null) === 'im.message' ? 'instant-message.wav' : 'default';
                 }
                 $payload = ['aps' => $aps];
                 if (is_string($eventId)) {

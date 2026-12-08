@@ -45,7 +45,12 @@ export class ProviderUsageCache {
   constructor(adapters, now=()=>Date.now(), timeoutMs=10000) {this.adapters=adapters;this.now=now;this.timeoutMs=timeoutMs;this.providers={};this.next=0;this.pending=null;this.active=true;this.lastCheckedAt=0;this.dirty=new Set();this.generation=0;}
   interval(){return this.active?300_000:3_600_000;}
   setActive(active){const was=this.active;this.active=active===true;if(was!==this.active&&this.lastCheckedAt)this.next=this.lastCheckedAt+this.interval();}
-  invalidate(providerId){if(providerId&&this.adapters[providerId])this.dirty.add(providerId);else this.next=0;this.generation++;}
+  invalidate(providerId,{drop=false}={}){
+    if(providerId&&this.adapters[providerId]){this.dirty.add(providerId);if(drop)delete this.providers[providerId];}
+    else this.next=0;
+    this.generation++;
+    if(drop)(this.discarded??=new Map()).set(providerId,this.generation);
+  }
   async get(force=false) {
     if(this.pending)return this.pending;
     const targets=force||this.now()>=this.next?Object.entries(this.adapters):[...this.dirty].map(id=>[id,this.adapters[id]]).filter(([,adapter])=>adapter);
@@ -53,11 +58,12 @@ export class ProviderUsageCache {
     const generation=this.generation;
     this.pending=(async()=>{await Promise.all(targets.map(async([id,adapter])=>{
       const previous=this.providers[id];let timer;try{const read=Promise.resolve().then(()=>typeof adapter==='function'?adapter():adapter.quota());const raw=await Promise.race([read,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Account usage request timed out.')),this.timeoutMs);})]);const value=normalizeProviderUsage(id,raw,this.now());
+        if((this.discarded?.get(id)||0)>generation)return;
         const observed=Date.parse(value.observedAt||'');
         const expired=Number.isFinite(observed)&&value.windows.some(w=>w.resetAt&&Date.parse(w.resetAt)<=this.now());
         const stale=Number.isFinite(observed)&&(this.now()-observed>=300000||expired);
         this.providers[id]={...value,windows:value.windows.map(w=>{const past=w.resetAt&&Date.parse(w.resetAt)<=this.now();return {...w,...(past?{reportedResetAt:w.resetAt,resetAt:null,resetNote:'Provider supplied a past reset timestamp; next reset is unreported.'}:{}),...(Number.isFinite(observed)&&past?{reportedRemainingPercent:w.remainingPercent,remainingPercent:null,expired:true}:{})};}),checkedAt:new Date(this.now()).toISOString(),error:value.error||null,stale};
-      }catch(error){this.providers[id]={...(previous||{provider:id,windows:[],available:false,checkedAt:null}),error:error.message||'Account usage unavailable.',stale:!!previous?.checkedAt};}finally{clearTimeout(timer);}
+      }catch(error){if((this.discarded?.get(id)||0)<=generation)this.providers[id]={...(previous||{provider:id,windows:[],available:false,checkedAt:null}),error:error.message||'Account usage unavailable.',stale:!!previous?.checkedAt};}finally{clearTimeout(timer);}
     }));this.lastCheckedAt=this.now();if(this.generation===generation){for(const [id] of targets)this.dirty.delete(id);this.next=this.lastCheckedAt+this.interval();}return {providers:this.providers};})().finally(()=>{this.pending=null;});return this.pending;
   }
 }

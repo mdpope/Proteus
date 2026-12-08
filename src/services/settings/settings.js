@@ -10,7 +10,7 @@ import {EventEmitter} from 'node:events';
 import {swipePause, validateSwipePause} from './navigation.js';
 import {validateProviderPickerPreferences} from './provider-picker.js';
 
-export function validateSettings(value) {
+export function validateSettings(value, previousInternetSearches = {}) {
   if (value?.schemaVersion !== 1) throw new Error('Settings schemaVersion must be 1.');
   validateModelOptionShape(value);
   if(value.updateCoordinator!==undefined){
@@ -21,7 +21,9 @@ export function validateSettings(value) {
   if(value.internetSearches!==undefined){
     if(!value.internetSearches||typeof value.internetSearches!=='object'||Array.isArray(value.internetSearches))throw new Error('Internet Search defaults must be a provider map.');
     for(const [provider,options] of Object.entries(value.internetSearches)){
-      if(!['copilot','codex','claude'].includes(provider)||!options||typeof options!=='object'||Array.isArray(options)||typeof options.model!=='string'||!options.model.trim()||options.model==='auto')throw new Error('Choose a provider and explicit Internet Search model.');
+      // A missing model in an older saved entry must not block edits to a different provider.
+      if(Object.hasOwn(previousInternetSearches,provider)&&JSON.stringify(previousInternetSearches[provider])===JSON.stringify(options))continue;
+      if(!['copilot','codex','claude','openrouter','deepseek'].includes(provider)||!options||typeof options!=='object'||Array.isArray(options)||typeof options.model!=='string'||!options.model.trim()||options.model==='auto')throw new Error('Choose a provider and explicit Internet Search model.');
       if(Object.keys(options).some(key=>!['model','reasoningEffort','contextTier','serviceTier'].includes(key)))throw new Error('Internet Search defaults only contain model options.');
       validateModelOptionShape(options);
     }
@@ -65,7 +67,7 @@ export class SettingsStore extends EventEmitter {
     const previous = this.get();
     if (expectedRevision !== previous.revision) throw new Error('Settings changed outside the app. Reload before saving.');
     const clean = structuredClone(value); delete clean.file; delete clean.revision;
-    validateSettings(clean); atomicJSON(this.file, clean);
+    validateSettings(clean, previous.internetSearches ?? {}); atomicJSON(this.file, clean);
     const pause = clean.preferences?.tabSwipePauseMs ?? swipePause.defaultMs;
     if (pause !== (previous.preferences?.tabSwipePauseMs ?? swipePause.defaultMs)) this.emit('tab-swipe-pause', pause);
     return this.get();

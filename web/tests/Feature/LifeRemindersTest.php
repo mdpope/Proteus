@@ -8,6 +8,7 @@ use App\Services\AppRecords;
 use App\Services\LifeReminders;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Laravel\Passport\Passport;
 use Tests\CreatesBrain;
@@ -272,5 +273,36 @@ class LifeRemindersTest extends TestCase
         $untouched = $this->change($profile, 'update', ['id' => $other['id'], 'expectedRevision' => 1, 'title' => 'Elsewhere 2'])->assertOk()->json('record');
         $this->assertSame('project-9', $untouched['projectId']);
         $this->assertNotNull($workspaceOnly['id']);
+    }
+
+    public function test_combined_status_and_direction_apply_before_reminders_are_paginated(): void
+    {
+        $owner = $this->owner();
+        $profile = $this->login($owner);
+        $inbox = $this->data()->assertOk()->json('inboxId');
+        $work = $this->change($profile, 'list.create', ['name' => 'Work'])->assertOk()->json('record.id');
+        for ($index = 0; $index < 225; $index++) {
+            DB::table('life_reminders')->insert([
+                'id' => '00000000-0000-4000-8000-'.str_pad((string) $index, 12, '0', STR_PAD_LEFT),
+                'user_id' => $owner->id,
+                'list_id' => $index % 2 ? $work : $inbox,
+                'title' => $index < 110 ? 'Alpha' : 'Zulu',
+                'due_kind' => $index < 205 ? 'date' : 'none',
+                'due_date' => $index < 100 ? '2026-11-14' : ($index < 205 ? '2026-12-04' : null),
+                'created_at' => $index < 110 ? '2026-11-14' : '2026-11-15',
+                'completed_at' => $index % 3 === 1 ? now() : null,
+                'deleted_at' => $index % 3 === 2 ? now() : null,
+                'updated_at' => now(),
+            ]);
+        }
+        $query = ['sort' => 'due', 'direction' => 'desc', 'statuses' => ['open', 'completed', 'deleted']];
+        $pages = collect([1, 2, 3])->map(fn (int $page) => $this->data($query + ['page' => $page])->assertOk()->assertJsonPath('total', 225)->json('items'));
+        $items = $pages->collapse();
+        $this->assertCount(225, $items->pluck('id')->unique());
+        $this->assertSame(['2026-12-04', '2026-11-14', null], [$items[0]['dueDate'], $items[105]['dueDate'], $items[224]['dueDate']]);
+        $this->assertSame([100, 100, 25], $pages->map(fn ($rows) => count($rows))->all());
+        $this->data(['sort' => 'title', 'direction' => 'desc'])->assertOk()->assertJsonPath('items.0.title', 'Zulu');
+        $this->data(['statuses' => []])->assertOk()->assertJsonPath('total', 0);
+        $this->data(['direction' => 'invalid'])->assertUnprocessable();
     }
 }

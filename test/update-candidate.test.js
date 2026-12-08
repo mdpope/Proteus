@@ -10,6 +10,15 @@ import packages from '../desktop/updates/update-package.cjs';
 import candidates from '../desktop/updates/update-candidate.cjs';
 import {privateTemporaryDirectory} from '../src/shared/private-paths.cjs';
 
+test('a Mac update keeps the designated requirement even when the team and bundle identifier match',()=>{
+ const signing={kind:'apple',identifier:'example.proteus',team:'EXAMPLE123'};
+ const installed={signing,sourceFingerprint:'old',designatedRequirement:'identifier "example.proteus" and anchor apple generic'};
+ const candidate={...installed,sourceFingerprint:'new'};
+ assert.doesNotThrow(()=>packages.compatible(installed,candidate));
+ assert.throws(()=>packages.compatible(installed,{...candidate,designatedRequirement:'identifier "example.proteus" and anchor apple'}),/designated signing requirement/);
+ assert.throws(()=>packages.compatible(installed,{...candidate,designatedRequirement:undefined}),/designated signing requirement/);
+});
+
 function fixture(t){
  const root=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-candidate-integrity-')),id=randomUUID(),directory=path.join(root,'jobs',id),bundle=path.join(directory,'candidate','Proteus');
  fs.mkdirSync(bundle,{recursive:true});fs.writeFileSync(path.join(bundle,'payload'),'accepted bytes');fs.writeFileSync(path.join(bundle,'Proteus Setup.exe'),'accepted installer');

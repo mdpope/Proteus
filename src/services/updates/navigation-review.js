@@ -55,6 +55,13 @@ export async function updateNavigationReview(
     fresh();
     return scan();
   }
+  if (value.action === 'retry-navigation') {
+    fresh();
+    if (!service.retryUpdateWindow || !value.windowId || !value.scope || !value.scopeId) throw Error('Choose an open window and tab scope to retry.');
+    await service.retryUpdateWindow(value.windowId, {scope:value.scope,scopeId:value.scopeId});
+    fresh();
+    return scan();
+  }
   if (
     !uuid.test(value.operationId) ||
     !Object.hasOwn(labels, value.decision) ||
@@ -175,7 +182,7 @@ export async function controllerNavigationReview(service, value, runId) {
   if (!service.peers || !uuid.test(value.hostId)) throw Error('Choose a paired release owner.');
   const { hostId, ...request } = value,
     send = (args) => service.peers.request(hostId, 'updates.navigation', args, { timeoutMs: 120000 });
-  if (request.action === 'review-navigation') return send(request);
+  if (['review-navigation','retry-navigation'].includes(request.action)) return send(request);
   if (!uuid.test(request.operationId) || !Object.hasOwn(labels, request.decision))
     throw Error('Choose an exact navigation decision.');
   const receipt = await send({ ...request, action: 'decision-receipt' });

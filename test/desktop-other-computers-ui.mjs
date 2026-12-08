@@ -18,8 +18,7 @@ try{
   window.fixture={state,calls:[],offline:false,opened:[],tabs,executionDestination:'local-host',events:null};
   window.desktop={onPeer:callback=>fixture.events=callback,peers:async call=>{
    fixture.calls.push(structuredClone(call));if(fixture.offline)throw Error('Synthetic offline');
-   if(call.method==='context.get')return {workspaces:[{id:'same',name:call.hostId==='remote'?'Remote workspace':'Legacy workspace'}]};
-   if(call.method==='sync')return {state:{capabilities:call.hostId==='legacy'?[]:['projects.v1'],workspaceProjects:call.hostId==='legacy'?undefined:structuredClone(catalog),runs:[{id:'chat',title:'Remote chat',workspaceId:'same',projectId:'general',createdAt:'2026-10-18T02:00:00Z'}]}};
+   if(call.action==='workspace-snapshot')return {context:{workspaces:[{id:'same',name:call.hostId==='remote'?'Remote workspace':'Legacy workspace'}]},capabilities:call.hostId==='legacy'?[]:['projects.v1'],workspaceProjects:call.hostId==='legacy'?undefined:structuredClone(catalog),runs:[{id:'chat',title:'Remote chat',workspaceId:'same',projectId:'general',createdAt:'2026-10-18T02:00:00Z'}]};
    if(call.method==='tabs.get')return {revision:3,tabs:call.args.id==='general'?structuredClone(tabs):[]};
    throw Error('Unexpected owner command '+call.method);
   }};
@@ -34,7 +33,24 @@ try{
  });
  await page.locator('[data-preview-workspace="same"]').waitFor();assert.equal(await page.locator('.preview-tree-computer').count(),0);
  await page.locator('[data-preview-workspace-expand="same"]').click();await page.locator('[data-preview-expand="general"]').click();await page.getByText('Local chat',{exact:true}).waitFor();
- await page.locator('[data-preview-other-computers]').click();await page.locator('[data-preview-computer-expand="remote"]').waitFor();await page.locator('[data-preview-computer-expand="remote"]').click();await page.locator('[data-preview-workspace-expand="remote:same"]').click();await page.locator('[data-preview-expand="remote:general"]').click();
+ const otherComputers=page.getByRole('button',{name:'Expand Other Computers'});
+ await otherComputers.getByText('Other Computers',{exact:true}).click();
+ const expandedComputers=page.getByRole('button',{name:'Collapse Other Computers'});
+ assert.equal(await expandedComputers.getAttribute('aria-expanded'),'true');
+ await expandedComputers.locator('.preview-computer-chevron').click();
+ assert.equal(await otherComputers.getAttribute('aria-expanded'),'false');
+ await otherComputers.press('Enter');
+ assert.equal(await expandedComputers.getAttribute('aria-expanded'),'true');
+ const remoteComputer=page.locator('[data-preview-computer-expand="remote"]');
+ await remoteComputer.getByText('Remote computer',{exact:true}).click();
+ assert.equal(await remoteComputer.getAttribute('aria-expanded'),'true');
+ await page.getByText('Remote workspace',{exact:true}).waitFor();
+ await remoteComputer.locator('.preview-computer-chevron').click();
+ assert.equal(await remoteComputer.getAttribute('aria-expanded'),'false');
+ await remoteComputer.focus();
+ await page.keyboard.press('Enter');
+ assert.equal(await remoteComputer.getAttribute('aria-expanded'),'true');
+ await page.locator('[data-preview-workspace-expand="remote:same"]').click();await page.locator('[data-preview-expand="remote:general"]').click();
  await page.getByText('Owner terminal',{exact:true}).waitFor();await page.getByText('Owner document',{exact:true}).waitFor();await page.getByText('Owner browser',{exact:true}).waitFor();await page.getByText('Remote chat',{exact:true}).waitFor();
  assert.equal(await page.locator('[data-preview-project-count="general"]').innerText(),'1');assert.equal(await page.locator('[data-preview-project-count="remote:general"]').innerText(),'4');
  await page.locator('[data-preview-chat="remote:chat"]').click();assert.equal(await page.evaluate(()=>fixture.state.tabs.find(tab=>tab.id===fixture.state.tab).parentId),'project:remote:general');assert.equal(await page.evaluate(()=>fixture.executionDestination),'local-host');
@@ -51,5 +67,5 @@ try{
  await page.evaluate(()=>{const nav=document.querySelector('nav');nav.style.cssText='height:70px;max-height:70px;overflow:auto';nav.insertAdjacentHTML('beforeend','<div style="height:1000px"></div>');fixture.scrollNav=nav;fixture.scrollWrites=0;const original=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(this===sessionStorage&&key==='proteus.preview.sidebar.v2')fixture.scrollWrites++;return original.call(this,key,value);};nav.scrollTop=120;for(let i=0;i<30;i++)nav.dispatchEvent(new Event('scroll'));});
  assert.equal(await page.evaluate(()=>fixture.scrollWrites),0);await page.waitForTimeout(300);assert.equal(await page.evaluate(()=>fixture.scrollWrites),1);assert.equal(await page.evaluate(()=>fixture.scrollNav.isConnected),true);
  await page.evaluate(()=>{fixture.scrollNav.scrollTop=180;fixture.scrollNav.dispatchEvent(new Event('scroll'));window.dispatchEvent(new Event('pagehide'));});assert.equal(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('proteus.preview.sidebar.v2')).scroll),180);
- assert.equal(await page.locator('#error').innerText(),'');assert.deepEqual(errors,[]);assert.ok((await page.evaluate(()=>fixture.calls)).every(call=>call.syncScope||['context.get','sync','tabs.get'].includes(call.method)));console.log(JSON.stringify({passed:true,groups:9,scope:'synthetic desktop Other Computers tree and owner navigation'}));
+ assert.equal(await page.locator('#error').innerText(),'');assert.deepEqual(errors,[]);assert.ok((await page.evaluate(()=>fixture.calls)).every(call=>call.syncScope||call.action==='workspace-snapshot'||call.method==='tabs.get'));console.log(JSON.stringify({passed:true,groups:9,scope:'synthetic desktop Other Computers tree and owner navigation'}));
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}

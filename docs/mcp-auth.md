@@ -49,9 +49,11 @@ synthetic tests. The proposal below retains these requirements rather than claim
 Claude chats can refresh connection status for their captured MCP selections. Proteus starts a
 separate, tool-free Claude Code status process with only those servers in a private `0600` config
 file and `--strict-mcp-config`; it does not inherit other user/project MCP definitions. The status
-view distinguishes connected, pending, failed, and needs-auth. A Claude turn waits for its selected
-connections to become connected and stops before sending chat content when a server fails or needs
-sign-in. Tool permission requests still pass through Proteus for each operation.
+view distinguishes connected, pending, failed, and needs-auth. A Claude turn can proceed with
+available servers while Proteus identifies the selected servers that failed or need sign-in.
+Proteus still verifies the provider's permission hook and checks each tool operation.
+
+Typing `/mcp` in a Proteus Claude chat does not open Claude Code’s interactive MCP menu. If the turn starts, the composer submits that text as a prompt. The `/mcp auth <server>` composer shortcut described below applies to Copilot.
 
 Claude MCP sign-in is not offered inside Proteus yet. The installed CLI documents `claude mcp login
 <name>`, but its help does not establish that Proteus can bind that command to an isolated selected

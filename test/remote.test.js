@@ -14,6 +14,7 @@ import { atomicJSON } from '../src/shared/files.js';
 import { seal, unseal, secret } from '../src/services/remote/remote-crypto.js';
 import { RemoteClient, until } from './remote-client.mjs';
 import { hostPlatformMetadata } from '../src/shared/host-platform.js';
+import { cleanupStack } from './helpers/cleanup.js';
 
 async function fixture(t, providers) {
   const home = privateTemporaryDirectory(path.join(fs.realpathSync(os.tmpdir()), 'proteus-remote-')); const workspace = path.join(home, 'workspace'); fs.mkdirSync(workspace);
@@ -55,6 +56,36 @@ test('Scratchpad device sharing is opt-in, checked on every read and save, and r
  app.remote.config.devices.push({id:'synthetic-ask',scope:'mnemosyne.ask'});
  assert.throws(()=>app.remote.setScratchpadAccess('synthetic-ask',true),/ordinary paired/);
  assert.throws(()=>app.remote.requireCommandGrants({device:{id:'synthetic-ask',scope:'mnemosyne.ask'}},'scratchpad.command',{action:'list'}),/limited to Life Ask/);
+});
+test('a paired device can fetch only granted, current, visible project browser previews',async t=>{
+  const {app,connect}=await fixture(t);
+  const project=app.workspaceProjects.projectFor({}).id;
+  const url='https://example.test/preview';
+  const rows=[
+    {id:'visible',type:'browser',url,title:'Visible tab'},
+    {id:'hidden',type:'browser',url,title:'Hidden tab',hidden:true},
+    {id:'terminal:private',type:'terminal',terminalId:'private',title:'Terminal'}
+  ];
+  app.contentTabs.mutate({scope:'project',id:project,expectedRevision:0,operations:rows.map(tab=>({action:'open',tab}))});
+  const reads=[];
+  app.projectTabThumbnail=async tab=>{
+    reads.push(tab);
+    return {...tab,thumbnail:'data:image/jpeg;base64,/9j/2Q=='};
+  };
+  const client=await connect();
+  const args={id:project,tabIds:[...rows.map(row=>row.id),'other-project-tab']};
+  assert.deepEqual(await client.request('tabs.project-previews',args),{allowed:false,items:[]});
+  assert.deepEqual(reads,[]);
+  app.remote.setProjectTabPreviewAccess(client.device.id,true);
+  assert.deepEqual((await client.request('tabs.project-previews',args)).items.map(tab=>tab.id),['visible']);
+  assert.deepEqual(reads,[{id:'visible',profileId:'default',url}]);
+  await assert.rejects(client.request('tabs.project-previews',{...args,tabIds:Array(9).fill('visible')}),/up to eight/);
+  await assert.rejects(client.request('tabs.project-previews',{...args,id:'other-project'}),/Project is unavailable/);
+  app.projectTabThumbnail=async tab=>{
+    app.remote.setProjectTabPreviewAccess(client.device.id,false);
+    return {...tab,thumbnail:'data:image/jpeg;base64,/9j/2Q=='};
+  };
+  assert.deepEqual(await client.request('tabs.project-previews',args),{allowed:false,items:[]});
 });
 test('remote desktop setup requires current management access and captures destination defaults', async t => {
   const model = {id: 'setup-fixture', controls: {reasoningEfforts: ['high'], contextTiers: [{id: 'default'}], serviceTiers: []}};
@@ -142,11 +173,18 @@ test('logs expose bounded summary pages and complete redacted details through lo
   const localDetail=await fetch(app.origin+'/api/logs?id='+target,{headers:{Authorization:`Bearer ${app.token}`}});assert.deepEqual(await localDetail.json(),detail);
 });
 test('failed legacy log migration preserves source and still releases the runner and listener on shutdown',async t=>{
-  const folder=privateTemporaryDirectory(path.join(fs.realpathSync(os.tmpdir()),'proteus-log-recovery-'));t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+  const folder=privateTemporaryDirectory(path.join(fs.realpathSync(os.tmpdir()),'proteus-log-recovery-'));
+  const cleanup=cleanupStack(t);
+  cleanup(()=>fs.rmSync(folder,{recursive:true,force:true}));
   const original=JSON.stringify({version:1,logs:[{}],notifications:[],outbox:[],preferences:{custom:'preserved'}});fs.writeFileSync(path.join(folder,'activity.json'),original);
-  const app=await startServer({home:folder,port:0,timers:false});await assert.rejects(app.activity.logs());
-  await assert.rejects(app.close());assert.equal(fs.existsSync(path.join(folder,'connection.json')),false);assert.equal(fs.readFileSync(path.join(folder,'activity.legacy.json'),'utf8'),original);
-  const restarted=await startServer({home:folder,port:0,timers:false});await assert.rejects(restarted.close());
+  const app=await startServer({home:folder,port:0,timers:false});
+  let closing;
+  const close=()=>closing??=app.close();
+  cleanup(()=>close().catch(()=>{}));
+  const invalidLog=/Saved activity log entry 1 is invalid/;
+  await assert.rejects(app.activity.logs(),invalidLog);
+  await assert.rejects(close(),invalidLog);assert.equal(fs.existsSync(path.join(folder,'connection.json')),false);assert.equal(fs.readFileSync(path.join(folder,'activity.legacy.json'),'utf8'),original);
+  const restarted=await startServer({home:folder,port:0,timers:false});await assert.rejects(restarted.close(),invalidLog);
 });
 test('history settings expose owner catalogs, preserve receipts, and never grant viewer pairings',async t=>{
   const {app,connect}=await fixture(t),viewer=await connect();

@@ -40,6 +40,10 @@ try {
   });
   await page.locator('[data-page="engine"]').click();
   await page.locator('[data-engine-section="connections"]').click();
+  await page.getByRole('button', {name:'Open account setup'}).click();
+  await page.getByRole('button', {name:'Sign in for relay access'}).waitFor();
+  assert.equal(await page.getByLabel('Enable Life').isChecked(), false);
+  await page.locator('[data-engine-section="connections"]').click();
   const code = page.locator('#peer-code'), pair = page.locator('#remote-pair');
   await code.waitFor();
   assert.equal(await pair.isDisabled(), true);

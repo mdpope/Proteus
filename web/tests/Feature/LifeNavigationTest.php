@@ -24,7 +24,7 @@ class LifeNavigationTest extends TestCase
         $document = new \DOMDocument;
         @$document->loadHTML($response->getContent());
         $xpath = new \DOMXPath($document);
-        $expected = ['Overview', 'Ask', 'Smart Home', 'Nutrition', 'Garage', 'Fuel & mileage', 'Capture inbox', 'New capture', 'Account', 'Connections'];
+        $expected = ['Overview', 'Features', 'Ask', 'Smart Home', 'Nutrition', 'Garage', 'Fuel & mileage', 'Capture inbox', 'New capture', 'Account', 'Connections'];
         foreach (['//div[@data-feature="life"]//div[contains(@class,"shell-subitems")]/a', '//nav[@aria-label="Life sections"]/a'] as $selector) {
             $links = $xpath->query($selector);
             $this->assertSame($expected, array_map(fn ($link) => trim($link->textContent), iterator_to_array($links)));

@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 
-export const scratchActions = ['list', 'read', 'create', 'update', 'rename', 'move', 'delete', 'sync'];
+export const scratchActions = ['list', 'read', 'create', 'update', 'rename', 'move', 'delete', 'restore', 'sync'];
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const pending = new WeakMap();
 

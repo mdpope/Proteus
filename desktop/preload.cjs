@@ -1,5 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron');
 const windowId=process.argv.find(value=>value.startsWith('--proteus-window-id='))?.slice(20)||'main';
+// Chromium does not open the native editing menu for Shift+F10 on every
+// desktop. Leave tree/site shortcuts alone and route only real editor keys.
+window.addEventListener('keydown',event=>{
+ if(!event.isTrusted||event.metaKey||event.ctrlKey||event.altKey||!(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey))return;
+ const el=event.target,editable=el instanceof HTMLTextAreaElement||el instanceof HTMLInputElement&&['text','search','email','url','tel','password'].includes(el.type)||el?.isContentEditable;
+ if(!editable||el.disabled)return;event.preventDefault();event.stopPropagation();void ipcRenderer.invoke('proteus:keyboard-edit-context-menu').catch(()=>{});
+},true);
 contextBridge.exposeInMainWorld('desktop', {
   platform:process.platform,
   windowChrome:value=>ipcRenderer.invoke('proteus:window-chrome',value),
@@ -12,11 +19,16 @@ contextBridge.exposeInMainWorld('desktop', {
   onNotificationPanel:handler=>{const listener=(_event,value)=>handler(value);ipcRenderer.on('proteus:notification-panel-action',listener);return()=>ipcRenderer.removeListener('proteus:notification-panel-action',listener);},
   notice:value=>ipcRenderer.invoke('proteus:notice',value),
   browserNotification:value=>ipcRenderer.invoke('proteus:browser-notification',value),
+  instantMessageNotification:value=>ipcRenderer.invoke('proteus:instant-message-notification',value),
+  onInstantMessageOpen:handler=>{const listener=(_event,value)=>handler(value);ipcRenderer.on('proteus:instant-message-open',listener);return()=>ipcRenderer.removeListener('proteus:instant-message-open',listener);},
+  instantMessageRelay:value=>ipcRenderer.invoke('proteus:instant-message-relay',value),
+  onInstantMessageRelay:handler=>{const listener=(_event,value)=>handler(value);ipcRenderer.on('proteus:instant-message-relay-event',listener);return()=>ipcRenderer.removeListener('proteus:instant-message-relay-event',listener);},
   onNotificationReset:handler=>ipcRenderer.on('proteus:notification-reset',()=>handler()),
   onLiveNotification:handler=>{const listener=(_event,value)=>handler(value);ipcRenderer.on('proteus:notification-live',listener);return()=>ipcRenderer.removeListener('proteus:notification-live',listener);},
   onNoticeAction:handler=>{const listener=(_event,value)=>handler(value);ipcRenderer.on('proteus:notice-action',listener);return()=>ipcRenderer.removeListener('proteus:notice-action',listener);},
   defaultBrowser:()=>ipcRenderer.invoke('proteus:default-browser'),
   linkRouting:value=>ipcRenderer.invoke('proteus:link-routing',value),
+  projectActivity:value=>ipcRenderer.invoke('proteus:project-activity',value),
   openLink:value=>ipcRenderer.invoke('proteus:open-link',value),
   openExternal:value=>ipcRenderer.invoke('proteus:open-external',value),
   onCloseTool:handler=>{const listener=(_event,id)=>handler(id);ipcRenderer.on('proteus:close-tool',listener);return()=>ipcRenderer.removeListener('proteus:close-tool',listener);},

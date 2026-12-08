@@ -14,6 +14,9 @@ import './shell.js';
 import './life-reminders.js';
 import './life-home.js';
 import './life-overview.js';
+if (document.querySelector('#instant-messages, #enable-instant-messages') || document.querySelector('[data-shell-nav="instant-messages"]')) {
+    void import('./instant-messages.js').then(module => module.setupWebMessenger());
+}
 import './life-result.js';
 import { Passkeys } from '@laravel/passkeys';
 const status = document.querySelector('#client-status');

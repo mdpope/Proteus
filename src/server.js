@@ -139,6 +139,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   const styleNonce=randomBytes(24).toString('base64');
   async function sendHumanMessage(draftRevision,...args){const result=await engine.send(...args);await service.sharedDrafts?.clearSent({kind:'reply',id:args[0]},args[1],draftRevision).catch(()=>{});return result;}
   const previewCodexHome = desktopPreview ? desktopPreviewCodexHome(home, desktopPreview.codexHome) : null;
+  const previewRemoteDesktop = desktopPreview?.remoteDesktopViewer === true;
   // Validate the access boundary before starting workers, providers or network owners.
   const computerAccess=new ComputerAccess(home);
   const unlock = lock(home);
@@ -158,7 +159,16 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   const claudeSetupToken = new ClaudeSetupToken(home,{enabled:process.platform==='darwin'&&!!browser&&!desktopPreview});
   const claude = new SessionProvider(() => new ClaudeProvider({setupToken:claudeSetupToken}, { browser, context }));
   const omi = new OmiIntegration(home);
-  const life = new LifeStore(home, {...lifeOptions, openExternal:lifeOptions.openExternal||openExternal, onChange: () => queueMicrotask(() => notify())});
+  let relayAccountSession;
+  const life = new LifeStore(home, {...lifeOptions, openExternal:lifeOptions.openExternal||openExternal, onChange: () => queueMicrotask(() => {
+    const session = life.api.identity()?.sessionId || null;
+    if (session !== relayAccountSession) {
+      relayAccountSession = session;
+      void remote?.accountChanged().catch(() => {});
+      service.peers?.relayAccountChanged();
+    }
+    notify();
+  })});
   const account = new AppAccount(life);
   const browserProfiles=new BrowserProfiles(home,account);
   const activity = new ActivityStore(home, { identity: () => life.api.identity(), publish: (item, identity, kind='notifications') => account.request({ path:'/'+kind, method:'POST', body:item, identity }) });
@@ -217,7 +227,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   const integrations=new IntegrationHealth(home,{engine,context,onChange:()=>{notify();remote?.changed();}});
   for(const adapter of Object.values(adapters)){adapter.integrations=integrations;adapter.onIdle=()=>queueMicrotask(()=>engine.drain());}
   engine.on('change',(run,change)=>{if(change?.stream&&!change.activity)return;try{integrations.capture(run);}catch(error){activity.log('warning','integrations.storage','Connection health could not be saved.',{error});}});
-  const providerAuth = new ProviderAuthManager({adapters,settings,openExternal,activeTurn:providerId=>providerId==='claude'&&!!claude.metadata.quotaPending||[...engine.running.values(),...engine.backgroundRuns.values()].filter(Boolean).some(slot=>engine.getRun(slot.id).schedule.provider===providerId),onTerminal:()=>queueMicrotask(()=>engine.drain())});
+  const providerAuth = new ProviderAuthManager({adapters,settings,openExternal,activeTurn:providerId=>providerId==='claude'&&!!claude.metadata.quotaPending||[...engine.running.values(),...engine.backgroundRuns.values()].filter(Boolean).some(slot=>engine.getRun(slot.id).schedule.provider===providerId),onTerminal:providerId=>queueMicrotask(()=>{if(providerId==='claude'){usage.invalidate('claude',{drop:true});notify();}void engine.drain();})});
   engine.providerAuthHold=providerId=>providerAuth.isActive(providerId)||(providerId==='deepseek'&&deepSeekConnectionChanging)||(!adapters[providerId]?.sessions&&integrations.pending.has(providerId));
   const usage = new ProviderUsageCache(Object.fromEntries(Object.entries(adapters).filter(([id]) => ['copilot', 'codex', 'claude'].includes(id))));
   usage.setActive(false);
@@ -406,7 +416,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       if (req.headers.host !== new URL(origin).host) return json(403, { error: 'Invalid host.' });
       res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'nonce-"+styleNonce+"'; img-src 'self' data: blob: https: http:; connect-src 'self' https://api.dictionaryapi.dev; frame-src 'self' data: blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
+      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'nonce-"+styleNonce+"'; img-src 'self' data: blob: https: http:; connect-src 'self' https://api.dictionaryapi.dev https://api.giphy.com; frame-src 'self' data: blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
       const url = new URL(req.url, origin);
       if (url.pathname === '/' && url.searchParams.get('token') === token) {
         res.setHeader('Set-Cookie', `proteus=${token}; HttpOnly; SameSite=Strict; Path=/`);
@@ -441,7 +451,9 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
         if (value.action === 'revoke') return json(200, remote.revoke(value.id));
         if (value.action === 'resource-access') return json(200, remote.setResourceAccess(value.id, value.enabled));
         if (value.action === 'browser-access') return json(200, remote.setBrowserAccess(value.id, value.enabled));
+        if (value.action === 'project-tab-preview-access') return json(200, remote.setProjectTabPreviewAccess(value.id, value.enabled));
         if (value.action === 'update-review-access') return json(200,remote.setReleaseAccess(value.id,value.enabled,'updateReviewAccess'));
+        if (value.action === 'managed-update-access') return json(200,remote.setReleaseAccess(value.id,value.enabled,'managedUpdateAccess'));
         if (value.action === 'release-access') return json(200, remote.setReleaseAccess(value.id,value.enabled));
         if (value.action === 'terminal-access') return json(200, remote.setTerminalAccess(value.id,value.enabled));
         if (value.action === 'workspace-file-access') return json(200, remote.setWorkspaceFileAccess(value.id,value.workspaceIds,value.writeWorkspaceIds));
@@ -545,7 +557,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
         return {
         hostName:remote.info().label,hostId:remote.info().hostId,computerAccess:service.computerAccess.get(),
         workspaceProjects,
-        ...(desktopPreview?{desktopPreview:{...workspaceProjects,designDemo:!!designReminders}}:{}),
+        ...(desktopPreview?{desktopPreview:{...workspaceProjects,designDemo:!!designReminders,remoteDesktopViewer:previewRemoteDesktop}}:{}),
         attention:service.desktopAttention(),updates:service.updates?.status()||null,
         schedules, runs: runs.map(run => url.searchParams.has('summaries') ? {...runSummary(run),...workspaceProjects.memberships[run.id],trigger:run.trigger,usage:run.usage,schedule:{id:run.schedule.id,name:run.schedule.name,provider:run.schedule.provider,model:run.schedule.model,workspace:run.schedule.workspace}} : ({ ...withoutDeepSeekHistory(run), ...workspaceProjects.memberships[run.id], storage: storagePaths(home, run) })), providerSteeringMediaTypes:Object.fromEntries(Object.entries(engine.providers).map(([id,provider])=>[id,provider.acceptedSteeringMediaTypes||[]])),providerSteering:Object.fromEntries(Object.entries(engine.providers).map(([id,provider])=>[id,typeof provider.steer==='function'])),providerStatus: catalog.value, providerStatuses: providerStatuses(),questionAttachmentMediaTypes:Object.fromEntries(Object.keys(adapters).map(id=>[id,questionAttachmentMediaTypes.filter(type=>adapters[id]?.acceptedMediaTypes?.includes(type))])),attachmentMediaTypes:Object.fromEntries(Object.keys(adapters).map(id=>[id,adapters[id]?.acceptedMediaTypes||[]])),mcpStatusProviders:Object.keys(adapters).filter(id=>typeof adapters[id]?.mcpStatus==='function'),mcpLoginProviders:['copilot','codex','claude'].filter(id=>typeof adapters[id]?.mcpLogin==='function'),
         permissions: engine.permissions.get(),
@@ -607,6 +619,11 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       if(url.pathname==='/api/life/ask'&&req.method==='POST'){const value=await body(req);return json(200,await service.lifeAskHost.save(value.settings,value.expectedRevision));}
       if (['/api/life/backup-verify','/api/life/setup-plan','/api/life/setup-apply'].includes(url.pathname)) return json(410, {error:'Life now connects through the website API. Sign in from Setup; database administration is not available here.'});
       if (url.pathname === '/api/life/data' && req.method === 'POST') { const value = await body(req); return json(200, await life.data(value.section, value.query || {})); }
+      if (url.pathname === '/api/life/instant-messages' && req.method === 'POST') { const value=await body(req);return json(200,await life.instantMessages(value.command,value.input||{},value.identity)); }
+      if (url.pathname === '/api/life/remote-desktop' && req.method === 'POST') {
+        if (!service.getRemoteDesktopSettings) return json(404,{error:'Remote Desktop settings belong to the owning desktop.'});
+        return json(200,await (await service.getRemoteDesktopSettings()).handle(await body(req)));
+      }
       if (url.pathname === '/api/life/action' && req.method === 'POST') {
         const value=await body(req,30*1024*1024),input=value.input||{};
         if(['reminders.import.preview','reminders.import.apply'].includes(value.action)){
@@ -630,9 +647,9 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       }
       if (url.pathname.startsWith('/api/workspace-explorer/') && req.method === 'POST') {
         const action=url.pathname.split('/').at(-1),value=await body(req,['paste','import-image'].includes(action)?PASTED_ASSET_REQUEST_LIMIT:undefined);
-        if(!['roots','browse','preview','mutate','resolve-link','save','paste','import-image'].includes(action))throw Error('Unknown file browser action.');
+        if(!['roots','browse','preview','read-copy','mutate','resolve-link','save','paste','import-image'].includes(action))throw Error('Unknown file browser action.');
         const controller=new AbortController();res.once('close',()=>controller.abort());
-        return json(200,await workspaceExplorer[{'resolve-link':'resolveLink','import-image':'importImage',preview:'documentPreview'}[action]||action](value,{signal:controller.signal}));
+        return json(200,await workspaceExplorer[{'resolve-link':'resolveLink','import-image':'importImage','read-copy':'readCopy',preview:'documentPreview'}[action]||action](value,{signal:controller.signal}));
       }
       if (url.pathname === '/api/workspace-files/roots' && req.method === 'GET') return json(200, workspaceFiles.roots());
       if (url.pathname === '/api/workspace-files/list' && req.method === 'POST') return json(200, workspaceFiles.list(await body(req)));
@@ -651,7 +668,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
         for(const [provider,options] of Object.entries(value.settings?.internetSearches||{})){
           if(JSON.stringify(old.internetSearches?.[provider])===JSON.stringify(options))continue;
           const metadata=await catalogs[provider]?.get(),model=metadata?.models?.find(m=>m.id===options.model);
-          if(!model||metadata.stale||metadata.error)throw new Error('Refresh the Internet Search provider catalog before saving defaults.');
+          if(!model||metadata.stale||metadata.error)throw new Error('Refresh the '+provider+' model catalog before saving its Internet Search defaults.');
           validateModelOptions(options,model);
         }
         const saved = settings.save(value.settings, value.expectedRevision);
@@ -1033,7 +1050,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
       }
       if (url.pathname === '/api/provider-auth' && req.method === 'POST') {
         const value=await body(req);
-        if(value.providerId==='claude'&&value.action==='setup-status')return json(200,claudeSetupToken.status());
+        if(value.providerId==='claude'&&value.action==='setup-status')return json(200,await claudeSetupToken.credentialStatus());
         if(value.providerId==='claude'&&value.action==='status'&&claudeSetupToken.status().mode==='setup-token'){
           const status=await catalogs.claude.get();
           return json(200,{providerId:'claude',state:status.available&&!status.error?'connected':'failed'});
@@ -1041,13 +1058,17 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
         if(value.providerId==='claude'&&value.action==='setup-select'){
           const checkIdle=()=>{if(providerAuth.isActive('claude')||claude.sessions.size||claude.metadata.quotaPending||[...engine.running.values(),...engine.backgroundRuns.values()].some(slot=>slot&&engine.getRun(slot.id).schedule.provider==='claude'))throw Error('Wait for active Claude work to finish before changing authentication.');};
           checkIdle();
-          if(value.mode==='setup-token'){
-            await claudeSetupToken.checkRuntime(claude.options.command||claudeExecutable());
-            await claudeSetupToken.read();
-          }
           await catalogs.claude.pending;
           checkIdle();
+          if(value.mode==='setup-token'){
+            const setupTokenProbe=await claudeSetupToken.probeEnvironment(claude.options.command||claudeExecutable());
+            checkIdle();
+            const verified=await claude.status({setupTokenProbe});
+            if(!verified.available||verified.error)throw Error('Claude could not verify the saved setup token. The selected sign-in remains active.');
+          }
+          checkIdle();
           const saved=claudeSetupToken.select(value.mode);
+          usage.invalidate('claude',{drop:true});
           const status=await catalogs.claude.get(true);notify();
           return json(200,{...saved,connection:{providerId:'claude',state:status.available&&!status.error?'connected':status.authenticationRequired?'idle':'failed'},error:status.authenticationRequired?null:status.error||null});
         }
@@ -1093,6 +1114,7 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   const timer = timers ? setInterval(() => { void performanceDiagnostics.measure('scheduler.tick', () => engine.tick()).catch(error => engine.emit('scheduler-error', { error: error.message, at: new Date().toISOString() })); }, 1000) : null;
   const service = { readChatAttachment, mnemosyne:new MnemosyneOperations({omi,engine}), desktopControl,workspaceProjects:preview, designDemo:!!designReminders, desktopPreview:desktopPreview?preview:null, performanceDiagnostics, notify, desktopAttention:()=>[...(service.browserAttention?.()||[]),...remote.documents.list().filter(item=>!item.approvedAt).map(item=>({expiresAt:item.expiresAt,id:'document:'+item.requestId,kind:'document',title:item.deviceName+' requests '+item.title,requestId:item.requestId,path:item.path,at:new Date(Date.parse(item.expiresAt)-600000).toISOString()})),...service.attention()], attention:()=>[...integrations.consumers().filter(item=>['needs-auth','failed'].includes(item.connection)).map(item=>({id:'integration:'+item.id,kind:'connection',title:(item.profile.label||item.server)+' needs attention',section:'integrations',at:item.checkedAt})),...activity.notifications().items.filter(item=>!item.readAt&&!item.resolvedAt).map(activityAttentionItem)], browserProfiles, integrations, engine, settings, context, standup, omi, life, account, activity, workspaceFiles, workspaceExplorer, attachments, buildChatSchedule, usage, catalog, catalogs, origin, token, home, url: `${origin}/?token=${token}`, async close() {
     await service.lifeAskHost?.close();
+    await service.remoteDesktopAgent?.stop({remember:false}).catch(()=>{});
     clearInterval(managedTimer);lifeOptions.powerMonitor?.removeListener?.('resume',managedWake);await service.managedConnections?.close();
     await stateProjection.close();await service.updates?.close();await service.scheduleControl?.close();await service.chatControl?.close();await desktopControl?.close();
     activity.log('info','app.stopping','Proteus is shutting down.');clearInterval(integrationTimer);await integrations.close(); if(activityTimer)clearInterval(activityTimer); if (timer) clearInterval(timer); if (catalogTimer) clearInterval(catalogTimer); await Promise.all(Object.values(catalogs).map(c => c.pending)); await providerAuth.close(); await service.sharedInference.close(); await remote.close(); let engineCloseError; try { await engine.close(); } catch (error) { engineCloseError=error; } await attachments.close(); await copilot.close(); await codex.close(); await claude.close(); await life.close?.(); await service.browserHistory?.close(); await service.sharedDrafts?.close(); let activityCloseError; try { await activity.close(); } catch (error) { activityCloseError=error; }
@@ -1107,12 +1129,20 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
     if (engineCloseError) throw engineCloseError;
     if (activityCloseError) throw activityCloseError;
   } };
+  service.claudeSetupToken=claudeSetupToken;
   service.attentionStore=new AttentionStore(service);
   service.scratchpad=scratchpad;
   const rawAttention=service.attention,rawDesktopAttention=service.desktopAttention;
   service.attention=()=>service.attentionStore.visible(rawAttention());
   service.desktopAttention=()=>service.attentionStore.visible(rawDesktopAttention());
   service.computerAccess=computerAccess;computerAccess.on('change',()=>{service.notify();service.remote?.changed();});
+  if(browser&&(!desktopPreview||previewRemoteDesktop)&&lifeOptions.client==='desktop')service.getRemoteDesktopSettings=async()=>{
+    if(!service.remoteDesktopSettings){
+      const {RemoteDesktopSettings}=await import('./services/life/remote-desktop.js');
+      service.remoteDesktopSettings??=new RemoteDesktopSettings({life,home,storage:lifeOptions.managedSafeStorage??lifeOptions.safeStorage,installation:()=>service.remote?.identity(),agent:previewRemoteDesktop?null:service.remoteDesktopAgent,viewerOnly:previewRemoteDesktop});
+    }
+    return service.remoteDesktopSettings;
+  };
   service.browserHistory=new BrowserHistory(home,{hostId:()=>service.remote?.identity().hostId});
   service.contentTabs=new ContentTabs(home,{history:service.browserHistory,profiles:()=>browserProfiles.list().items,onChange:result=>{const metadata={scope:result.scope,id:result.id,revision:result.revision};for(const client of eventClients)client.write('event: content-tabs\ndata: '+JSON.stringify(metadata)+'\n\n');notify();remote?.broadcast('tabs',metadata,result.scope==='chat'?result.id:undefined);}});
   service.startSharedSetup=sharedSetupStarts(service);
@@ -1143,7 +1173,8 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   sharedInference=service.sharedInference=new SharedInference(service);
   // Ask is opt-in and captures its Life account/host; changing accounts never retargets it.
   service.lifeAsk=new LifeAskStore(home,{identity:()=>life.api.identity(),hostId:()=>remote?.identity().hostId,hostName:()=>remote?.identity().label||'',enabled:()=>service.lifeAskHost?.enabled()===true,onAdmitted:()=>service.lifeAskHost?.wake()});
-  remote = service.remote = new RemoteHost(service); activity.attach(engine,()=>remote.identity().hostId,()=>remote.identity().label); activity.log('info','app.started','Proteus started.'); await remote.start();
+  remote = service.remote = new RemoteHost(service); activity.attach(engine,()=>remote.identity().hostId,()=>remote.identity().label); activity.log('info','app.started','Proteus started.');
+  await remote.start(); relayAccountSession = life.api.identity()?.sessionId || null;
   service.lifeAskHost=new LifeAskHost(service,{timers});
   service.managedConnections=new ManagedConnectionOwner(service,{storage:lifeOptions.managedSafeStorage??lifeOptions.safeStorage,openExternal});
   integrations.managed=service.managedConnections;for(const adapter of Object.values(adapters))adapter.managedConnections=service.managedConnections.manager;
@@ -1159,6 +1190,14 @@ export async function startServer({ home = defaultHome(), port = 4317, providers
   const catalogTimer = timers ? setInterval(refreshCatalog, 60_000) : null;
   if (timers) { performanceDiagnostics.start(); void refreshCatalog(); }
   if (life.get().enabled && life.get().configured) void life.refresh().then(notify).catch(() => notify());
+  service.claudeSetupTask=()=>claudeSetupToken.setupTask(claude.options.command||claudeExecutable());
+  // The Remote Desktop companion exists only on an owning desktop and starts
+  // only if the owner left it enabled with an installed, enrolled agent.
+  if(browser&&!desktopPreview&&lifeOptions.client==='desktop'&&timers){
+    const {RemoteDesktopAgent}=await import('./services/life/remote-desktop-agent.js');
+    service.remoteDesktopAgent=new RemoteDesktopAgent(home);
+    service.remoteDesktopAgent.resume();
+  }
   return service;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -21,6 +21,9 @@ saved output and enter input using that shell's OS permissions. Turning it off b
 read/input. Grants do not survive exit, close, app restart or tmux reattachment; tab moves do not
 grant access. The button remains available while the user works in other tabs.
 
+When a user asks for a shell tab, the approved `create` opens its terminal in the current project,
+workspace or chat. Confirm the returned tab placement before starting the requested process.
+
 `proteus_terminal` provides metadata inventory, bounded snapshots and exact input on the owning
 desktop. Pass the returned `cursor` on the next snapshot to read new output. A snapshot reads up to
 8,192 characters by default and reports a gap if it has to skip older scrollback. Use the approved
@@ -42,12 +45,19 @@ The separate human desktop IPC controls local creation, lifecycle, and sharing.
 On the owning desktop, open **Engine Room → Computer Connections → Paired devices** and turn on
 **Use terminal sessions** for the intended device. The grant lets that device view live terminal
 output, enter commands with the owner’s OS permissions, and open shells using the owner’s
-configured profiles. Agent sharing still uses the individual terminal’s robot button.
+configured profiles. On the owning desktop, use the individual terminal’s robot button to
+manage agent sharing. The paired view lights its robot when the owner has shared that shell
+and updates it when the owner revokes access.
 
 On the paired desktop, open **New Tab → Terminal** and choose the owner in **Computer**.
 Choose a live session or select a profile and starting folder for a new shell. Closing the
 remote view leaves the shell running on its owner. Type `exit` to end the shell. Turning off
 the device grant withdraws access to its open terminal views.
+
+On iPhone and iPad, open **New Tab → Terminal on host** on the selected computer or
+inside its workspace or project. Choose a live shell or a profile and starting folder.
+The viewer includes a touch input field, common terminal keys, and paged output history.
+After an interrupted write, inspect the shell before entering the command again.
 
 The compact header shows the profile and starting folder. Type into **Tab name** to rename
 the view immediately. A blank name uses the profile’s default tab title. The tab menu’s

@@ -43,29 +43,88 @@ export function mountReminderWorkbench(host,{read:readBase,write,linkFor=id=>'/l
  const hard=scope?.projectId?{projectId:scope.projectId}:scope?.workspaceId?{workspaceId:scope.workspaceId}:null;
  const read=args=>hard&&args.id===undefined&&args.since===undefined?readBase({...args,...hard}):readBase(args);
  const blankDraft=listId=>({title:'',notes:'',listId,workspaceId:scope?.workspaceId||null,projectId:scope?.projectId||null,dueKind:'none',dueDate:'',dueAt:null,timeZone:data.timeZone});
- let selectionVersion=0;let data=null,query={completed:'open',sort:'due',...(initialListId?{listId:initialListId}:{})},draft=null,operation=null,busy=false,disposed=false,dirty=false,loading=false;
+ let selectionVersion=0;let data=null,query={sort:'due',direction:'asc',...(initialListId?{listId:initialListId}:{})},draft=null,operation=null,busy=false,disposed=false,dirty=false,loading=false;
  let refreshAgain=false;let persistTimer,lastSnapshot,discarded=false;let statuses=new Set(['open']);
- const readPage=async()=>{
-  const groups=[...(statuses.has('open')||statuses.has('completed')?[{completed:statuses.has('open')&&statuses.has('completed')?'all':statuses.has('open')?'open':'completed',deleted:false}]:[]),...(statuses.has('deleted')?[{completed:'all',deleted:true}]:[])];
-  if(!groups.length){const base=await read({...query,page:1});return {...base,items:[],total:0};}
-  if(groups.length===1)return read({...query,...groups[0]});
-  const page=query.page||1,results=await Promise.all(groups.flatMap(group=>Array.from({length:page},(_,index)=>read({...query,...group,page:index+1}))));
-  const lists=results[0].lists||[],key=row=>query.sort==='title'?row.title:query.sort==='created'?row.createdAt:query.sort==='list'?lists.find(list=>list.id===row.listId)?.name||'':row.dueDate||row.dueAt||'9999';
-  const items=results.flatMap(result=>result.items).sort((a,b)=>String(key(a)).localeCompare(String(key(b)))||a.id.localeCompare(b.id));
-  return {...results[0],page,total:results.filter((_,index)=>index%page===0).reduce((n,result)=>n+result.total,0),items:items.slice((page-1)*100,page*100)};
- };
+ let queryRevision=0,renderedRevision=-1,listObserver,loadingMore=false,loadMoreError=false;
+ const readPage=page=>read({...query,statuses:[...statuses],page});
+ function normalizeQuery(){
+  if(!query.listId&&query.sort==='list'){query.sort='due';query.direction='asc';}
+  if(!['asc','desc'].includes(query.direction))query.direction=query.sort==='created'?'desc':'asc';
+  delete query.page;delete query.deleted;delete query.completed;
+ }
+ function changeFilter(name,value){
+  if(value)query[name]=value;else delete query[name];
+  if(name==='sort')query.direction=value==='created'?'desc':'asc';
+  void resetResults();
+ }
+ function resetResults(){
+  queryRevision++;normalizeQuery();listObserver?.disconnect();loadMoreError=false;
+  const scroller=host.querySelector('.reminder-main');if(scroller)scroller.scrollTop=0;
+  return refresh();
+ }
+ async function loadMore(){
+  if(!valid()||busy||loading||loadingMore||!data||renderedRevision!==queryRevision||(data.page||1)*100>=data.total)return;
+  const expected=queryRevision,base=data;
+  const current=()=>valid()&&queryRevision===expected&&data===base;
+  const footer=host.querySelector('[data-reminder-more]');
+  loadingMore=true;loadMoreError=false;
+  if(footer)footer.textContent='Loading reminders…';
+  try{
+   const next=await readPage((base.page||1)+1);
+   if(!current())return;
+   if(base.cursor!=null&&next.cursor!=null&&base.cursor!==next.cursor){void resetResults();return;}
+   const ids=new Set(base.items.map(row=>row.id)),added=next.items.filter(row=>!ids.has(row.id));
+   data={...next,items:[...base.items,...added]};
+   host.querySelector('.life-reminder-list')?.insertAdjacentHTML('beforeend',reminderCards(added,next.lists||[]));
+  }catch(error){
+   if(current()){
+    loadMoreError=true;
+    const retry=document.createElement('button');retry.type='button';retry.textContent='Retry loading reminders';
+    retry.onclick=()=>void loadMore();
+    footer?.replaceChildren(document.createTextNode(error.message+' '),retry);
+   }
+  }finally{
+   loadingMore=false;
+   if(valid()&&!loadMoreError&&expected===queryRevision)observeMore();
+  }
+ }
+ function observeMore(){
+  listObserver?.disconnect();
+  const footer=host.querySelector('[data-reminder-more]');
+  if(!footer)return;
+  footer.textContent=data.total+' '+(data.total===1?'reminder':'reminders');
+  if((data.page||1)*100>=data.total||loadMoreError)return;
+  listObserver=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))void loadMore();});
+  listObserver.observe(footer);
+ }
  const saveDraft=()=>{clearTimeout(persistTimer);if(!storageKey||discarded)return;try{const json=JSON.stringify({query,statuses:[...statuses],draft,operation,dirty});if(json!==lastSnapshot){localStorage.setItem(storageKey,json);lastSnapshot=json;}}catch{status('The local draft could not be preserved. Keep this tab open until saved.');}};
- if(storageKey)try{const saved=JSON.parse(localStorage.getItem(storageKey)||'null');if(saved&&(!selectedId||saved.draft?.id===selectedId)){query={...query,...saved.query};statuses=new Set(saved.statuses||[saved.query?.deleted?'deleted':saved.query?.completed==='completed'?'completed':'open']);draft=saved.draft;operation=saved.operation;dirty=saved.dirty===true;}}catch{}
+ if(storageKey)try{const saved=JSON.parse(localStorage.getItem(storageKey)||'null');if(saved&&(!selectedId||saved.draft?.id===selectedId)){query={...query,direction:saved.query?.direction||(saved.query?.sort==='created'?'desc':'asc'),...saved.query};statuses=new Set(saved.statuses||[saved.query?.deleted?'deleted':saved.query?.completed==='completed'?'completed':'open']);draft=saved.draft;operation=saved.operation;dirty=saved.dirty===true;}}catch{}
+ normalizeQuery();
  const valid=()=>!disposed&&host.isConnected&&!host.closest('[hidden]')&&isCurrent();
  const option=(v,label,selected)=>'<option value="'+escape(v)+'"'+(v===selected?' selected':'')+'>'+escape(label)+'</option>';
- const status=message=>{const node=host.querySelector('[role=status]');if(node)node.textContent=message;};
+ const status=message=>{const node=host.querySelector('.reminder-detail [role=status], [data-reminder-error]');if(node)node.textContent=message;};
  async function refresh(){
   if(!valid()||busy)return;if(loading){refreshAgain=true;return;}loading=true;
-  try{const next=await readPage();if(!valid())return;data=next;
-   if((selectedId||detailOnly&&draft?.id)&&!dirty&&!operation){const id=selectedId||draft.id;const detail=await read({id});if(!valid())return;draft={...detail.record};selectedId=null;operation=null;dirty=false;}
+  const expected=queryRevision;
+  try{
+   const limit=renderedRevision===expected?data?.page||1:1;
+   let next=await readPage(1);
+   if(!valid()||expected!==queryRevision)return;
+   for(let page=2;page<=limit&&(page-1)*100<next.total;page++){
+    const more=await readPage(page);
+    if(!valid()||expected!==queryRevision)return;
+    if(next.cursor!=null&&more.cursor!=null&&next.cursor!==more.cursor){
+     next=await readPage(1);
+     if(!valid()||expected!==queryRevision)return;
+     break;
+    }
+    next={...more,items:[...next.items,...more.items]};
+   }
+   data=next;renderedRevision=expected;loadMoreError=false;
+   if((selectedId||detailOnly&&draft?.id)&&!dirty&&!operation){const id=selectedId||draft.id;const detail=await read({id});if(!valid()||expected!==queryRevision)return;draft={...detail.record};selectedId=null;operation=null;dirty=false;}
    if(newReminder&&!draft){draft=blankDraft(data.inboxId);dirty=true;}
    draw();saveDraft();onTitle();if(draft?.id)onSelected(draft);}
-  catch(error){if(valid()){if(!host.querySelector('[role=status]'))host.innerHTML='<h2>Reminders</h2><p role="status"></p><button data-refresh>Retry</button>';status(error.message+' Your unsaved changes are retained.');host.querySelector('[data-refresh]')?.addEventListener('click',refresh);}}
+  catch(error){if(valid()&&expected===queryRevision){if(!host.querySelector('.reminder-detail [role=status], [data-reminder-error]'))host.innerHTML='<h2>Reminders</h2><p role="status" data-reminder-error></p><button data-refresh>Retry</button>';status(error.message+' Your unsaved changes are retained.');}}
   finally{loading=false;if(refreshAgain){refreshAgain=false;void refresh();}}
  }
  async function change(action,input){
@@ -82,39 +141,52 @@ export function mountReminderWorkbench(host,{read:readBase,write,linkFor=id=>'/l
   }}
   finally{busy=false;saveDraft();}
  }
+ const listName=(lists,id)=>lists.find(x=>x.id===id)?.name||'Inbox';
+ function reminderCards(rows,lists){
+  const scopeChip=r=>{if(!r.workspaceId)return '';const known=scopes(),workspace=(known.workspaces||[]).find(x=>x.id===r.workspaceId),project=r.projectId&&(known.projects||[]).find(x=>x.id===r.projectId);return '<span class="reminder-scope-badge" title="Workspace and project">'+escape([workspace?.name||'Workspace',project?.name].filter(Boolean).join(' › '))+'</span>';};
+  return rows.map(r=>{
+    const style=reminderListStyle(lists.find(x=>x.id===r.listId)),action=r.deletedAt?'restore':r.completedAt?'reopen':'complete',actionTitle={restore:'Restore',reopen:'Reopen',complete:'Complete'}[action];
+    const due=formatReminderDue(r,data.timeZone);
+    return '<article data-card="'+escape(r.id)+'" aria-current="'+(draft?.id===r.id?'true':'false')+'" class="reminder-card tone-'+style.tone+(r.completedAt?' completed':'')+'"><button class="reminder-completion" data-action="'+action+'" data-id="'+escape(r.id)+'" '+(data.readOnly?'disabled ':'')+'aria-label="'+actionTitle+'" title="'+actionTitle+' '+escape(r.title)+'"><span aria-hidden="true">'+(r.completedAt?'✓':r.deletedAt?'↶':'')+'</span></button><div class="reminder-card-content"><button class="reminder-title" data-edit="'+escape(r.id)+'" data-link-preview="'+escape(linkFor(r.id))+'">'+escape(r.title)+'</button>'+(r.notes?'<p class="reminder-notes">'+noteMarkup(r.notes)+'</p>':'')+'<div class="reminder-meta"><span class="reminder-list-badge">'+style.icon+escape(listName(lists,r.listId))+'</span>'+scopeChip(r)+'<span>'+escape(due)+'</span></div></div></article>';
+   }).join('');
+ }
  function draw(){
   if(!valid()||!data)return;
-  const lists=data.lists||[],listName=id=>lists.find(x=>x.id===id)?.name||'Inbox';
-  const scopeChip=r=>{if(!r.workspaceId)return '';const known=scopes(),workspace=(known.workspaces||[]).find(x=>x.id===r.workspaceId),project=r.projectId&&(known.projects||[]).find(x=>x.id===r.projectId);return '<span class="reminder-scope-badge" title="Workspace and project">'+escape([workspace?.name||'Workspace',project?.name].filter(Boolean).join(' › '))+'</span>';};
+  const lists=data.lists||[];
+  const scroll=host.querySelector('.reminder-main')?.scrollTop||0;
   const listButtons=()=>[{id:'',name:'All Items'},...lists].map(row=>{const style=reminderListStyle(row.id?row:null);return '<button type="button" data-reminder-list="'+escape(row.id)+'" class="reminder-list-choice tone-'+style.tone+'" aria-current="'+((query.listId||'')===row.id?'page':'false')+'"><span class="reminder-list-icon">'+style.icon+'</span><span>'+escape(row.name)+'</span></button>';}).join('');
   host.classList.add('reminders-layout');
-  host.innerHTML=('<aside class="reminder-lists"><h2>Lists</h2><nav aria-label="Reminder lists">'+listButtons()+'</nav><p class="note">One place for every next step.</p></aside><div class="reminder-main">')+'<header class="heading"><div><h2>'+escape(query.listId?listName(query.listId):'All Items')+'</h2></div><button data-refresh aria-label="Refresh reminders" title="Refresh reminders">↻</button></header>'+
+  host.innerHTML=('<aside class="reminder-lists"><h2>Lists</h2><nav aria-label="Reminder lists">'+listButtons()+'</nav><p class="note">One place for every next step.</p></aside><div class="reminder-main">')+'<header class="heading"><div><h2>'+escape(query.listId?listName(lists,query.listId):'All Items')+'</h2></div><button data-refresh aria-label="Refresh reminders" title="Refresh reminders">↻</button></header>'+
    ('<details class="reminder-mobile-lists"><summary>Lists</summary><nav aria-label="Choose reminder list">'+listButtons()+'</nav></details>')+
    '<div class="actions reminder-filters"><label class="reminder-list-filter">List <select data-filter="listId">'+option('','All reminders',query.listId||'')+lists.map(x=>option(x.id,x.name,query.listId)).join('')+'</select></label>'+
    '<div class="reminder-statuses" role="group" aria-label="Status">'+['open','completed','deleted'].map(value=>'<button type="button" data-status="'+value+'" aria-label="'+value[0].toUpperCase()+value.slice(1)+'" title="'+value[0].toUpperCase()+value.slice(1)+'" aria-pressed="'+statuses.has(value)+'">'+icons[value]+'</button>').join('')+'</div>'+
-   '<label>Sort <select data-filter="sort">'+[['due','Due date'],['created','Date added'],['list','List'],['title','Title']].map(([v,l])=>option(v,l,query.sort)).join('')+'</select></label>'+
+   '<label>Sort <select data-filter="sort">'+[['due','Due date'],['created','Date added'],...(query.listId?[['list','List']]:[]),['title','Title']].map(([v,l])=>option(v,l,query.sort)).join('')+'</select></label>'+
+   '<label>Direction <select data-filter="direction">'+option('asc','Ascending',query.direction)+option('desc','Descending',query.direction)+'</select></label>'+
    '<button data-new>New reminder</button><button data-list-new>New list</button>'+
    (query.listId&&query.listId!==data.inboxId?'<button data-list-rename>Rename list</button><button data-list-delete>Delete list (move to Inbox)</button>':'')+'</div>'+
-   '<div class="life-reminder-list">'+(data.items||[]).map(r=>{
-    const style=reminderListStyle(lists.find(x=>x.id===r.listId)),action=r.deletedAt?'restore':r.completedAt?'reopen':'complete',actionTitle={restore:'Restore',reopen:'Reopen',complete:'Complete'}[action];
-    const due=formatReminderDue(r,data.timeZone);
-    return '<article data-card="'+escape(r.id)+'" aria-current="'+(draft?.id===r.id?'true':'false')+'" class="reminder-card tone-'+style.tone+(r.completedAt?' completed':'')+'"><button class="reminder-completion" data-action="'+action+'" data-id="'+escape(r.id)+'" aria-label="'+actionTitle+'" title="'+actionTitle+' '+escape(r.title)+'"><span aria-hidden="true">'+(r.completedAt?'✓':r.deletedAt?'↶':'')+'</span></button><div class="reminder-card-content"><button class="reminder-title" data-edit="'+escape(r.id)+'" data-link-preview="'+escape(linkFor(r.id))+'">'+escape(r.title)+'</button>'+(r.notes?'<p class="reminder-notes">'+noteMarkup(r.notes)+'</p>':'')+'<div class="reminder-meta"><span class="reminder-list-badge">'+style.icon+escape(listName(r.listId))+'</span>'+scopeChip(r)+'<span>'+escape(due)+'</span></div></div></article>';
-   }).join('')+(!(data.items||[]).length?'<div class="reminder-empty"><span aria-hidden="true">✓</span><h3>'+escape(statuses.size===1&&statuses.has('completed')?'No completed reminders':'A little room to breathe')+'</h3><p>'+escape(statuses.size===1&&statuses.has('open')?'No open reminders in this view. Change the list or Status filter to see other items.':'No reminders match these filters.')+'</p></div>':'')+'</div>'+
-   '<div class="actions reminder-pagination"><button data-previous '+((data.page||1)<=1?'disabled':'')+'>Previous</button><span>'+escape(data.total)+' reminders · page '+escape(data.page||1)+'</span><button data-next '+((data.page||1)*100>=data.total?'disabled':'')+'>Next</button></div>'+'</div><aside class="reminder-detail"><p role="status" aria-live="polite"></p><div data-editor><div class="reminder-detail-empty"><h3>Choose a reminder</h3><p>Select an item to see its notes and due date, or add one to this list.</p></div></div></aside>';
-  host.querySelectorAll('[data-reminder-list]').forEach(el=>el.onclick=()=>{query={...query,listId:el.dataset.reminderList,page:1};if(!query.listId)delete query.listId;void refresh();});
+   '<div class="life-reminder-list">'+reminderCards(data.items||[],lists)+(!(data.items||[]).length?'<div class="reminder-empty"><span aria-hidden="true">✓</span><h3>'+escape(statuses.size===1&&statuses.has('completed')?'No completed reminders':'A little room to breathe')+'</h3><p>'+escape(statuses.size===1&&statuses.has('open')?'No open reminders in this view. Change the list or Status filter to see other items.':'No reminders match these filters.')+'</p></div>':'')+'</div>'+
+   '<p class="reminder-pagination" data-reminder-more role="status"></p></div><aside class="reminder-detail"><p role="status" aria-live="polite"></p><div data-editor><div class="reminder-detail-empty"><h3>Choose a reminder</h3><p>Select an item to see its notes and due date, or add one to this list.</p></div></div></aside>';
+  host.querySelectorAll('[data-reminder-list]').forEach(el=>el.onclick=()=>{changeFilter('listId',el.dataset.reminderList);});
   host.querySelector('[data-refresh]').onclick=refresh;
-  host.querySelectorAll('[data-filter]').forEach(el=>el.onchange=()=>{query={...query,[el.dataset.filter]:el.value,page:1};if(!el.value)delete query[el.dataset.filter];refresh();});
-  host.querySelectorAll('[data-status]').forEach(button=>button.onclick=()=>{const value=button.dataset.status;statuses.has(value)?statuses.delete(value):statuses.add(value);query.page=1;void refresh();});
+  host.querySelectorAll('[data-filter]').forEach(el=>el.onchange=()=>{changeFilter(el.dataset.filter,el.value);});
+  host.querySelectorAll('[data-status]').forEach(button=>button.onclick=()=>{const value=button.dataset.status;statuses.has(value)?statuses.delete(value):statuses.add(value);void resetResults();});
   resizeColumns();
-  host.querySelector('[data-previous]').onclick=()=>{query.page=(data.page||1)-1;refresh();};
-  host.querySelector('[data-next]').onclick=()=>{query.page=(data.page||1)+1;refresh();};
+  host.querySelector('.reminder-main').scrollTop=scroll;
+  observeMore();
   host.querySelector('[data-new]').onclick=()=>{if(onNew){onNew();return;}if(operation)return status('Resolve the unconfirmed save first.');if(dirty&&!confirm('Discard unsaved reminder changes?'))return;draft=blankDraft(query.listId||data.inboxId);dirty=true;draw();saveDraft();onTitle();onSelected({id:null,title:'New reminder'});};
   host.querySelector('[data-list-new]').onclick=()=>listEditor();
   host.querySelector('[data-list-rename]')?.addEventListener('click',()=>listEditor(lists.find(x=>x.id===query.listId)));
   host.querySelector('[data-list-delete]')?.addEventListener('click',()=>{const row=lists.find(x=>x.id===query.listId);query.listId=undefined;void change('list.delete',{id:row.id,expectedRevision:row.revision});});
-  host.querySelectorAll('[data-edit]').forEach(el=>el.onclick=()=>{if(onOpen){onOpen(el.dataset.edit);return;}if(operation)return status('Resolve the unconfirmed save first.');void selectReminder(el.dataset.edit);});
-  host.querySelectorAll('[data-card]').forEach(card=>card.onclick=event=>{if(event.target.closest('button,a,input'))return;card.querySelector('[data-edit]').click();});
-  host.querySelectorAll('[data-action]').forEach(el=>el.onclick=()=>{const r=data.items.find(r=>r.id===el.dataset.id);void change(el.dataset.action,{id:r.id,expectedRevision:r.revision});});
+  host.querySelector('.life-reminder-list').onclick=event=>{
+   const action=event.target.closest('button[data-action]');
+   if(action){const row=data.items.find(item=>item.id===action.dataset.id);if(row)void change(action.dataset.action,{id:row.id,expectedRevision:row.revision});return;}
+   if(event.target.closest('a,input'))return;
+   const target=event.target.closest('[data-card]')?.querySelector('[data-edit]');
+   if(!target)return;
+   if(onOpen){onOpen(target.dataset.edit);return;}
+   if(operation){status('Resolve the unconfirmed save first.');return;}
+   void selectReminder(target.dataset.edit);
+  };
   if(draft){editor(lists);if(draft.deletedAt)status('This reminder was deleted. Restore it to make it active again.');}
   if(data.readOnly){host.querySelectorAll('[data-new],[data-list-new],[data-list-rename],[data-list-delete],[data-action],[data-delete],form button').forEach(button=>button.disabled=true);status('Read-only access.');}
  }
@@ -172,7 +244,7 @@ export function mountReminderWorkbench(host,{read:readBase,write,linkFor=id=>'/l
  const leaving=()=>saveDraft();window.addEventListener('pagehide',leaving);document.addEventListener('visibilitychange',foreground);
  const disposeViewport=fitViewportColumns(host);const timer=setInterval(foreground,30000);
  void refresh();
- return {refresh,open:selectReminder,title:()=>draft?.title||(query.listId?data?.lists?.find(list=>list.id===query.listId)?.name:null)||'All Items',canClose(){if(busy||operation){status('Resolve the unconfirmed save before closing this tab.');return false;}if(dirty&&!confirm('Discard unsaved reminder changes and close this tab?'))return false;discarded=true;if(storageKey)localStorage.removeItem(storageKey);return true;},destroy(){disposeViewport();saveDraft();disposed=true;clearInterval(timer);document.removeEventListener('visibilitychange',foreground);window.removeEventListener('pagehide',leaving);}};
+ return {refresh,open:selectReminder,title:()=>draft?.title||(query.listId?data?.lists?.find(list=>list.id===query.listId)?.name:null)||'All Items',canClose(){if(busy||operation){status('Resolve the unconfirmed save before closing this tab.');return false;}if(dirty&&!confirm('Discard unsaved reminder changes and close this tab?'))return false;discarded=true;if(storageKey)localStorage.removeItem(storageKey);return true;},destroy(){disposeViewport();listObserver?.disconnect();saveDraft();disposed=true;clearInterval(timer);document.removeEventListener('visibilitychange',foreground);window.removeEventListener('pagehide',leaving);}};
 }
 
 // The persistent master is a bounded dashboard, not another item editor. Counts

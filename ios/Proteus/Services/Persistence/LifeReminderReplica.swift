@@ -71,9 +71,38 @@ actor LifeReminderReplica {
                 try statement(db, "INSERT INTO recents VALUES(?,?,?) ON CONFLICT(account,id) DO UPDATE SET touched=excluded.touched", [account, id, String(Date().timeIntervalSince1970)]) { guard sqlite3_step($0) == SQLITE_DONE else { throw RemoteError(message: "Reminder history could not save.") } }
             } else {
                 let deleted = query["deleted"]?.bool == true, completed = query["completed"]?.string ?? "open", list = query["listId"]?.string ?? "", search = query["search"]?.string ?? "", workspace = query["workspaceId"]?.string ?? "", project = query["projectId"]?.string ?? ""
-                records = records.filter { row in (row["deletedAt"] != .null) == deleted && (completed == "all" || (row["completedAt"] != .null) == (completed == "completed")) && (list.isEmpty || row["listId"].string == list) && (workspace.isEmpty || row["workspaceId"].string == workspace) && (project.isEmpty || row["projectId"].string == project) && (search.isEmpty || row["title"].string.localizedCaseInsensitiveContains(search)) }
-                let key: (JSON) -> String = { row in switch query["sort"]?.string ?? "due" { case "title": row["title"].string; case "created": row["createdAt"].string; case "list": lists.first { $0["id"] == row["listId"] }?["name"].string ?? ""; default: !row["dueDate"].string.isEmpty ? row["dueDate"].string : !row["dueAt"].string.isEmpty ? row["dueAt"].string : "9999" } }
-                records.sort { key($0) == key($1) ? $0["id"].string < $1["id"].string : key($0).localizedStandardCompare(key($1)) == .orderedAscending }
+                let statuses = query["statuses"].map { Set($0.array.map(\.string)) }
+                records = records.filter { row in
+                    let isDeleted = row["deletedAt"] != .null, isComplete = row["completedAt"] != .null
+                    let status = isDeleted ? "deleted" : isComplete ? "completed" : "open"
+                    let matchesStatus = statuses?.contains(status) ?? (isDeleted == deleted && (completed == "all" || isComplete == (completed == "completed")))
+                    return matchesStatus &&
+                        (list.isEmpty || row["listId"].string == list) &&
+                        (workspace.isEmpty || row["workspaceId"].string == workspace) &&
+                        (project.isEmpty || row["projectId"].string == project) &&
+                        (search.isEmpty || row["title"].string.localizedCaseInsensitiveContains(search))
+                }
+                let sort = query["sort"]?.string ?? "due", descending = query["direction"]?.string == "desc"
+                let names = Dictionary(uniqueKeysWithValues: lists.map { ($0["id"].string, $0["name"].string) })
+                func key(_ row: JSON) -> String {
+                    switch sort {
+                    case "title": row["title"].string
+                    case "created": row["createdAt"].string
+                    case "list": names[row["listId"].string] ?? ""
+                    default: row["dueDate"].string.isEmpty ? row["dueAt"].string : row["dueDate"].string
+                    }
+                }
+                records.sort { first, second in
+                    let left = key(first), right = key(second)
+                    if sort == "due" && left.isEmpty != right.isEmpty { return !left.isEmpty }
+                    if left == right { return first["id"].string < second["id"].string }
+                    if sort == "list" || sort == "title" {
+                        let order = left.localizedCaseInsensitiveCompare(right)
+                        if order == .orderedSame { return first["id"].string < second["id"].string }
+                        return order == (descending ? .orderedDescending : .orderedAscending)
+                    }
+                    return descending ? left > right : left < right
+                }
                 let page = max(1, query["page"]?.int ?? 1); result["total"] = .number(Double(records.count)); result["page"] = .number(Double(page)); result["items"] = .array(Array(records.dropFirst((page - 1) * 100).prefix(100)))
             }
             return .object(result)

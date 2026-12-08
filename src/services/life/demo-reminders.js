@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {atomicJSON,readJSON} from '../../shared/files.js';
+import {matchesReminderStatus,sortReminders} from '../../../public/models/reminder-replica.js';
 
 // Explicitly synthetic, retained only inside the isolated demo home. This is
 // not the canonical Life service and is never loaded by production composition.
@@ -12,9 +13,10 @@ export function demoReminders(file){
  const identity={accountId:'demo-life',workspaceId:'demo',displayName:'Demo Life account',capabilities:[],readOnly:false};
  return {identity,read(query={}){
   if(query.since!==undefined)return {...identity,identity,cursor:[...data.lists,...data.items].reduce((sum,row)=>sum+(row.revision||1),0),hasMore:false,inboxId:data.lists[0].id,timeZone:'America/Denver',changes:[...data.lists.map(record=>({kind:'list',record})),...data.items.map(record=>({kind:'reminder',record}))]};
-  let rows=data.items.filter(row=>!!row.deletedAt===!!query.deleted&&(!query.listId||row.listId===query.listId)&&(query.completed==='all'||(query.completed==='completed'?!!row.completedAt:!row.completedAt)));
-  rows.sort((a,b)=>String(query.sort==='title'?a.title:query.sort==='list'?a.listId:query.sort==='created'?a.createdAt:a.dueDate||'9999').localeCompare(String(query.sort==='title'?b.title:query.sort==='list'?b.listId:query.sort==='created'?b.createdAt:b.dueDate||'9999')));
-  return {...identity,identity,items:rows,lists:data.lists,inboxId:data.lists[0].id,timeZone:'America/Denver',total:rows.length,page:1,...(query.id?{record:data.items.find(row=>row.id===query.id)}:{})};
+  const rows=sortReminders(data.items.filter(row=>matchesReminderStatus(row,query)&&(!query.listId||row.listId===query.listId)&&
+   (!query.workspaceId||row.workspaceId===query.workspaceId)&&(!query.projectId||row.projectId===query.projectId)),data.lists,query);
+  const page=Math.max(1,query.page||1);
+  return {...identity,identity,items:rows.slice((page-1)*100,page*100),lists:data.lists,inboxId:data.lists[0].id,timeZone:'America/Denver',total:rows.length,page,...(query.id?{record:data.items.find(row=>row.id===query.id)}:{})};
  },write(action,input,operation){
   const digest=JSON.stringify([action,input]);if(data.operations[operation]){if(data.operations[operation].digest!==digest)throw Error('Demo operation conflict.');return data.operations[operation].result;}
   const list=action.startsWith('list.'),rows=list?data.lists:data.items;let record=rows.find(row=>row.id===input.id);

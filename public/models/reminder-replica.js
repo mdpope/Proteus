@@ -1,3 +1,21 @@
+export function matchesReminderStatus(row,query){
+ if(Array.isArray(query.statuses))return query.statuses.includes(row.deletedAt?'deleted':row.completedAt?'completed':'open');
+ return !!row.deletedAt===!!query.deleted&&(query.completed==='all'||(query.completed==='completed'?!!row.completedAt:!row.completedAt));
+}
+
+export function sortReminders(records,lists,{sort='due',direction='asc'}={}){
+ const names=new Map(lists.map(list=>[list.id,list.name]));
+ const due=row=>row.dueDate||row.dueAt||'';
+ const compareID=(a,b)=>a.id.localeCompare(b.id);
+ const key=row=>sort==='title'?row.title:sort==='list'?names.get(row.listId)||'':sort==='created'?row.createdAt:due(row);
+ return records.sort((a,b)=>{
+  if(sort==='due'&&!!due(a)!==!!due(b))return due(a)?-1:1;
+  const first=String(key(a)??''),second=String(key(b)??'');
+  const order=sort==='title'||sort==='list'?first.localeCompare(second):first<second?-1:first>second?1:0;
+  return order*(direction==='desc'?-1:1)||compareID(a,b);
+ });
+}
+
 // SQLite is a replica of the Life account's change feed. Writes always commit
 // through the server's existing revision/idempotency boundary, never this cache.
 export class ReminderReplica {
@@ -24,8 +42,10 @@ export class ReminderReplica {
   const base={...meta.context,lists,cached:offline,readOnly:offline||meta.context.readOnly===true};
   const records=all.filter(row=>row.kind==='reminder').map(row=>JSON.parse(row.json));
   if(query.id){const record=records.find(row=>row.id===query.id);if(!record)throw Object.assign(Error('Reminder unavailable.'),{status:404});return {...base,record};}
-  const key=row=>query.sort==='title'?row.title:query.sort==='list'?lists.find(list=>list.id===row.listId)?.name||'':query.sort==='created'?row.createdAt:row.dueDate||row.dueAt||'9999';
-  const rows=records.filter(row=>!!row.deletedAt===!!query.deleted&&(!query.listId||row.listId===query.listId)&&(!query.workspaceId||row.workspaceId===query.workspaceId)&&(!query.projectId||row.projectId===query.projectId)&&(query.completed==='all'||(query.completed==='completed'?!!row.completedAt:!row.completedAt))&&(!query.search||row.title.toLowerCase().includes(query.search.toLowerCase()))).sort((a,b)=>String(key(a)).localeCompare(String(key(b)))||a.id.localeCompare(b.id));
+  const rows=records.filter(row=>matchesReminderStatus(row,query)&&(!query.listId||row.listId===query.listId)&&
+   (!query.workspaceId||row.workspaceId===query.workspaceId)&&(!query.projectId||row.projectId===query.projectId)&&
+   (!query.search||row.title.toLowerCase().includes(query.search.toLowerCase())));
+  sortReminders(rows,lists,query);
   const page=Math.max(1,Number(query.page)||1);return {...base,items:rows.slice((page-1)*100,page*100),total:rows.length,page};
  }
  clear(binding){this.db.run('DELETE FROM reminder_records WHERE binding=?',[binding]);this.db.run('DELETE FROM reminder_cursors WHERE binding=?',[binding]);}

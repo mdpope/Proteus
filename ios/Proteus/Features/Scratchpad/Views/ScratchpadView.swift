@@ -30,7 +30,7 @@ private struct ScratchRow: View {
             let reference: JSON = .object(["tabID": .string("scratch:" + hostID + ":" + row["id"].string), "kind": .string("scratch"), "title": row["title"], "hostID": .string(hostID), "rootID": .string(rootID), "scratchID": row["id"]])
             if embedded { openScratch?(reference) } else { openFeature?(reference) }
         } label: {
-            VStack(alignment: .leading, spacing: 5) { Text(row["title"].string).foregroundStyle(.primary); Text([row["category"].string, row["format"].string].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 5) { Text(row["title"].string).foregroundStyle(.primary); Text([row["category"].string, row["format"].string].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(NativeTheme.muted) }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.borderless)
     }
 }
@@ -144,7 +144,7 @@ private struct ScratchpadContent: View {
     /// A workspace/project page shows only the list; opening a scratch adds a tab to that page.
     private var embeddedBody: some View {
         VStack(spacing: 0) {
-            if !workspace.error.isEmpty { Text(workspace.error).font(.callout).foregroundStyle(.secondary).padding(12) }
+            if !workspace.error.isEmpty { Text(workspace.error).font(.callout).foregroundStyle(NativeTheme.muted).padding(12) }
             if !workspace.ready {
                 ContentUnavailableView("Scratchpad unavailable", systemImage: "note.text", description: Text("Choose its storage folder on the owning computer and enable Read and edit Scratchpad for this device in Connections."))
                 Button("Check connection") { Task { await load() } }.padding()
@@ -159,7 +159,7 @@ private struct ScratchpadContent: View {
             records: workspace.tabs.map { NativeContentTab(id: $0, title: workspace.drafts[$0]?.title ?? "Scratch", kind: "scratch", hostID: nil) },
             selected: $workspace.selected, selectRecord: { id in if id == "master" { Task { await workspace.refresh(projectID: projectID) } } else { Task { await workspace.open(id) } } }, closeRecord: { id, next in Task { await workspace.close(id, selecting: next) } }) {
             VStack(spacing: 0) {
-            if !workspace.error.isEmpty { Text(workspace.error).font(.callout).foregroundStyle(.secondary).padding(12) }
+            if !workspace.error.isEmpty { Text(workspace.error).font(.callout).foregroundStyle(NativeTheme.muted).padding(12) }
             if workspace.ready, workspace.pendingAction != nil { Button("Retry unconfirmed action") { Task { await workspace.retryAction(); await workspace.refresh(projectID: projectID) } }.padding(8) }
             if !workspace.ready {
                 ContentUnavailableView("Scratchpad unavailable", systemImage: "note.text", description: Text("Choose its storage folder on the owning computer and enable Read and edit Scratchpad for this device in Connections."))
@@ -202,7 +202,7 @@ private struct ScratchpadContent: View {
                 }
             }.listRowBackground(NativeTheme.surface)
             Section(projectID != nil ? "Project scratches" : workspaceID != nil ? "Workspace scratches" : "All scratches") {
-                if workspace.rows.isEmpty { Text("No scratches match. Create one or synchronize files added outside Proteus.").foregroundStyle(.secondary) }
+                if workspace.rows.isEmpty { Text("No scratches match. Create one or synchronize files added outside Proteus.").foregroundStyle(NativeTheme.muted) }
                 ForEach(workspace.rows, id: \.self) { row in
                     ScratchRow(row: row, hostID: remote.connection?.hostId ?? "", rootID: workspace.rootID, embedded: projectID != nil || workspaceID != nil).listRowBackground(NativeTheme.surface)
                 }
@@ -243,12 +243,12 @@ private struct ScratchpadEditorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Title").font(.caption).foregroundStyle(.secondary)
+                    Text("Title").font(.caption).foregroundStyle(NativeTheme.muted)
                     TextField("Untitled", text: $draft.title).font(.title3.weight(.semibold)).textFieldStyle(.roundedBorder).accessibilityLabel("Scratch title")
                 }
                 DisclosureGroup(isExpanded: $properties) {
                     VStack(alignment: .leading, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 4) { Text("Category").font(.caption).foregroundStyle(.secondary); TextField("No category", text: $draft.category).textFieldStyle(.roundedBorder).accessibilityLabel("Scratch category") }
+                        VStack(alignment: .leading, spacing: 4) { Text("Category").font(.caption).foregroundStyle(NativeTheme.muted); TextField("No category", text: $draft.category).textFieldStyle(.roundedBorder).accessibilityLabel("Scratch category") }
                         LabeledContent("Workspace") {
                     Picker("Workspace", selection: $workspaceID) { Text("Unassigned").tag(""); ForEach(remote.stateValue("context")["workspaces"].array, id: \.self) { row in Text(row["name"].string).tag(row["id"].string) } }.onChange(of: workspaceID) { old, next in if old != next && next != draft.record["workspaceId"].string { if project.isEmpty { Task { await move("") } } else { project = "" } } }
                         }
@@ -266,7 +266,7 @@ private struct ScratchpadEditorView: View {
                     Picker("Mode", selection: Binding(get: { preview }, set: { preview = $0 })) { Text("Edit").tag(false); Text("Preview").tag(true) }.pickerStyle(.segmented)
                     if !preview { Picker("Editor", selection: $sourceMode) { Text("Live").tag(false); Text("Source").tag(true) }.pickerStyle(.segmented).frame(maxWidth: 180) }
                 }
-                Label(draft.saving ? "Saving…" : draft.dirty ? "Unsaved changes" : "Saved", systemImage: draft.saving ? "arrow.triangle.2.circlepath" : draft.dirty ? "pencil.circle" : "checkmark.circle").font(.caption).foregroundStyle(.secondary)
+                Label(draft.saving ? "Saving…" : draft.dirty ? "Unsaved changes" : "Saved", systemImage: draft.saving ? "arrow.triangle.2.circlepath" : draft.dirty ? "pencil.circle" : "checkmark.circle").font(.caption).foregroundStyle(NativeTheme.muted)
                 if !draft.error.isEmpty {
                     Text(draft.error).foregroundStyle(.red)
                     HStack { Button("Retry save") { Task { await workspace.save(draft, retry: true) } }.disabled(draft.conflict); Button("Copy unsaved text") { UIPasteboard.general.string = draft.body } }.buttonStyle(.borderless)

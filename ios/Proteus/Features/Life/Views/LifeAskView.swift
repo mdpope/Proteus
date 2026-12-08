@@ -23,10 +23,10 @@ struct LifeAskView: View {
             if destinations.destinations.isEmpty { Text("Pair your home computer in Connections to see Life Ask.") }
             ForEach(destinations.destinations) { computer in
                 Section(computer.label) {
-                    if let failure = failures[computer.id] { Text(failure).foregroundStyle(.secondary) }
+                    if let failure = failures[computer.id] { Text(failure).foregroundStyle(NativeTheme.muted) }
                     if let value = values[computer.id] {
-                        if !value["settings"]["enabled"].bool { Text("Life Ask is off. Enable it and pair Mnemosyne in the desktop app.").foregroundStyle(.secondary) }
-                        if value["items"].array.isEmpty { Text("No voice requests for this account yet.").foregroundStyle(.secondary) }
+                        if !value["settings"]["enabled"].bool { Text("Life Ask is off. Enable it and pair Mnemosyne in the desktop app.").foregroundStyle(NativeTheme.muted) }
+                        if value["items"].array.isEmpty { Text("No voice requests for this account yet.").foregroundStyle(NativeTheme.muted) }
                         ForEach(value["items"].array, id: \.self) { item in
                             Button {
                                 guard Self.accepts(value, accountID: life.credential?.accountID ?? "", hostID: computer.id) else { return }
@@ -35,7 +35,7 @@ struct LifeAskView: View {
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(item["title"].string).font(.headline)
                                     if !item["summary"].string.isEmpty { Text(item["summary"].string).font(.subheadline).lineLimit(3) }
-                                    Text(item["state"].string.replacingOccurrences(of: "-", with: " ") + (item["deliveryNeedsAttention"].bool ? " · delivery pending" : "")).font(.caption).foregroundStyle(.secondary)
+                                    Text(item["state"].string.replacingOccurrences(of: "-", with: " ") + (item["deliveryNeedsAttention"].bool ? " · delivery pending" : "")).font(.caption).foregroundStyle(NativeTheme.muted)
                                 }
                             }.disabled(item["chatId"].string.isEmpty).accessibilityIdentifier("life-ask-chat-" + item["requestId"].string)
                         }

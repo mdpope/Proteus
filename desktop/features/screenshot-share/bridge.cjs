@@ -114,17 +114,26 @@ class ScreenshotShare {
       chunks.push(chunk);
     }
     const bytes = Buffer.concat(chunks, received);
-    const signature = type === 'image/png' ? PNG : JPEG;
-    if (received !== length || !bytes.subarray(0, signature.length).equals(signature)) return reply(response, 422, {message: 'Proteus could not read this image.'});
+    if(received!==length)return reply(response,422,{message:'Proteus could not read this image.'});
+    const result=this.addImage(bytes,type,id);
+    return reply(response,result.status,result.message?{message:result.message}:{received:true});
+  }
+
+  addImage(bytes,type,id=randomUUID()){
+    if(this.closed)return {status:409,message:'The screenshot tray is closed.'};
+    const length=bytes.length,signature=type==='image/png'?PNG:type==='image/jpeg'?JPEG:null;
+    if(length<=8||length>MAX_IMAGE_BYTES)return {status:413,message:'Share a PNG or JPEG image of up to 32 MB.'};
+    if(this.images.size>=TRAY_LIMIT||this.bytes+length>TRAY_BYTES)return {status:409,message:'The screenshot tray is full. Remove an item and try again.'};
+    if(!signature||!bytes.subarray(0,signature.length).equals(signature))return {status:422,message:'Proteus could not read this image.'};
     const preview = this.thumbnail(bytes);
-    if (!preview) return reply(response, 422, {message:'Proteus could not display this image.'});
+    if(!preview)return {status:422,message:'Proteus could not display this image.'};
     const name = 'Screenshot.'+(type === 'image/png' ? 'png' : 'jpg');
     this.images.set(id, {bytes,metadata:{id,name,type,preview,size:length}});
     this.bytes += length;
     this.receipts.add(id);
     if (this.receipts.size > 128) this.receipts.delete(this.receipts.values().next().value);
     this.onChange(this.list(), true);
-    return reply(response, 200, {received:true});
+    return {status:200};
   }
 
   close() {

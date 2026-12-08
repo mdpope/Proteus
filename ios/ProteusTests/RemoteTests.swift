@@ -10,6 +10,39 @@ import os
 import UserNotifications
 @testable import Proteus
 
+final class NativeRemoteDesktopAddressTests: XCTestCase {
+    func testViewerEntryAndRedirectStayOnTheTicketGateway() throws {
+        let origin = try XCTUnwrap(NativeRemoteDesktopAddress.entry("https://desk.example.test/proteus/enter?t=one-ticket"))
+        let redirect = try XCTUnwrap(URL(string: "/sharing?c=guest", relativeTo: origin)?.absoluteURL)
+        XCTAssertTrue(NativeRemoteDesktopAddress.allowsNavigation(redirect, from: origin))
+        let desktop = try XCTUnwrap(NativeRemoteDesktopAddress.desktopViewer(redirect, from: origin))
+        XCTAssertEqual(desktop.absoluteString, "https://desk.example.test/sharing?c=guest&mobile=0")
+        XCTAssertNil(NativeRemoteDesktopAddress.desktopViewer(desktop, from: origin))
+        XCTAssertNil(NativeRemoteDesktopAddress.desktopViewer(origin, from: origin))
+        let encodedRedirect = try XCTUnwrap(URL(string: "https://desk.example.test/sharing?mobile=1&c=guest%2Btoken%2Fbytes&mode=desktop"))
+        XCTAssertEqual(NativeRemoteDesktopAddress.desktopViewer(encodedRedirect, from: origin)?.absoluteString,
+                       "https://desk.example.test/sharing?c=guest%2Btoken%2Fbytes&mode=desktop&mobile=0")
+        for raw in [
+            "http://desk.example.test/sharing", "https://desk.example.test:444/sharing",
+            "https://outside.example.test/sharing", "https://viewer@desk.example.test/sharing",
+        ] {
+            let rejected = try XCTUnwrap(URL(string: raw))
+            XCTAssertFalse(NativeRemoteDesktopAddress.allowsNavigation(rejected, from: origin))
+            XCTAssertNil(NativeRemoteDesktopAddress.desktopViewer(rejected, from: origin))
+        }
+    }
+
+    func testViewerRejectsMalformedEntryTickets() {
+        for raw in [
+            "https://desk.example.test/sharing?t=one-ticket", "http://desk.example.test/proteus/enter?t=one-ticket",
+            "https://desk.example.test/proteus/enter?t=", "https://desk.example.test/proteus/enter?t=first&t=second",
+            "https://desk.example.test/proteus/enter?t=one-ticket#fragment",
+        ] {
+            XCTAssertNil(NativeRemoteDesktopAddress.entry(raw))
+        }
+    }
+}
+
 private actor PreviewRequestCounter {
     var count = 0
     func record() { count += 1 }
@@ -411,7 +444,7 @@ final class RemoteTests: XCTestCase {
         XCTAssertEqual(blocked, ["NotAllowedError", "NotAllowedError"])
     }
 
-    @MainActor func testNativePalettePersistenceAndDomainScaleIdentity() throws {
+    @MainActor func testNativePalettePersistence() throws {
         let suite = "proteus.synthetic.palette." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -427,11 +460,93 @@ final class RemoteTests: XCTestCase {
         XCTAssertEqual(restored.value.name, "Synthetic green"); XCTAssertEqual(restored.value.colors["background"], "#284c35")
         restored.value.brightness = 20; XCTAssertEqual(restored.color("accent"), highlight)
         restored.value.colors["background"] = "url(bad)"; XCTAssertThrowsError(try restored.value.validated())
-        XCTAssertEqual(SharedAppStore.pageScaleDomain(URL(string: "https://www.news.example.test/story/1")!), "news.example.test")
-        XCTAssertEqual(SharedAppStore.pageScaleDomain(URL(string: "https://news.example.co.uk/path")!), "example.co.uk")
-        XCTAssertEqual(SharedAppStore.pageScaleDomain(URL(string: "https://first.github.io/path")!), "first.github.io")
-        XCTAssertEqual(SharedAppStore.pageScaleDomain(URL(string: "https://second.github.io/path")!), "second.github.io")
-        XCTAssertNil(SharedAppStore.pageScaleDomain(URL(string: "file:///private/test")!))
+    }
+
+    @MainActor func testBrowserZoomStartsAt100ForNewTabsOnTheSameSite() throws {
+        let shared = SharedAppStore()
+        let firstURL = try XCTUnwrap(URL(string: "https://example.test/first"))
+        let secondURL = try XCTUnwrap(URL(string: "https://example.test/second"))
+        let first = try XCTUnwrap(shared.open(firstURL, scope: "main"))
+        shared.adjustPageScale(first, delta: 10)
+        let second = try XCTUnwrap(shared.open(secondURL, scope: "main"))
+        let firstTab = try XCTUnwrap(shared.browserTabs.first { $0.id == first })
+        let secondTab = try XCTUnwrap(shared.browserTabs.first { $0.id == second })
+        XCTAssertEqual(shared.pageScale(firstTab), 110)
+        XCTAssertEqual(shared.pageScale(secondTab), 100)
+        let restored = try JSONDecoder().decode(BrowserDescriptor.self, from: JSONEncoder().encode(firstTab))
+        XCTAssertEqual(shared.pageScale(restored), 110)
+        shared.adjustPageScale(first, delta: 0)
+        XCTAssertEqual(shared.pageScale(try XCTUnwrap(shared.browserTabs.first { $0.id == first })), 100)
+    }
+
+    @MainActor func testBrowserUsesLiveWebKitHistoryBeforeLeavingProject() async throws {
+        let shared = SharedAppStore()
+        let id = "live-history-fallback"
+        let first = try XCTUnwrap(URL(string: "\(nativeFixtureHTTPOrigin)/browser/phone-preview"))
+        let second = try XCTUnwrap(URL(string: "\(nativeFixtureHTTPOrigin)/browser/two"))
+        shared.browserTabs = [BrowserDescriptor(id: id, title: "Project page", url: nil, scope: "project:synthetic:browser")]
+        let view = shared.webView(shared.browserTabs[0], allowLocalNavigation: true)
+        defer { shared.unloadBrowsers() }
+        view.load(URLRequest(url: first))
+        try await wait { view.url == first && !view.isLoading }
+        view.load(URLRequest(url: second))
+        try await wait { view.url == second && view.canGoBack && !view.isLoading }
+        shared.browserTabs[0].history = nil
+        let previous = try XCTUnwrap(shared.browserHistory(id, back: true).first)
+        XCTAssertEqual(previous.url, first)
+        XCTAssertNotNil(previous.nativeItem)
+        XCTAssertTrue(shared.goBack(id))
+        try await wait { view.url == first && view.canGoForward && !view.isLoading }
+        XCTAssertFalse(shared.hasBrowserHistory(id, back: true))
+        XCTAssertEqual(shared.browserHistory(id, back: false).first?.url, second)
+        shared.goForward(id)
+        try await wait { view.url == second && !view.isLoading }
+        XCTAssertNil(shared.browserTabs[0].history, "A local fallback must leave the shared stack untouched")
+    }
+
+    @MainActor func testSyncedBrowserPreviewsSurviveSwitchingAndUnload() async throws {
+        let shared = SharedAppStore(), scope = "project:synthetic:preview"
+        let nonce = UUID().uuidString
+        let first = nativeFixtureHTTPOrigin + "/browser/thumbnail-redirect?preview=" + nonce
+        let second = nativeFixtureHTTPOrigin + "/browser/phone-preview?second=" + nonce
+        let privateURL = nativeFixtureHTTPOrigin + "/browser/login"
+        let urls = [first, second, privateURL]
+        let rows: [JSON] = urls.enumerated().map { index, url in
+            .object(["id": .string("owner-tab-\(index)"), "type": .string("browser"), "title": .string("Owner tab \(index)"), "url": .string(url)])
+        }
+        shared.applyContentTabs(.object(["revision": .number(1), "tabs": .array(rows)]), scope: scope)
+        let tabs = shared.tabs(in: scope)
+        let firstKey = try XCTUnwrap(shared.browserPreviewKey(tabs[0].id))
+        let secondKey = try XCTUnwrap(shared.browserPreviewKey(tabs[1].id))
+        XCTAssertNil(shared.browserPreviewKey(tabs[2].id), "Sign-in pages stay out of the preview cache")
+        XCTAssertNil(NativeThumbnailCache.cached(firstKey), "A newly synced descriptor has no local image")
+        XCTAssertNil(NativeThumbnailCache.cached(secondKey))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.isHidden = false
+        let host = NativeBrowserHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        window.rootViewController?.view.addSubview(host)
+        defer {
+            window.isHidden = true
+            shared.unloadBrowsers()
+            NativeThumbnailCache.remove(firstKey)
+            NativeThumbnailCache.remove(secondKey)
+        }
+        for tab in tabs.prefix(2) {
+            shared.reload(tab.id)
+            shared.select(tab.id, in: scope)
+            let view = shared.webView(tab, allowLocalNavigation: true)
+            host.mount(view)
+            shared.browserViewMounted(view, id: tab.id)
+            try await wait { shared.browserNavigation[tab.id]?.isLoading == false && view.title == "Proteus phone browser rehearsal" }
+            _ = shared.browserOverviewSnapshot(tab.id)
+            host.unmount()
+            shared.unload(tab.id)
+            XCTAssertFalse(shared.isBrowserLoaded(tab.id))
+        }
+        try await wait { NativeThumbnailCache.load(firstKey) != nil && NativeThumbnailCache.load(secondKey) != nil }
+        XCTAssertEqual(shared.tabs(in: scope).map(\.url), urls.map(Optional.some), "Showing a mirror preview never changes the owner's addresses")
     }
 
     @MainActor func testMobileBrowserProjectionPreservesNonbrowserOwnerSlots() {
@@ -2301,7 +2416,7 @@ final class DestinationTests: XCTestCase {
         XCTAssertEqual(first.status, "Offline · cached history", "Background views cannot activate connections")
         destinations.activity(true); first.suspend()
         destinations.activateVisibleOwner(a.hostId)
-        XCTAssertEqual(first.status, "Connecting…")
+        XCTAssertEqual(first.status, "Checking private relay access…", "A secure relay checks its grant before opening the socket")
         XCTAssertEqual(first.connection?.hostId, a.hostId)
         XCTAssertEqual(destinations.selectedID, b.hostId)
         XCTAssertEqual(first.draft("reply:retained").string, "Retained draft")
@@ -2513,6 +2628,17 @@ final class LifeTestProtocol:URLProtocol,@unchecked Sendable {
     }
 }
 final class LifeNativeTests:XCTestCase {
+    @MainActor func testInstantMessageNotificationRoutesRequireAccountAndTypedIdentifiers() {
+        let account=String(repeating:"a",count:64),conversation=UUID().uuidString,message=UUID().uuidString,parent=UUID().uuidString,invite=UUID().uuidString
+        let route=NativeNotifications.NotificationRoute.from(["type":"im.message","destination":["kind":"instant-message","accountId":account,"conversationId":conversation,"messageId":message,"parentId":NSNull()]])
+        XCTAssertEqual(route.destinationKind,"instant-message");XCTAssertEqual(route.resourceID,conversation);XCTAssertEqual(route.messageID,message);XCTAssertEqual(route.parentID,"")
+        let thread=NativeNotifications.NotificationRoute.from(["destination":["kind":"instant-message","accountId":account,"conversationId":conversation,"messageId":message,"parentId":parent]])
+        XCTAssertEqual(thread.parentID,parent)
+        let group=NativeNotifications.NotificationRoute.from(["destination":["kind":"im-group-invitation","accountId":account,"conversationId":conversation,"inviteId":invite]])
+        XCTAssertEqual(group.destinationKind,"im-group-invitation")
+        let bad=NativeNotifications.NotificationRoute.from(["destination":["kind":"instant-message","accountId":account,"conversationId":"invalid","messageId":message]])
+        XCTAssertTrue(bad.destinationKind.isEmpty)
+    }
     @MainActor func testTypedReminderAndDocumentNotificationRoutesAndOldChatCompatibility() {
         let account = String(repeating: "a", count: 64), id = UUID().uuidString, host = UUID().uuidString
         let reminder = NativeNotifications.NotificationRoute.from(["type": "life.reminder", "destination": ["kind": "reminder", "accountId": account, "reminderId": id]])
@@ -3842,6 +3968,31 @@ extension RemoteTests {
         XCTAssertTrue(nativeTextAttachmentRequired(Array(repeating: "x", count: 201).joined(separator: "\r\n")))
         XCTAssertTrue(nativeTextAttachmentRequired(String(repeating: "🙂", count: 65537)))
         XCTAssertFalse(nativeTextAttachmentRequired(String(repeating: "🙂", count: 65536)))
+    }
+    @MainActor func testReplyEditorAcceptsSystemPasteImageProviderAsAttachment() async throws {
+        let imported = expectation(description: "Keyboard image provider staged")
+        let draft = NativeGrowingReplyEditor(text: .constant("Keep this draft"), placeholder: "Message",
+                                             isFocused: false, maximumHeight: 240, focusChanged: { _ in },
+                                             pasteAttachments: { providers in
+            NativeAttachmentPaste.load(providers: providers) { result in
+                guard case .success(.image(let data)) = result else { XCTFail("Expected staged image"); imported.fulfill(); return }
+                XCTAssertEqual(UIImage(data: data)?.size, CGSize(width: 10, height: 10))
+                imported.fulfill()
+            }
+        })
+        let editor = NativeReplyTextView()
+        let coordinator = draft.makeCoordinator()
+        editor.pasteDelegate = coordinator
+        editor.text = "Keep this draft"
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10), format: format).image { context in
+            UIColor.green.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 10, height: 10))
+        }
+        editor.paste(itemProviders: [NSItemProvider(object: image)])
+        await fulfillment(of: [imported], timeout: 4)
+        XCTAssertEqual(editor.text, "Keep this draft")
     }
 }
 

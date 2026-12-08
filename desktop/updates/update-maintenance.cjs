@@ -39,12 +39,11 @@ function verifyGeneration(row,owner,{inspect=inspectPackage}={}){
  if(JSON.stringify(receipt.roots.map(row=>row.root).sort())!==JSON.stringify(expected.sort()))throw Error('Recovery receipt does not cover the current data and browser homes.');
  const app=directory(path.join(base,receipt.app)),actual=inspect(app,{platform:owner.platform});
  if(actual.hash!==receipt.previous.hash||receipt.previous.installationHash&&actual.installationHash!==receipt.previous.installationHash||actual.sourceFingerprint!==receipt.previous.sourceFingerprint||JSON.stringify(actual.signing)!==JSON.stringify(receipt.previous.signing)||receipt.previous.installer&&actual.installer?.sha256!==receipt.previous.installer.sha256)throw Error('Recovery application differs from its receipt.');
- for(const [index,snapshot]of receipt.roots.entries()){
-  const source=directory(path.join(base,'data-'+index));
-  if(!/^[a-f0-9]{64}$/.test(snapshot.hash||'')||tree(source,{exclude:excluded,recoveryCaches:snapshot.recoveryCachePolicy===1,cachePrefix:snapshot.cachePrefix||'',runtimePrefix:snapshot.runtimePrefix??null}).hash!==snapshot.hash)throw Error('Recovery data differs from its receipt.');
- }
+ if(receipt.roots.some(snapshot=>!/^[a-f0-9]{64}$/.test(snapshot.hash||'')))throw Error('Recovery data differs from its receipt.');
+ const {verifiedArchive,verifyData}=require('./recovery-archive.cjs'),compressedData=verifiedArchive(base,receiptHash);
+ if(!compressedData)verifyData(base,receipt);
  if(!Number.isFinite(Date.parse(row.at||receipt.at)))throw Error('Recovery receipt has no valid capture date.');
- return {...row,directory:base,receiptFile,receiptHash,at:row.at||receipt.at,verified:true,applicationHash:actual.hash};
+ return {...row,directory:base,receiptFile,receiptHash,at:row.at||receipt.at,verified:true,applicationHash:actual.hash,...(compressedData?{compressedData}:{})};
 }
 function maintenanceRetirements(root,owner,issues){
  const base=ordinaryPath(path.join(root,'maintenance')),result=[];
@@ -216,4 +215,79 @@ function applyMaintenance(root,options={},dependencies={}){
  const receipt={schemaVersion:1,planDigest:plan.planDigest,at:new Date().toISOString(),registered:plan.discovered,unavailable:plan.missing.map(row=>row.id),retired,obsolete,staging,retained:next.generations.map(row=>row.id),freeSpaceChange:available(fs.statfsSync(root))-available(before)};
  atomic(receiptFile,receipt);return {...receipt,receiptFile};
 }
-module.exports={maintenancePlan,applyMaintenance,verifyGeneration};
+// A reviewed local cleanup can retire old failed copies after a rollback,
+// without declaring those updates successful or changing their journals.
+function abandonedRecoveryPlan(root,options,dependencies={}){
+ const owner=binding(root,options),ids=options.abandonedRecoveries;
+ const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+ if(!Array.isArray(ids)||!ids.length||ids.length>10||new Set(ids).size!==ids.length||ids.some(id=>!uuid.test(id)))throw Error('Choose up to ten exact historical recovery job IDs.');
+ const pointer=ordinaryPath(path.join(root,'current.json')),reference=json(pointer);
+ const read=id=>{const file=ordinaryPath(path.join(root,'jobs',id,'job.json'));const job=readJob(file);if(job.id!==id||job.home!==owner.home||job.installation!==owner.installation)throw Error('The job belongs to another owner.');return job;};
+ const currentID=path.basename(path.dirname(reference.file||''));
+ if(!uuid.test(currentID)||reference.file!==path.join(root,'jobs',currentID,'job.json'))throw Error('The current update pointer is unavailable.');
+ const current=read(currentID),observation=dependencies.revalidatedOwner;
+ const alive=dependencies.alive||(pid=>{if(!Number.isSafeInteger(pid)||pid<1)return false;try{process.kill(pid,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}});
+ const inUse=dependencies.inUse||(directory=>require('node:child_process').execFileSync('/bin/ps',['-ax','-o','command='],{encoding:'utf8'}).split('\n').some(command=>command.includes(directory+path.sep)));
+ const requireInactive=job=>{if(fs.existsSync(ordinaryPath(job.file+'.helper-lock'))||alive(job.helperPid))throw Error('An update helper or its lock is unresolved.');};
+ if(owner.platform!=='darwin'&&!dependencies.inspect)throw Error('Explicit abandoned rollback cleanup is currently supported on Mac.');
+ if(current.phase!=='attention'||current.outcome!=='rollback'||!Number.isFinite(Date.parse(current.createdAt))||!Number.isFinite(Date.parse(current.ordinaryWorkResumedAt))||!observation||observation.jobId!==current.id||observation.jobRevision!==current.revision)throw Error('Review from the idle live owner after ordinary work has resumed on the rollback build.');
+ requireInactive(current);
+ const installed=(dependencies.inspect||inspectPackage)(owner.installation,{platform:owner.platform}),identity=observation.identity;
+ const lock=ordinaryPath(path.join(owner.home,'runner.lock'));
+ if(fs.statSync(lock).size>128||Number(fs.readFileSync(lock,'utf8'))!==identity?.pid||json(path.join(owner.home,'connection.json')).pid!==identity?.pid||!alive(identity?.pid)||typeof identity?.sessionId!=='string')throw Error('The revalidated Proteus owner changed.');
+ if(identity.packaged!==true||identity.home!==owner.home||identity.installation!==owner.installation||identity.sourceFingerprint!==installed.sourceFingerprint||identity.buildRevision!==installed.buildRevision||installed.hash!==current.previous.hash||JSON.stringify(installed.signing)!==JSON.stringify(current.previous.signing))throw Error('The current installed package does not match the verified rollback build.');
+ const policyFile=ordinaryPath(path.join(root,'recovery-policy.json')),policy=recoveryPolicy(policyFile,owner);
+ if(policy.generations.length!==2)throw Error('Two registered recovery generations must verify before cleanup.');
+ const registered=policy.generations.map(row=>verifyGeneration(row,owner,dependencies));
+ const currentRecovery=path.join(root,'recoveries',current.id);
+ if(current.recovery!==currentRecovery||registered.some(row=>row.directory===currentRecovery))throw Error('The current rollback recovery must remain separately verifiable.');
+ const protectedRecovery=verifyGeneration({id:current.id,directory:currentRecovery},owner,dependencies);
+ if(protectedRecovery.applicationHash!==installed.hash)throw Error('The retained current recovery app differs from the running rollback.');
+ const retainedDates=registered.map(row=>Date.parse(row.at));
+ const targets=ids.slice().sort().map(id=>{
+  const job=read(id),location=ordinaryPath(path.join(root,'recoveries',id));
+  const stamp=Date.parse(job.createdAt);
+  const rolledBack=['complete','attention'].includes(job.phase)&&job.outcome==='rollback'&&stamp<Math.max(...retainedDates);
+  const failedBeforeRollback=job.phase==='attention'&&job.outcome==='updated'&&!job.health&&job.error==='Timed out: failed candidate stopped before rollback'&&stamp<Math.min(...retainedDates);
+  if(id===current.id||registered.some(row=>row.directory===location)||!(rolledBack||failedBeforeRollback)||!Number.isFinite(stamp)||stamp>=Date.parse(current.createdAt)||![job.recovery,job.incompleteRecovery].includes(location))throw Error('The selected recovery is not an older unregistered rollback.');
+  requireInactive(job);
+  if(inUse(location))throw Error('The selected recovery may be in use.');
+  const sourceReceipt=path.join(location,'recovery.json');
+  const recoveryReceipt=fs.existsSync(ordinaryPath(sourceReceipt))?json(sourceReceipt):null;
+  return {id,directory:directory(location),jobHash:fileDigest(job.file),recoveryReceipt,...tree(location)};
+ });
+ const retained=[...registered,protectedRecovery].map(row=>({id:row.id,directory:row.directory,receiptHash:row.receiptHash}));
+ const state={kind:'abandoned-recovery-retirement',owner,pointerHash:fileDigest(pointer),policyHash:fileDigest(policyFile),currentJobHash:fileDigest(current.file),currentID,observation,retained,targets};
+ return {schemaVersion:1,...state,planDigest:digest(JSON.stringify(state))};
+}
+
+function retireAbandonedRecoveries(root,options,dependencies={}){
+ const owner=binding(root,options);
+ if(!/^[a-f0-9]{64}$/.test(options.planDigest||''))throw Error('Inspect the abandoned recovery plan and supply its digest.');
+ const operation=ordinaryPath(path.join(root,'maintenance',options.planDigest));
+ const receiptFile=ordinaryPath(path.join(operation,'abandoned-recovery-retirement.json'));
+ const intentFile=ordinaryPath(path.join(operation,'abandoned-recovery-intent.json'));
+ if(fs.existsSync(receiptFile)){
+  const receipt=json(receiptFile),intent=json(intentFile);
+  if(receipt.planDigest!==options.planDigest||receipt.intentHash!==fileDigest(intentFile)||intent.owner.home!==owner.home||intent.owner.installation!==owner.installation||JSON.stringify(receipt.retired)!==JSON.stringify(options.abandonedRecoveries.slice().sort()))throw Error('Retirement receipt differs from the reviewed operation.');
+  return receipt;
+ }
+ if(fs.existsSync(intentFile))throw Error('An earlier retirement was interrupted. Inspect its intent and remaining files before another cleanup.');
+ const plan=abandonedRecoveryPlan(root,options,dependencies);
+ if(plan.planDigest!==options.planDigest)throw Error('The selected recoveries or their protections changed. Inspect a fresh plan.');
+ fs.mkdirSync(operation,{recursive:true,mode:0o700});
+ const fd=fs.openSync(intentFile,'wx',0o600);
+ try{fs.writeFileSync(fd,JSON.stringify(plan,null,2)+'\n');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+ const available=()=>{const info=fs.statfsSync(root);return Number(info.bavail)*Number(info.bsize);},before=available(),retired=[];
+ for(const target of plan.targets){
+  if(fileDigest(path.join(root,'current.json'))!==plan.pointerHash||fileDigest(path.join(root,'recovery-policy.json'))!==plan.policyHash||fileDigest(path.join(root,'jobs',plan.currentID,'job.json'))!==plan.currentJobHash||fileDigest(path.join(root,'jobs',target.id,'job.json'))!==target.jobHash||tree(directory(target.directory)).hash!==target.hash)throw Error('Update state changed after retirement review. Preserve the intent and remaining files.');
+  const retiredPath=path.join(operation,target.id);
+  fs.renameSync(target.directory,retiredPath);
+  fs.rmSync(retiredPath,{recursive:true});retired.push(target.id);
+ }
+ const receipt={schemaVersion:1,planDigest:plan.planDigest,intentHash:fileDigest(intentFile),retired,retained:plan.retained,freeSpaceChange:available()-before,at:new Date().toISOString()};
+ atomic(receiptFile,receipt);
+ return receipt;
+}
+
+module.exports={maintenancePlan,applyMaintenance,verifyGeneration,abandonedRecoveryPlan,retireAbandonedRecoveries};

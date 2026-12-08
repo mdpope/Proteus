@@ -7,6 +7,20 @@ final class LifeUITestProtocol:URLProtocol,@unchecked Sendable {
     nonisolated(unsafe) private static var reminderRows: [JSON] = [.object(["id": .string("20000000-0000-4000-8000-000000000002"), "revision": .number(1), "title": .string("Synthetic reminder persistence"), "notes": .string(""), "listId": .string("10000000-0000-4000-8000-000000000001"), "dueKind": .string("date"), "dueDate": .string("2026-11-14"), "completedAt": .null, "deletedAt": .null])]
     nonisolated(unsafe) private static var reminderLists: [JSON] = [.object(["id": .string("10000000-0000-4000-8000-000000000001"), "name": .string("Inbox"), "revision": .number(1)])]
     nonisolated(unsafe) private static var reminderOperations: [String: JSON] = [:]
+    private static let imLock=NSLock()
+    nonisolated(unsafe) private static var imMessages:[JSON]=[]
+    nonisolated(unsafe) private static var imFiles:[String:JSON]=[:]
+    private static let imConversation:JSON = .object(["id":.string("b0000000-0000-4000-8000-000000000001"),"type":.string("self"),"title":.string("Message yourself"),"membership":.string("active")])
+    private static func instantMessages(_ path:String,method:String,input:JSON)->JSON {
+        imLock.lock();defer{imLock.unlock()}
+        if path.hasSuffix("/settings") { return .object(["enabled":.bool(true),"available":.bool(true),"availability":.string("automatic")]) }
+        if path.hasSuffix("/conversations") { return method == "POST" ? imConversation:.object(["items":.array([imConversation])]) }
+        if path.hasSuffix("/friends") || path.hasSuffix("/invitations") || path.hasSuffix("/events") { return .object(["items":.array([])]) }
+        let pieces=path.split(separator:"/").map(String.init)
+        if let index=pieces.firstIndex(of:"attachments"),pieces.count>index+1 { let id=pieces[index+1];if pieces.count==index+2 { var object=input.object;object["id"] = .string(id);object["revision"] = .number(1);imFiles[id] = .object(object);return imFiles[id]! };return .object(["revision":.number(1),"base64":.string("")]) }
+        if path.hasSuffix("/messages") { if method == "POST" { var row=input.object;row["conversationId"]=imConversation["id"];row["senderId"] = .string("synthetic-life-account");row["attachments"] = .array(input["attachmentIds"].array.compactMap{imFiles[$0.string]});let result=JSON.object(row);if !imMessages.contains(where:{$0["id"]==result["id"]}) { imMessages.append(result) };return result };return .object(["items":.array(imMessages)]) }
+        return .object([:])
+    }
     private static func reminders(_ query: JSON) -> [String: JSON] {
         reminderLock.lock(); defer { reminderLock.unlock() }
         if query["since"] != .null {
@@ -50,7 +64,18 @@ final class LifeUITestProtocol:URLProtocol,@unchecked Sendable {
         var body=request.httpBody
             if body==nil,let stream=request.httpBodyStream{stream.open();defer{stream.close()};var data=Data();let buffer=UnsafeMutablePointer<UInt8>.allocate(capacity:4096);defer{buffer.deallocate()};while stream.hasBytesAvailable{let n=stream.read(buffer,maxLength:4096);if n<=0{break};data.append(buffer,count:n)};body=data}
             let input=(try? JSONDecoder().decode(JSON.self,from:body ?? Data())) ?? .null
-        if path == "/api/v1/app", ProcessInfo.processInfo.arguments.contains("--synthetic-browser-profiles") {
+        if ProcessInfo.processInfo.arguments.contains("--synthetic-remote-desktop"), path.hasPrefix("/api/v1/app/remote-desktop") {
+            if path == "/api/v1/app/remote-desktop" {
+                output["shared"] = .array([.object(["id": .string("3811d632-89ed-4a87-9dba-eacc81f00505"), "name": .string("Synthetic Mac")])])
+            } else if request.httpMethod == "POST" {
+                output = ["id": .string("eca0e428-7b0b-46d7-8183-f28aa8b67247"),
+                          "url": .string("https://synthetic-viewer.invalid/proteus/enter?t=fixture")]
+            } else {
+                output = [:]
+            }
+        } else if path.hasPrefix("/api/v1/app/im/"),ProcessInfo.processInfo.arguments.contains("--synthetic-im") {
+            output=Self.instantMessages(path,method:request.httpMethod ?? "GET",input:input).object
+        } else if path == "/api/v1/app", ProcessInfo.processInfo.arguments.contains("--synthetic-browser-profiles") {
             output["browserProfiles"] = .array([.object(["id": .string("d16fdf90-173f-4d8e-bd67-6f9bf336aafc"), "name": .string("Rehearsal profile")])])
         } else if path.hasSuffix("/data"){
             output.merge(Self.section(input["section"].string,query:input["query"])){$1}

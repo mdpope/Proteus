@@ -10,7 +10,7 @@ use Illuminate\Support\Str;
 
 class AppRecords
 {
-    public const LIMITS = ['browser-profiles' => 32, 'preferences' => 1, 'team-lists' => 50, 'links' => 200, 'history' => 500, 'notifications' => 500, 'logs' => 1000, 'push-subscriptions' => 32, 'push-outbox' => 1000];
+    public const LIMITS = ['browser-profiles' => 32, 'preferences' => 1, 'security-camera-catalog' => 1, 'team-lists' => 50, 'links' => 200, 'history' => 500, 'notifications' => 500, 'logs' => 1000, 'push-subscriptions' => 32, 'push-outbox' => 1000];
 
     public function query(User $user, string $kind): Builder
     {

@@ -72,7 +72,7 @@ try {
   catalog = { available: true, checkedAt: new Date().toISOString(), models: [{ id: 'fixture-claude', name: 'Fixture Claude model' }] };
   await summary.focus();
   await refresh.evaluate(node => node.click());
-  await card.getByText('Claude is connected.', { exact: true }).waitFor();
+  await card.getByText('Connected · Claude login', { exact: true }).waitFor();
   await card.getByText('Fixture Claude model', { exact: true }).waitFor();
   assert.equal(await signIn.count(), 0);
   assert.equal(await card.locator('details').evaluate(node => node.open), true);

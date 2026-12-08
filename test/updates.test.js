@@ -66,14 +66,26 @@ test('update handoff waits for terminal startup, then the attached child, before
  const f=fixture(t);let supply,exit;
  const terminals=new TerminalStore(f.home,{workspaceFiles:{roots:()=>({roots:[{id:'test',path:f.home,available:true}]}),resolve:()=>({root:{id:'test'},resolved:f.home,relative:''})},spawnPty:()=>new Promise(resolve=>{supply=resolve;})});
  t.after(()=>terminals.dispose());
- f.controller.blockers=()=>terminals.updateBlockers();
+ f.controller.blockers=()=>terminals.updateBlockers({details:true});
+ f.controller.endTerminals=ids=>terminals.endUpdateTerminals(ids);
  const job=await prepare(f);await handoff(f,job);
  const opening=terminals.create();
  await f.controller.advance();assert.equal(f.calls.length,0);assert.match(f.controller.status().job.blocker,/still opening/);
  supply({ownsProcessTree:true,onData:()=>({dispose(){}}),onExit(fn){exit=fn;return {dispose(){}};},close:async()=>exit({exitCode:0})});
  const session=await opening;
  await f.controller.advance();assert.equal(f.calls.length,0);assert.match(f.controller.status().job.blocker,/still attached/);
- await terminals.close(session.id);
+ const current=f.controller.status().job;
+ const block=current.idle.blockers.find(item=>item.kind==='terminal');
+ assert.equal(block.terminalId,session.id);
+ assert.equal(block.title,'Default shell');
+ assert.equal(block.directory,f.home);
+ const request={action:'end-blocking-terminals',id:job.id,expectedRevision:current.revision,terminalIds:[session.id]};
+ await assert.rejects(f.controller.handle(request,f.run.id),/Review and end blocking shells/);
+ await assert.rejects(f.controller.handle({...request,terminalIds:['stale']}),/blocking terminals changed/);
+ assert.equal(terminals.blockingSessions().length,1);
+ const ended=await f.controller.handle(request);
+ assert.equal(ended.ended[0].ended,true);
+ assert.equal(ended.status.job.id,job.id);
  await f.controller.advance();assert.ok(f.calls.includes('quit'));
 });
 
@@ -137,11 +149,14 @@ test('owner keeps running when the armed helper stopped during preservation',asy
 });
 test('recovery history hashing yields to the event loop and matches the synchronous digest',async()=>{
  const {hashEventsAsync}=await import('../src/services/updates/updates.js');
- const events=Array.from({length:50},(_,index)=>({role:'assistant',text:'event '+index}));
- let ticks=0;const timer=setInterval(()=>ticks++,0);
- const sliced=await hashEventsAsync(events,events.length,0);clearInterval(timer);
- assert.ok(ticks>0,'timers run between hashing slices');
- assert.equal(sliced,await hashEventsAsync(events,events.length,1e9));
+ let serialized=0,observed;
+ const events=Array.from({length:50},(_,index)=>({role:'assistant',get text(){serialized++;return 'event '+index;}}));
+ // Use the same event-loop phase as the hash loop and force a yield after each record.
+ const checkpoint=setImmediate(()=>{observed=serialized;});
+ let sliced;
+ try{sliced=await hashEventsAsync(events,events.length,-1);}finally{clearImmediate(checkpoint);}
+ assert.ok(observed>0&&observed<events.length,'other work runs between hashing slices');
+ assert.equal(sliced,digest(JSON.stringify(events)));
  assert.notEqual(await hashEventsAsync(events,49,1e9),sliced);
 });
 test('recovery preservation check matches the sync check, shares concurrent requests and rehashes later requests',async t=>{
@@ -158,6 +173,37 @@ test('recovery preservation check matches the sync check, shares concurrent requ
  f.run.events[3]={...f.run.events[3],text:'altered'};
  await assert.rejects(f.controller.verifyPreservationAsync(job),/event history or effective configuration changed/);
  assert.equal(f.controller.preservedHistoryCheck,null,'a failed check is not reused by later retries');
+});
+test('updating preserves the saved Claude setup-token mode and checks Keychain metadata',async t=>{
+ const f=fixture(t);
+ let mode='setup-token',credentialState='present',inspections=0;
+ f.service.claudeSetupToken={
+  status:()=>({supported:true,mode}),
+  async credentialStatus(){inspections++;return {credentialState};},
+  read(){assert.fail('Update verification must not read a credential');},
+ };
+ await handoff(f,await prepare(f));await f.controller.advance();
+ const job=readJob(f.controller.file);
+ assert.equal(job.phase,'stopping');
+ assert.deepEqual(f.controller.preservationReceipt(job).claudeAuthentication,{mode:'setup-token',credentialPresent:true});
+ await f.controller.verifyPreservationAsync(job);
+ mode='claude-code';
+ await assert.rejects(f.controller.verifyPreservationAsync(job),/Claude authentication mode changed/);
+ mode='setup-token';
+ credentialState='missing';
+ await assert.rejects(f.controller.verifyPreservationAsync(job),/setup token item is missing/);
+ assert.equal(inspections,3);
+});
+test('updating a Mac using ordinary Claude sign-in does not inspect Keychain',async t=>{
+ const f=fixture(t);
+ f.service.claudeSetupToken={
+  status:()=>({supported:true,mode:'claude-code'}),
+  credentialStatus:()=>assert.fail('Ordinary Claude sign-in needs no setup-token metadata'),
+ };
+ await handoff(f,await prepare(f));await f.controller.advance();
+ const job=readJob(f.controller.file);
+ assert.deepEqual(f.controller.preservationReceipt(job).claudeAuthentication,{mode:'claude-code'});
+ await f.controller.verifyPreservationAsync(job);
 });
 test('preservation records the completed renderer checkpoint before helper handoff',async t=>{
  const f=fixture(t);let descriptor={id:'document:'+('d'.repeat(64)),type:'document',documentId:'d'.repeat(64),chatId:'chat-a'};

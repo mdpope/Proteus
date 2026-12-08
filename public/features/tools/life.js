@@ -1,6 +1,7 @@
 import {lifeSectionStrip} from './life-home-tabs.js';
 import {mountReminders} from './life-reminders.js';
 import {mountHome} from './life-home.js';
+import {availabilityOptions} from '../instant-messages/layout.js';
 let ui;let remindersView,documentView;
 let homeView;
 export const lifeSections = [['overview','Overview'],['ask','Ask'],['home','Smart Home'],['nutrition','Nutrition'],['garage','Garage'],['inbox','Capture inbox'],['capture','New capture'],['security','Account'],['connections','Connections']];
@@ -168,22 +169,54 @@ async function drawWorkspaceCard(card){
 }
 export function renderLifeSetup(host) {
  if(typeof host==='string')host=document.querySelector(host);if(!host)return;
- const state=meta(),signature=JSON.stringify([state.enabled,state.configured,state.connected,state.ready,state.identity,state.auth,state.websiteOrigin]);
+ const state=meta(),signature=JSON.stringify([state.enabled,state.configured,state.connected,state.ready,state.relayOnly,state.identity,state.auth,state.websiteOrigin]);
  if(host.dataset.lifeSignature===signature)return;
  const focused=host.contains(document.activeElement),draft=host.querySelector('#life-website')?.value;
  host.dataset.lifeSignature=signature;
- host.innerHTML='<section id="life-setup-card" class="card"><div class="heading"><div><h2>Proteus account</h2><p class="note">Shared Team Tools, browsing links and optional Life records. Independent of computer destinations.</p></div><label class="life-toggle"><input id="life-enabled" type="checkbox" '+(state.enabled?'checked':'')+'>Enable Life</label></div><div id="life-setup-body"></div></section>';
+ host.innerHTML='<section id="life-setup-card" class="card"><div class="heading"><div><h2>Proteus account</h2><p class="note">Sign in for the private relay. Shared tools and Life records are optional.</p></div><label class="life-toggle"><input id="life-enabled" type="checkbox" '+(state.enabled?'checked':'')+'>Enable Life</label></div><div id="life-setup-body"></div></section>';
  host.querySelector('#life-enabled').onchange=act(async event=>{const wanted=event.target.checked;try{ui.state.data.life=await ui.api('/api/life',{settings:{schemaVersion:3,enabled:wanted},expectedRevision:meta().revision});await ui.refresh?.(true);renderLifeSetup(host);if(wanted&&meta().configured){try{const workspace=await ui.api('/api/life/workspace');if(workspace.signedIn&&workspace.needsFolder){await chooseLifeWorkspaceFolder();const card=host.querySelector('#life-workspace-card');if(card)await drawWorkspaceCard(card);}}catch(error){ui.toast(error.message);}}if(document.querySelector('#life-page'))renderLife();}catch(error){event.target.checked=!wanted;throw error;}});
  const target=host.querySelector('#life-setup-body');
 
  const message=state.auth?.error||(state.auth?.pending?'Finish signing in in your preferred browser. You can cancel here.':state.auth?.notice||'');
  target.innerHTML=(state.legacyArchived?'<p class="note">The old database configuration is preserved privately for rollback. Desktop Life uses the website API.'+(state.configured?'':' Sign in to continue.')+'</p>':'')+
- (state.configured?'<div class="life-account-summary"><div class="life-account-details"><h3>'+esc(state.connection?.label||'Website account')+'</h3><p class="life-account-origin">'+esc(state.websiteOrigin)+'</p></div><span class="pill life-account-badge">'+(state.connected||state.ready?'Connected'+(state.enabled?'':' · Life disabled'):'Sign-in saved · reconnect required')+'</span><div class="actions life-account-actions"><button id="life-account-refresh">Refresh connection</button><button id="life-account-upgrade">Authorize shared features</button><button id="life-account-logout">Sign out</button></div></div>':
- '<label>Website<input id="life-website" type="url" value="'+esc(focused&&draft?draft:state.websiteOrigin||'https://proteus.example')+'" autocomplete="off"></label><div class="actions"><button id="life-account-login">'+(state.auth?.pending?'Start sign-in again':'Sign in securely')+'</button>'+(state.auth?.pending?'<button id="life-account-cancel">Cancel sign-in</button>':'')+'</div><p class="note">Complete the website’s passkey or authenticator verification in your preferred browser. Proteus never asks for database credentials.</p>')+
+ (state.configured?'<div class="life-account-summary"><div class="life-account-details"><h3>'+esc(state.connection?.label||'Website account')+'</h3><p class="life-account-origin">'+esc(state.websiteOrigin)+'</p></div><span class="pill life-account-badge">'+(state.relayOnly?'Relay access only':state.connected||state.ready?'Connected'+(state.enabled?'':' · Life disabled'):'Sign-in saved · reconnect required')+'</span><div class="actions life-account-actions"><button id="life-account-refresh">Refresh connection</button><button id="life-account-upgrade">'+(state.relayOnly?'Authorize Life and shared features':'Authorize shared features')+'</button><button id="life-account-logout">Sign out</button></div></div>':
+ '<label>Website<input id="life-website" type="url" value="'+esc(focused&&draft?draft:state.websiteOrigin||'https://proteus.example')+'" autocomplete="off"></label><div class="actions"><button id="life-account-relay">Sign in for relay access</button><button id="life-account-login">'+(state.auth?.pending?'Start sign-in again':'Sign in for Life and shared features')+'</button>'+(state.auth?.pending?'<button id="life-account-cancel">Cancel sign-in</button>':'')+'</div><p class="note">Complete the website’s passkey or authenticator verification in your preferred browser.</p>')+
  '<p id="life-account-status" class="note" role="status">'+esc(message)+'</p>';
  const operate=action=>act(async event=>{if(!window.desktop?.lifeAccount)throw new Error('Website sign-in is available in the desktop app.');event.target.disabled=true;try{const result=await window.desktop.lifeAccount({action,websiteOrigin:target.querySelector('#life-website')?.value});ui.state.data.life=result;await ui.refresh?.(true);renderLifeSetup(host);if(document.querySelector('#life-page'))renderLife();}catch(error){target.querySelector('#life-account-status').textContent=error.message;throw error;}finally{event.target.disabled=false;}});
  {const card=document.createElement('div');card.id='life-workspace-card';target.append(card);if(state.configured&&state.enabled)void drawWorkspaceCard(card);}
- for(const [id,action]of [['login','begin'],['logout','logout'],['refresh','refresh'],['cancel','cancel'],['upgrade','upgrade']])target.querySelector('#life-account-'+id)?.addEventListener('click',operate(action));
+ if(state.ready&&state.identity){
+  const identity=structuredClone(state.identity),card=document.createElement('div');card.className='card';card.innerHTML='<h3>Instant Messages</h3><p class="note" role="status">Checking availability…</p>';target.append(card);
+  const request=(command,input={})=>ui.api('/api/life/instant-messages',{command,input,identity});
+  const current=()=>card.isConnected&&JSON.stringify(meta().identity)===JSON.stringify(identity);
+  void request('settings.read').then(value=>{
+   if(!current())return;
+   card.innerHTML='<h3>Instant Messages</h3><label class="life-toggle"><input type="checkbox">Enable Instant Messages</label>'+
+    '<label>Availability <select>'+availabilityOptions(value.availability||'automatic')+'</select></label><p class="note" role="status"></p>';
+   const enabled=card.querySelector('input'),availability=card.querySelector('select'),status=card.querySelector('[role=status]');
+   const apply=settings=>{
+    value=settings;
+    enabled.checked=settings.enabled;
+    enabled.disabled=!settings.available;
+    availability.value=settings.availability||'automatic';
+    availability.disabled=!settings.available||!settings.enabled;
+    status.textContent=settings.available?'':'Instant Messages is unavailable on this Life service.';
+   };
+   const save=async input=>{
+    enabled.disabled=availability.disabled=true;
+    try{
+     const saved=await request('settings.update',input);
+     if(!current())return;
+     apply(saved);
+     ui.instantMessagesChanged?.(saved,identity,{saved:true});
+    }catch(error){if(current()){apply(value);status.textContent=error.message;}}
+   };
+   apply(value);
+   ui.instantMessagesChanged?.(value,identity);
+   enabled.onchange=()=>void save({enabled:enabled.checked});
+   availability.onchange=()=>void save({availability:availability.value});
+  }).catch(()=>{if(current())card.querySelector('[role=status]').textContent='Instant Messages is unavailable on this Life service.';});
+ }
+ for(const [id,action]of [['relay','relay-begin'],['login','begin'],['logout','logout'],['refresh','refresh'],['cancel','cancel'],['upgrade','upgrade']])target.querySelector('#life-account-'+id)?.addEventListener('click',operate(action));
 }
 function overview(){frame('overview',{},(host,data)=>{host.innerHTML=`<section class="card"><h2>Your personal records</h2>${cards(data.counts)}<p class="note">Records from the connected workspace.</p></section><div class="life-columns"><section class="card"><h2>Today’s nutrition</h2>${data.nutrition?cards(Object.fromEntries(Object.entries(data.nutrition).filter(([k])=>k!=='date'))):'<p class="note">No meals logged today.</p>'}</section><section class="card"><h2>Maintenance reminders</h2>${table(list(data.tasks),[['title','Task'],['due_on','Due',r=>esc(stamp(r.due_on))],['due_odometer','Mileage',r=>esc(number(r.due_odometer))],['status','Status']])}</section></div><section class="card"><h2>Recent activity</h2>${table(list(data.recentAudit),[['created_at','When',r=>esc(stamp(r.created_at))],['action','Action',r=>esc(label(r.action))],['entity_type','Record type',r=>esc(label(r.entity_type))]])}</section>`;});}
 

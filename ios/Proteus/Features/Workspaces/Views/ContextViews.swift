@@ -95,7 +95,7 @@ struct NativeWorkspaceTabsView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
-                Text("Open tabs").font(.title2.bold()); if !store.connected { Text("Offline · cached tabs").font(.caption).foregroundStyle(.orange) }; Text("Hidden tabs remain open.").font(.caption).foregroundStyle(.secondary)
+                Text("Open tabs").font(.title2.bold()); if !store.connected { Text("Offline · cached tabs").font(.caption).foregroundStyle(.orange) }; Text("Hidden tabs remain open.").font(.caption).foregroundStyle(NativeTheme.muted)
                 if projectID == nil && store.supportsProjects {
                     Picker("Project", selection: Binding(get: { projectFilter ?? resolvedProjectID ?? "*" }, set: { projectFilter = $0 })) {
                         ForEach(store.projectCatalog.projects(in: workspaceID), id: \.self) { project in Text(project["name"].string).tag(project["id"].string) }
@@ -106,7 +106,7 @@ struct NativeWorkspaceTabsView: View {
                     Picker("Type", selection: Binding(get: { type }, set: { setFilter("type", $0) })) { Text("All types").tag(""); Text("Browser").tag("browser"); Text("Chats").tag("chat"); Text("Documents").tag("document"); Text("Terminal").tag("terminal") }
                     TextField("Filter tabs", text: Binding(get: { query }, set: { setFilter("query", $0) })).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("workspace-tabs-filter")
                 }
-                Text("\(matchingRows.count) of \(rows.count) tabs").font(.caption).foregroundStyle(.secondary)
+                Text("\(matchingRows.count) of \(rows.count) tabs").font(.caption).foregroundStyle(NativeTheme.muted)
                 // One compact line per tab: icon, name, address, age and actions.
                 ForEach(matchingRows, id: \.element) { index, tab in
                     HStack(spacing: 8) {
@@ -114,10 +114,10 @@ struct NativeWorkspaceTabsView: View {
                         Button { open(tab) } label: {
                             HStack(spacing: 6) {
                                 Text(label(tab)).font(.subheadline.weight(.semibold)).lineLimit(1).frame(maxWidth: tab["url"].string.isEmpty ? .infinity : 160, alignment: .leading).layoutPriority(1)
-                                if !tab["url"].string.isEmpty { Text(tab["url"].string).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                                if !tab["url"].string.isEmpty { Text(tab["url"].string).font(.caption).foregroundStyle(NativeTheme.muted).lineLimit(1).truncationMode(.middle) }
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("workspace-managed-title-" + tab["id"].string).disabled(tab["hidden"].bool && !store.connected)
-                        Text(age(tab)).font(.caption2).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+                        Text(age(tab)).font(.caption2).monospacedDigit().foregroundStyle(NativeTheme.muted).fixedSize()
                             .accessibilityLabel("Opened " + date(tab["openedAt"].string) + ", last interaction " + date(tab["lastTouchedAt"].string) + (tab["projectName"].string.isEmpty ? "" : ", in " + tab["projectName"].string))
                         rowButtons(tab, index: index).disabled(!store.connected)
                     }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: 44)
@@ -128,7 +128,7 @@ struct NativeWorkspaceTabsView: View {
         // Tab actions report owner refusals here instead of silently doing nothing.
         .alert("Tab action", isPresented: Binding(get: { store.error != nil && !moving }, set: { if !$0 { store.error = nil } })) { Button("OK") { store.error = nil } } message: { Text(store.error ?? "") }
         .onChange(of: shared.workspaceContentDescriptors) { _, _ in loadCachedTabs() }
-        .sheet(isPresented: $moving) {
+        .nativeSheet(isPresented: $moving) {
             NavigationStack { NativeForm {
                 NativeMoveDestinationPicker(groups: NativeMoveLocations.groups(context: catalog, projects: store.projectCatalog.raw, chats: store.stateValue("runs").array, containersOnly: moveTab["type"].string == "chat"), selection: $destination)
             }.nativeEditorSurface().navigationTitle("Move tab").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { moving = false } }; ToolbarItem(placement: .confirmationAction) { Button("Move") { move() } } } }
@@ -136,7 +136,7 @@ struct NativeWorkspaceTabsView: View {
     }
     @ViewBuilder private func tabIcon(_ tab: JSON) -> some View {
         if let encoded = tab["favicon"].string.split(separator: ",", maxSplits: 1).last, tab["favicon"].string.hasPrefix("data:image/png;base64,"), let bytes = Data(base64Encoded: String(encoded)), let image = UIImage(data: bytes) { Image(uiImage: image).resizable().scaledToFit() }
-        else { Image(systemName: NativeTabSymbol.name(kind: tab["type"].string, chatType: tab["chatType"].string, mediaType: tab["mediaType"].string)).foregroundStyle(.secondary) }
+        else { Image(systemName: NativeTabSymbol.name(kind: tab["type"].string, chatType: tab["chatType"].string, mediaType: tab["mediaType"].string)).foregroundStyle(NativeTheme.muted) }
     }
     private func age(_ tab: JSON) -> String {
         guard let date = ProviderAllowance.date(tab["lastTouchedAt"].string) ?? ProviderAllowance.date(tab["openedAt"].string) else { return "—" }
@@ -319,7 +319,7 @@ struct ContextSelection: View {
     var body: some View {
         Section("Instructions, skills, agents & MCPs") {
             Picker("Source loading", selection: $includeDefaults) { Text("Include workspace & every-chat defaults").tag(true); Text("Only selected sources").tag(false) }.pickerStyle(.menu).accessibilityIdentifier("source-loading")
-            Text("Folder access stays the same. Favorites do not load automatically. Only selected sources excludes legacy MCP and skill-directory settings too.").font(.caption).foregroundStyle(.secondary)
+            Text("Folder access stays the same. Favorites do not load automatically. Only selected sources excludes legacy MCP and skill-directory settings too.").font(.caption).foregroundStyle(NativeTheme.muted)
             Picker("Main agent", selection: $agent) {
                 Text("Default assistant").tag("")
                 if refreshAction != nil && unavailable.contains(agent) { Text(unavailableName(agent) + " (unavailable)").tag(agent) }
@@ -330,11 +330,11 @@ struct ContextSelection: View {
             if preview != .null {
                 let counts = preview["counts"]
                 Text("Will load: \(counts["instruction"].int) instructions · \(counts["skill"].int) skills · \(counts["agent"].int) agents · \(counts["mcp"].int) MCPs").font(.caption)
-                Text("Instruction/skill bodies: ~\(preview["estimatedTextTokens"].int) tokens (characters ÷ 4). Excludes agent definitions, tool schemas, provider prompts, and conversation history.").font(.caption).foregroundStyle(.secondary)
+                Text("Instruction/skill bodies: ~\(preview["estimatedTextTokens"].int) tokens (characters ÷ 4). Excludes agent definitions, tool schemas, provider prompts, and conversation history.").font(.caption).foregroundStyle(NativeTheme.muted)
                 DisclosureGroup("Sources and why they load") { ForEach(preview["entries"].array.map(Source.init)) { row in
                     VStack(alignment: .leading) {
                         Text("\(row.entry["name"].string) · \(row.entry["loadReason"].string)")
-                        Text(row.entry["path"].string).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        Text(row.entry["path"].string).font(.caption.monospaced()).foregroundStyle(NativeTheme.muted)
                     }
                 } }
             }
@@ -370,7 +370,7 @@ struct ContextSelection: View {
         }
         Section("Favorites") {
             Button("Check all favorites") { for entry in entries where favorites.contains(entry["id"].string) && usable(entry) { selected.insert(entry["id"].string) } }
-            if !entries.contains(where: { favorites.contains($0["id"].string) }) { Text("Use the star beside a source to keep it here.").font(.caption).foregroundStyle(.secondary) }
+            if !entries.contains(where: { favorites.contains($0["id"].string) }) { Text("Use the star beside a source to keep it here.").font(.caption).foregroundStyle(NativeTheme.muted) }
             ForEach(entries.filter { favorites.contains($0["id"].string) }.map(Source.init)) { sourceRow($0.entry) }
         }
         Section("Other sources") {
@@ -382,7 +382,7 @@ struct ContextSelection: View {
         let id = entry["id"].string
         return HStack {
             Toggle(isOn: Binding(get: { entry["mode"].string != "disabled" && (automatic(entry) || selected.contains(id) || agent == id) }, set: { if $0 { selected.insert(id) } else { selected.remove(id) } })) {
-                VStack(alignment: .leading) { Text(entry["name"].string); Text("\(entry["kind"].string) · \(contextModes.first { $0.0 == entry["mode"].string }?.1 ?? "")").font(.caption).foregroundStyle(.secondary); Text(entry["path"].string).font(.caption2.monospaced()).foregroundStyle(.secondary) }
+                VStack(alignment: .leading) { Text(entry["name"].string); Text("\(entry["kind"].string) · \(contextModes.first { $0.0 == entry["mode"].string }?.1 ?? "")").font(.caption).foregroundStyle(NativeTheme.muted); Text(entry["path"].string).font(.caption2.monospaced()).foregroundStyle(NativeTheme.muted) }
             }.disabled(automatic(entry) || agent == id || !usable(entry))
             ContextFavoriteButton(entry: entry, workspaceID: resolvedWorkspaceID)
         }
@@ -417,6 +417,10 @@ struct ContextView: View {
     @State private var approvalMode = "ask"
     @State private var collapsed = Set<String>()
     @State private var folderModes: [String: String] = [:]
+    @State private var newFolder = ""
+    @State private var creating = false
+    @State private var newWorkspaceName = ""
+    @State private var newWorkspaceFolder = ""
     private var context: JSON { scoped == .null ? store.stateValue("context") : scoped }
     private var profile: JSON { context["workspaces"].array.first { $0["id"].string == workspace } ?? .null }
     private var roots: [String] { Array(Set([profile["cwd"].string] + profile["additionalDirectories"].array.map(\.string) + profile["libraryFolders"].array.map(\.string))).filter { !$0.isEmpty }.sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
@@ -424,28 +428,38 @@ struct ContextView: View {
     private var groups: [String] { Array(Set(entries.map { root($0) })).sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
     private func root(_ entry: JSON) -> String { entry["roots"].array.map(\.string).filter { roots.contains($0) }.sorted().first ?? entry["roots"].array.first?.string ?? "Other sources" }
     var body: some View {
-        List {
+        NativeList {
             if workspaceID.isEmpty { Picker("Workspace", selection: $workspace) { ForEach(context["workspaces"].array, id: \.self) { Text($0["name"].string).tag($0["id"].string) } } }
             Section {
+                Button("New workspace…", systemImage: "plus.square") { creating = true }.disabled(!store.connected || busy).accessibilityIdentifier("workspace-new")
                 Button("Delete workspace…", role: .destructive) { deleting = true }.disabled(!store.connected || busy)
                 TextField("Workspace name", text: $workspaceName)
                 Button("Save name") { save(["name": .string(workspaceName.trimmingCharacters(in: .whitespacesAndNewlines))]) }.disabled(busy || !store.connected || workspaceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || workspaceName == profile["name"].string)
                 DisclosureGroup("Workspace folders") {
                     Picker("Starting folder", selection: Binding(get: { profile["cwd"].string }, set: { starting($0) })) { ForEach(roots, id: \.self) { Text($0).tag($0) } }.disabled(busy || !store.connected)
-                    Text("Commands start here. Other workspace folders remain available.").font(.caption).foregroundStyle(.secondary)
+                    Text("Commands start here. Other workspace folders remain available.").font(.caption).foregroundStyle(NativeTheme.muted)
                     ForEach(roots, id: \.self) { path in
                         VStack(alignment: .leading, spacing: 6) { Text(path).font(.caption.monospaced()).textSelection(.enabled)
                             if ([profile["cwd"].string] + profile["additionalDirectories"].array.map(\.string)).contains(path) {
                                 Picker("Access", selection: Binding(get: { profile["approvals"]["folders"].array.first { $0["path"].string == path }?["access"].string ?? "read-write" }, set: { access in folderAccess(path, access) })) { Text("Read / write").tag("read-write"); Text("Read").tag("read") }.disabled(busy || !store.connected)
                             }
-                            HStack { if path == profile["cwd"].string { Text("Starting folder").font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Refresh") { refresh(path) }.disabled(busy || !store.connected) } }
+                            HStack { if path == profile["cwd"].string { Text("Starting folder").font(.caption).foregroundStyle(NativeTheme.muted) }; Spacer(); Button("Refresh") { refresh(path) }.disabled(busy || !store.connected) } }
                     }
-                    Text("Folder paths belong to \(store.displayName). Add or remove folders using its desktop configuration.").font(.caption).foregroundStyle(.secondary)
+                    ForEach(profile["additionalDirectories"].array.map(\.string).filter { $0 != profile["cwd"].string }, id: \.self) { path in
+                        Button("Remove \(URL(fileURLWithPath: path).lastPathComponent) from this workspace", systemImage: "minus.circle", role: .destructive) { removeFolder(path) }
+                            .disabled(busy || !store.connected).accessibilityIdentifier("workspace-remove-folder")
+                    }
+                    Text("Add folder").font(.subheadline.weight(.semibold))
+                    NativeLibraryFolderField(path: $newFolder, excluding: roots)
+                    Button("Add folder to workspace", systemImage: "plus") { addFolder() }
+                        .disabled(busy || !store.connected || !NativeLibraryFolders.permits(newFolder, in: NativeLibraryFolders.registered(store)) || roots.contains(newFolder.trimmingCharacters(in: .whitespacesAndNewlines)))
+                        .accessibilityIdentifier("workspace-add-folder")
+                    Text("Folders come from \(store.displayName)’s source library, which is registered on that computer. Each folder you add keeps its own Access setting above.").font(.caption).foregroundStyle(NativeTheme.muted)
                 }
                 DisclosureGroup("Workspace sources") {
                     ForEach(profile["libraryFolders"].array, id: \.self) { path in HStack { Text(path.string).font(.caption.monospaced()).textSelection(.enabled); Spacer(); Toggle("Every chat", isOn: Binding(get: { profile["universalFolders"].array.contains(path) }, set: { enabled in var folders = profile["universalFolders"].array; if enabled { if !folders.contains(path) { folders.append(path) } } else { folders.removeAll { $0 == path } }; save(["universalFolders": .array(folders)]) })).fixedSize() } }
                     ForEach(profile["documents"].array, id: \.self) { document in Text(document["path"].string).font(.caption.monospaced()).textSelection(.enabled) }
-                    Text("Source folders and individual documents are configured on \(store.displayName). Loading modes and favorites below apply only to this workspace.").font(.caption).foregroundStyle(.secondary)
+                    Text("Source folders and individual documents are configured on \(store.displayName). Loading modes and favorites below apply only to this workspace.").font(.caption).foregroundStyle(NativeTheme.muted)
                 }
                 DisclosureGroup("Chat defaults") {
                     Picker("Main agent", selection: Binding(get: { profile["defaults"]["agentId"].string }, set: { agent in var defaults = profile["defaults"].object; defaults["agentId"] = .string(agent); save(["defaults": .object(defaults)]) })) {
@@ -453,7 +467,7 @@ struct ContextView: View {
                         ForEach(context["entries"].array.filter { $0["kind"].string == "agent" && $0["mode"].string != "disabled" && $0["unsupportedAgentFields"].array.isEmpty }, id: \.self) { Text($0["name"].string).tag($0["id"].string) }
                     }.disabled(busy || !store.connected)
                     Toggle("Include every-chat and workspace defaults", isOn: Binding(get: { profile["defaults"]["includeDefaults"] != .bool(false) }, set: { enabled in var defaults = profile["defaults"].object; defaults["includeDefaults"] = .bool(enabled); save(["defaults": .object(defaults)]) })).disabled(busy || !store.connected)
-                    Text("New chats inherit these choices. Browser, files and terminal tools remain available.").font(.caption).foregroundStyle(.secondary)
+                    Text("New chats inherit these choices. Browser, files and terminal tools remain available.").font(.caption).foregroundStyle(NativeTheme.muted)
                 }
                 DisclosureGroup("Approvals") {
                     Picker("Workspace tool approvals", selection: $approvalMode) { Text("Ask each time").tag("ask"); Text("Saved rules only").tag("custom"); Text("Trusted workspace").tag("trusted"); Text("Auto-approve tools").tag("autopilot") }
@@ -466,18 +480,18 @@ struct ContextView: View {
                             ForEach(saved["rules"].array, id: \.self) { rule in Text([rule["kind"], rule["command"], rule["server"], rule["tool"], rule["action"], rule["origin"]].map(\.string).filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption.monospaced()).textSelection(.enabled) }
                         }
                     }
-                    Text("This workspace’s settings apply on \(store.displayName). Chat-only grants stay with their chat.").font(.caption).foregroundStyle(.secondary)
+                    Text("This workspace’s settings apply on \(store.displayName). Chat-only grants stay with their chat.").font(.caption).foregroundStyle(NativeTheme.muted)
                 }
                 DisclosureGroup("Folder discovery") {
                     TextField("Excluded folders or patterns, one per line", text: $exclusions, axis: .vertical).lineLimit(4...10).autocorrectionDisabled().textInputAutocapitalization(.never)
                     Button("Save exclusions") { var discovery = profile["discovery"].object; discovery["exclusions"] = .array(exclusions.split(separator: "\n").map { .string(String($0).trimmingCharacters(in: .whitespacesAndNewlines)) }); save(["discovery": .object(discovery)]) }.disabled(busy || !store.connected)
-                    Text("Each configured folder scans independently. Dependencies, caches and generated output can be excluded without blocking other folders.").font(.caption).foregroundStyle(.secondary)
+                    Text("Each configured folder scans independently. Dependencies, caches and generated output can be excluded without blocking other folders.").font(.caption).foregroundStyle(NativeTheme.muted)
                 }
             }
             Section("Instructions, skills, agents & MCPs") {
                 Picker("Source type", selection: $kind) { Text("Instructions").tag("instruction"); Text("Skills").tag("skill"); Text("Agents").tag("agent"); Text("MCPs").tag("mcp") }
                 TextField("Filter by name or path · all sections", text: $search).autocorrectionDisabled()
-                Text("Every chat is automatic. With workspace follows its source folder. Choose per chat appears in the chat picker. Disabled excludes automatic loading. Skills supply their instructions; agents are registered for use when needed. MCPs start disabled.").font(.caption).foregroundStyle(.secondary)
+                Text("Every chat is automatic. With workspace follows its source folder. Choose per chat appears in the chat picker. Disabled excludes automatic loading. Skills supply their instructions; agents are registered for use when needed. MCPs start disabled.").font(.caption).foregroundStyle(NativeTheme.muted)
             }
             ForEach(groups, id: \.self) { folder in
                 Section {
@@ -494,7 +508,25 @@ struct ContextView: View {
             ForEach(context["errors"].array, id: \.self) { issue in Text(issue["root"].string + " " + issue["message"].string).font(.caption).foregroundStyle(.orange) }
         }.navigationTitle("Workspace configuration")
             .toolbar { Button("Refresh sources", systemImage: "arrow.clockwise") { refresh(nil) }.disabled(busy || !store.connected) }
-            .sheet(isPresented: $deleting) { NativeWorkspaceDeleteView(workspaceID: workspace).environment(store) }
+            .nativeSheet(isPresented: $deleting) { NativeWorkspaceDeleteView(workspaceID: workspace).environment(store) }
+            .nativeSheet(isPresented: $creating) {
+                NavigationStack {
+                    NativeForm {
+                        TextField("Workspace name", text: $newWorkspaceName).accessibilityIdentifier("new-workspace-name")
+                        Section("Starting folder") {
+                            NativeLibraryFolderField(path: $newWorkspaceFolder)
+                            Text("Commands start in this folder. Add more folders from the source library after creating the workspace.").font(.caption).foregroundStyle(NativeTheme.muted)
+                        }
+                    }.navigationTitle("New workspace").navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { creating = false } }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Create") { createWorkspace() }.accessibilityIdentifier("new-workspace-create")
+                                    .disabled(busy || newWorkspaceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !NativeLibraryFolders.permits(newWorkspaceFolder, in: NativeLibraryFolders.registered(store)))
+                            }
+                        }
+                }.environment(store)
+            }
         .task { workspace = workspaceID.isEmpty ? store.stateValue("context")["defaultWorkspaceId"].string : workspaceID; await load() }
             .onChange(of: workspace) { _, _ in Task { await load() } }
             .onDisappear { retainDraft() }
@@ -502,12 +534,27 @@ struct ContextView: View {
     private func sourceRow(_ entry: JSON) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack { Text(entry["name"].string).font(.headline); Spacer(); Button { command("context.favorite", ["workspaceId": .string(workspace), "id": entry["id"], "enabled": .bool(!context["favorites"].array.contains(entry["id"])), "expectedRevision": context["revision"]]) } label: { Image(systemName: context["favorites"].array.contains(entry["id"]) ? "star.fill" : "star") }.buttonStyle(.borderless).accessibilityLabel("Favorite " + entry["name"].string) }
-            Text(entry["path"].string).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-            Text(entry["kind"].string + (entry["missing"].bool ? " · missing" : "")).font(.caption).foregroundStyle(.secondary)
-            if entry["kind"].string == "mcp" { Text(entry["integrationStatus"].string.isEmpty ? "Connection not checked on owner" : entry["integrationStatus"].string).font(.caption).foregroundStyle(.secondary) }
+            Text(entry["path"].string).font(.caption.monospaced()).foregroundStyle(NativeTheme.muted).textSelection(.enabled)
+            Text(entry["kind"].string + (entry["missing"].bool ? " · missing" : "")).font(.caption).foregroundStyle(NativeTheme.muted)
+            if entry["kind"].string == "mcp" { Text(entry["integrationStatus"].string.isEmpty ? "Connection not checked on owner" : entry["integrationStatus"].string).font(.caption).foregroundStyle(NativeTheme.muted) }
             if !entry["unsupportedAgentFields"].array.isEmpty { Text(entry["unsupportedAgentFields"].array.map(\.string).joined(separator: "; ")).font(.caption).foregroundStyle(.orange) }
             Picker("Load in", selection: Binding(get: { entry["mode"].string }, set: { mode in command("context.mode", ["workspaceId": .string(workspace), "id": entry["id"], "mode": .string(mode), "expectedRevision": context["revision"]]) })) { ForEach(contextModes, id: \.0) { Text($0.1).tag($0.0) } }.disabled(busy || !store.connected)
         }.padding(.vertical, 5)
+    }
+    private func addFolder() {
+        let folder = newFolder.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard NativeLibraryFolders.permits(folder, in: NativeLibraryFolders.registered(store)), !roots.contains(folder) else { return }
+        newFolder = ""
+        command("context.addFolders", ["workspaceId": .string(workspace), "folders": .array([.string(folder)]), "expectedRevision": context["revision"]])
+    }
+    private func createWorkspace() {
+        let name = newWorkspaceName.trimmingCharacters(in: .whitespacesAndNewlines), folder = newWorkspaceFolder.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, NativeLibraryFolders.permits(folder, in: NativeLibraryFolders.registered(store)) else { return }
+        creating = false; newWorkspaceName = ""; newWorkspaceFolder = ""
+        command("context.update", ["action": .string("workspace"), "create": .bool(true), "name": .string(name), "cwd": .string(folder), "expectedRevision": context["revision"]])
+    }
+    private func removeFolder(_ folder: String) {
+        command("context.update", ["action": .string("remove-folder"), "workspaceId": .string(workspace), "folder": .string(folder), "expectedRevision": context["revision"]])
     }
     private func folderAccess(_ folder: String, _ access: String) {
         var approvals = profile["approvals"].object
@@ -566,6 +613,11 @@ struct NativeWorkspaceIdentity: Identifiable, Hashable {
 /// `<kind>-navigation:<id>` draft is the source of truth for the project tab strip,
 /// the iPhone drawer and the iPad sidebar; views never keep a second copy.
 enum NativeWorkspaceNavigation {
+    @MainActor static func fileTabKey(_ navigationKey: String) -> String { navigationKey + ":file-locations" }
+    @MainActor static func resourceTabKey(_ navigationKey: String, account: String) -> String { navigationKey + ":resources:" + account }
+    @MainActor static func localFileTabs(navigationKey: String, remote: RemoteStore) -> [JSON] {
+        remote.draft(fileTabKey(navigationKey)).array.map { .object(["id": $0["tabID"], "type": .string("files"), "title": $0["title"], "workspaceFile": $0]) }
+    }
     static func deduplicated(_ ids: [String]) -> [String] { var seen = Set<String>(); return ids.filter { !$0.isEmpty && seen.insert($0).inserted } }
     @MainActor static func run(_ id: String, remote: RemoteStore) -> JSON { remote.chats[id] ?? remote.stateValue("runs").array.first { $0["id"].string == id } ?? .object(["id": .string(id), "title": .string("Chat")]) }
     @MainActor static func showWorkspaceLanding(_ workspaceID: String, remote: RemoteStore) {
@@ -682,18 +734,18 @@ struct NativeWorkspacesView: View {
             NativeList {
                 ForEach(NativeWorkspaceIdentity.all(destinations).filter { search.isEmpty || ($0.profile["name"].string + " " + $0.hostName).localizedCaseInsensitiveContains(search) }) { entry in
                     HStack {
-                        Button { open(entry) } label: { VStack(alignment: .leading, spacing: 5) { Label(entry.profile["name"].string, systemImage: "square").font(.headline); Text(entry.hostName + (destinations.remote(for: entry.hostID)?.supportsProjects == true ? " · \(destinations.remote(for: entry.hostID)?.projectCatalog.projects(in: entry.workspaceID).count ?? 0) projects" : "")).font(.caption).foregroundStyle(.secondary); Text(entry.profile["cwd"].string).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1) } }.buttonStyle(.plain)
+                        Button { open(entry) } label: { VStack(alignment: .leading, spacing: 5) { Label(entry.profile["name"].string, systemImage: "square").font(.headline); Text(entry.hostName + (destinations.remote(for: entry.hostID)?.supportsProjects == true ? " · \(destinations.remote(for: entry.hostID)?.projectCatalog.projects(in: entry.workspaceID).count ?? 0) projects" : "")).font(.caption).foregroundStyle(NativeTheme.muted); Text(entry.profile["cwd"].string).font(.caption.monospaced()).foregroundStyle(NativeTheme.muted).lineLimit(1) } }.buttonStyle(.plain)
                         Spacer()
                         Button { copying = entry } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.borderless).accessibilityLabel("Copy " + entry.profile["name"].string).disabled(destinations.remote(for: entry.hostID)?.connected != true)
                     }.padding(.vertical, 5)
                 }
-                if NativeWorkspaceIdentity.all(destinations).isEmpty { Text("Connect a computer to see its workspaces.").foregroundStyle(.secondary) }
+                if NativeWorkspaceIdentity.all(destinations).isEmpty { Text("Connect a computer to see its workspaces.").foregroundStyle(NativeTheme.muted) }
             }.navigationTitle(NativeDesignPreview.enabled ? "" : "Workspaces").nativeFeaturePage("Workspaces", search: $search).refreshable { await destinations.refreshAll() }
                 .modifier(NativePageSwipe(enabled: NativePhonePreview.enabled, phone: true, blockBack: true, blockForward: previous == nil, forward: { if let previous { open(previous) } }, interactive: false))
                 .toolbar { Button("New workspace", systemImage: "plus") { creating = true }.disabled(!destinations.destinations.contains { destinations.remote(for: $0.id)?.connected == true }) }
                 .navigationDestination(item: $selected) { entry in if let remote = destinations.remote(for: entry.hostID) { NativeWorkspaceView(workspaceID: entry.workspaceID).environment(remote).modifier(NativePhoneBackNavigation()) } }
-                .sheet(item: $copying) { entry in NativeWorkspaceCopyView(source: entry) { copy in copying = nil; destinations.remote(for: copy.hostID)?.setDraft("workspace-page:" + copy.workspaceID, .string("Configuration")); open(copy) } }
-                .sheet(isPresented: $creating) { NativeWorkspaceCreateView { entry in creating = false; destinations.remote(for: entry.hostID)?.setDraft("workspace-page:" + entry.workspaceID, .string("Configuration")); open(entry) } }
+                .nativeSheet(item: $copying) { entry in NativeWorkspaceCopyView(source: entry) { copy in copying = nil; destinations.remote(for: copy.hostID)?.setDraft("workspace-page:" + copy.workspaceID, .string("Configuration")); open(copy) } }
+                .nativeSheet(isPresented: $creating) { NativeWorkspaceCreateView { entry in creating = false; destinations.remote(for: entry.hostID)?.setDraft("workspace-page:" + entry.workspaceID, .string("Configuration")); open(entry) } }
         }.task { await destinations.refreshAll() }
         .onAppear { if NativePhonePreview.enabled, let requestedWorkspace { selected = requestedWorkspace } }
         .onChange(of: requestedWorkspace) { _, value in if NativePhonePreview.enabled { selected = value } }
@@ -721,7 +773,7 @@ struct NativeWorkspaceCreateView: View {
                 TextField("Workspace name", text: $name)
                 Picker("Computer", selection: $hostID) { ForEach(destinations.destinations) { Text($0.label).tag($0.id) } }
                 Picker("Starting folder", selection: $folder) { Text("Choose a configured folder").tag(""); ForEach(roots, id: \.self) { Text($0).tag($0) } }
-                Text("Choose a folder already configured on the selected computer. Add other folders from its desktop configuration.").font(.caption).foregroundStyle(.secondary)
+                Text("Choose a folder already configured on the selected computer. Add other folders from its desktop configuration.").font(.caption).foregroundStyle(NativeTheme.muted)
                 if !message.isEmpty { Text(message).foregroundStyle(.orange) }
             }.nativeEditorSurface().navigationTitle("New workspace").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -744,7 +796,9 @@ struct NativeWorkspaceCreateView: View {
 
 struct NativeWorkspaceContentView: View {
     @Environment(RemoteStore.self) var store
+    @Environment(NativeRemoteDesktopSessions.self) private var remoteDesktopSessions
     @EnvironmentObject var shared: SharedAppStore
+    @EnvironmentObject private var life: LifeStore
     @EnvironmentObject private var phoneChrome: NativePhoneChrome
     @EnvironmentObject var destinations: DestinationStore
     let workspaceID: String
@@ -752,6 +806,7 @@ struct NativeWorkspaceContentView: View {
     var onOpenProject: (String) -> Void = { _ in }
     var onOpenMain: ((AggregateChat) -> Void)? = nil
     @Environment(\.nativePhoneAreaActive) private var areaActive
+    @Environment(\.nativeLandscapePageInsets) private var landscapeInsets
     @Environment(\.scenePhase) private var scenePhase
     private var profile: JSON { store.stateValue("context")["workspaces"].array.first { $0["id"].string == workspaceID } ?? .null }
     private var hostID: String { store.connection?.hostId ?? "" }
@@ -771,6 +826,8 @@ struct NativeWorkspaceContentView: View {
     }
     @State private var reorder = false
     @State private var contentFrame: CGRect = .zero
+    @State private var terminalPicker = false
+    @State private var documentPicker = false
     private var setups: [NativeChatSetup] {
         let owner = (shared.workspaceContentDescriptors[scope] ?? []).filter { $0["setup"] != .null }.map { NativeChatSetup(id: $0["id"].string, hostID: hostID, workspaceID: workspaceID, projectID: projectID, internet: $0["setup"]["kind"].string == "internet") }
         return owner + (navigation["setupPlaceholdersMigrated"].bool ? [] : navigation["setups"].array.compactMap(NativeChatSetup.decode).filter { old in !owner.contains(where: { $0.id == old.id }) })
@@ -778,18 +835,96 @@ struct NativeWorkspaceContentView: View {
     private var orderedChildren: [JSON] {
         NativeWorkspaceNavigation.children(scope: scope, navigationKey: navigationKey, remote: store, shared: shared)
             + scratchTabs.map { .object(["id": $0["tabID"], "type": .string("scratch"), "title": $0["title"]]) }
-            + fileLocations.map { .object(["id": $0["tabID"], "type": .string("files"), "title": $0["title"], "workspaceFile": $0]) }
+            + instantMessageTabs.map { .object(["id":$0["tabID"],"type":.string("instant-message"),"title":.string("Instant Messages")]) }
+            + NativeWorkspaceNavigation.localFileTabs(navigationKey: navigationKey, remote: store)
+            + scopedResourceTabs
+            + terminalTabs
     }
-    private var fileLocations: [JSON] { store.draft(navigationKey + ":file-locations").array }
+    private var terminalKey: String { navigationKey + ":terminal-viewers" }
+    private var terminalTabs: [JSON] { store.draft(terminalKey).array }
+    private func openTerminal(_ terminal: NativeTerminalReference) {
+        if let existing = orderedChildren.first(where: { $0["type"].string == "terminal" && $0["terminalId"].string == terminal.id }) {
+            selected = existing["id"].string
+            return
+        }
+        let id = "terminal-viewer:" + terminal.id
+        let tab: JSON = .object(["id": .string(id), "type": .string("terminal"), "title": .string(terminal.title), "terminalId": .string(terminal.id)])
+        store.setDraft(terminalKey, .array(Array((terminalTabs + [tab]).suffix(25))))
+        selected = id
+    }
+    private var newBrowserActions: [NativeNewTabAction] {
+        let lifeAvailable = life.credential?.appAuthorized == true || ProcessInfo.processInfo.arguments.contains("--synthetic-life")
+        var actions = [
+            NativeNewTabAction(title: "Workspace files", symbol: "folder", replacesBlank: false, run: openWorkspaceFiles),
+            NativeNewTabAction(title: "Markdown file", symbol: "doc.text", enabled: store.connected, replacesBlank: false, run: { documentPicker = true }),
+            NativeNewTabAction(title: "Scratch", symbol: "note.text", enabled: store.connected, replacesBlank: false, run: { Task { await newScratch() } }),
+            NativeNewTabAction(title: "Reminders", symbol: "checklist", enabled: lifeAvailable, run: { addScopedResource("reminder", title: "Reminders") }),
+            NativeNewTabAction(title: "Remote Desktop", symbol: NativeTabSymbol.remoteDesktop, enabled: lifeAvailable, run: { addScopedResource("remote-desktop", title: "Remote Desktop") }),
+            NativeNewTabAction(title: "Terminal on host", symbol: "terminal", enabled: store.connected, replacesBlank: false, run: { terminalPicker = true }),
+            NativeNewTabAction(title: "New chat", symbol: "bubble.left.and.bubble.right", enabled: store.connected, replacesBlank: false, run: { openSetup(internet: false) }),
+            NativeNewTabAction(title: "Internet Search", symbol: "magnifyingglass", enabled: store.connected, replacesBlank: false, run: { openSetup(internet: true) }),
+        ]
+        if life.instantMessagesSettings["enabled"].bool && life.instantMessagesSettings["available"].bool {
+            actions.insert(NativeNewTabAction(title: "Instant Messages", symbol: "bubble.left.and.bubble.right", run: addInstantMessage), at: 0)
+        }
+        return actions
+    }
+    private var scopedResourceKey: String { NativeWorkspaceNavigation.resourceTabKey(navigationKey, account: life.accountIdentity) }
+    private var scopedResourceTabs: [JSON] { store.draft(scopedResourceKey).array }
+    private func addScopedResource(_ kind: String, title: String) {
+        let id = kind + ":" + UUID().uuidString
+        let tab: JSON = .object(["id": .string(id), "type": .string(kind), "title": .string(title)])
+        store.setDraft(scopedResourceKey, .array(scopedResourceTabs + [tab]))
+        selected = id
+    }
+    private func rememberScopedResourceTitle(_ title: String, id: String) {
+        let tabs = scopedResourceTabs.map { tab -> JSON in
+            guard tab["id"].string == id else { return tab }
+            var fields = tab.object
+            fields["title"] = .string(title)
+            return .object(fields)
+        }
+        store.setDraft(scopedResourceKey, .array(tabs))
+    }
+    private var fileTabKey: String { NativeWorkspaceNavigation.fileTabKey(navigationKey) }
+    private var fileLocations: [JSON] { store.draft(fileTabKey).array }
+    private func openWorkspaceFiles() {
+        let placeholder = shared.tabs(in: scope).first { $0.id == selected && ($0.url ?? "").isEmpty }
+        let id = "files:default"
+        if !fileLocations.contains(where: { $0["tabID"].string == id }) {
+            let entry: JSON = .object(["tabID": .string(id), "title": .string("Workspace files"), "kind": .string("files"), "workspaceId": .string(workspaceID)])
+            store.setDraft(fileTabKey, .array(fileLocations + [entry]))
+        }
+        selected = id
+        if let placeholder { shared.close(placeholder.id) }
+    }
     private func openFileLocation(_ reference: JSON) {
         let id = "files:" + UUID().uuidString
         var entry = reference.object; entry["tabID"] = .string(id)
-        store.setDraft(navigationKey + ":file-locations", .array(Array((fileLocations + [.object(entry)]).suffix(25))))
+        store.setDraft(fileTabKey, .array(Array((fileLocations + [.object(entry)]).suffix(25))))
         selected = id
     }
     // Scratches opened from this page are tabs of this workspace/project, like files and chats.
     @State private var scratchTabs: [JSON] = []
+    @State private var instantMessageTabs:[JSON]=[]
+    private var instantMessageKey:String { "proteus.im.project-tabs|"+life.accountIdentity+"|"+scope }
+    private func saveInstantMessageTabs() { if let data=try? JSONEncoder().encode(instantMessageTabs) { UserDefaults.standard.set(data,forKey:instantMessageKey) } }
+    private func restoreInstantMessageTabs() { if let data=UserDefaults.standard.data(forKey:instantMessageKey),let rows=try? JSONDecoder().decode([JSON].self,from:data) { instantMessageTabs=rows } else { instantMessageTabs=[] } }
+    private func addInstantMessage() { guard life.instantMessagesSettings["enabled"].bool,life.instantMessagesSettings["available"].bool else{return};let id="instant-message:"+UUID().uuidString;instantMessageTabs.append(.object(["tabID":.string(id),"title":.string("Instant Messages"),"accountID":.string(life.accountIdentity)]));saveInstantMessageTabs();selected=id }
+    private func closeInstantMessage(_ id:String) { selectNeighborBeforeClose(id);instantMessageTabs.removeAll{$0["tabID"].string==id};saveInstantMessageTabs() }
     private var scratchKey: String { scopeKind + "-scratches:" + scopeID }
+    private func newScratch() async {
+        do {
+            let status = try await store.request("scratchpad.command", ["action": .string("status")])
+            guard status["configured"].bool, !status["rootId"].string.isEmpty else {
+                throw RemoteError(message: "Configure Scratchpad on the owning computer first.")
+            }
+            let id = UUID().uuidString
+            openScratch(.object(["tabID": .string("scratch:" + id), "kind": .string("scratch"), "title": .string("Untitled"),
+                "hostID": .string(hostID), "rootID": status["rootId"], "operationID": .string(id), "workspaceId": .string(workspaceID),
+                "projectId": projectID.map(JSON.string) ?? .null]))
+        } catch { store.error = error.localizedDescription }
+    }
     private func openScratch(_ reference: JSON) {
         let id = reference["tabID"].string; guard !id.isEmpty else { return }
         if !scratchTabs.contains(where: { $0["tabID"].string == id }) { scratchTabs.append(reference) }
@@ -830,35 +965,7 @@ struct NativeWorkspaceContentView: View {
     private var contextualContent: some View {
         VStack(spacing: 0) {
             if !hidesWorkspaceStrip { workspaceTabStrip; Divider() }
-            // N11-32: Files (streamed from the owning computer) sits beside Chats and Tabs in a
-            // project; workspace pages keep a labelled entry point.
-            if selected == "workspace" && projectID == nil { Button("Files on \(store.displayName)", systemImage: "folder") { page = "Files" }.padding(.horizontal, 12).padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("workspace-files") }
-            if selected == "workspace" {
-                if projectID != nil { Picker("Project page", selection: Binding(get: { page }, set: { page = $0 })) { Text("Chats").tag("Chats"); Text("Tabs").tag("Tabs"); Text("Scratches").tag("Scratches"); Text("Reminders").tag("Reminders"); Text("Files").tag("Files") }.pickerStyle(.segmented).padding(12).accessibilityIdentifier("workspace-files") }
-                if page == "Files" { NativeFileBrowser(workspaceID: workspaceID, onOpenFile: openFile, onOpenLocation: openFileLocation).environment(store) }
-                else if page == "Scratches" { ScratchpadView(owner: store, projectID: projectID, workspaceID: projectID == nil ? workspaceID : nil) }
-                else if page == "Reminders" { LifeScopedRemindersView(workspaceID: workspaceID, projectID: projectID) }
-                else if page == "Projects" && projectID == nil && store.supportsProjects { NativeProjectsView(workspaceID: workspaceID, onOpen: onOpenProject) }
-                else if page == "Tabs" { NativeWorkspaceTabsView(workspaceID: workspaceID, projectID: projectID, onOpen: openManagedTab).environment(store) }
-                else if page == "Configuration" { ContextView(workspaceID: workspaceID).environment(store) }
-                else { AggregateChatsView(onSelect: { openChat($0.run["id"].string) }, lockedWorkspaceID: workspaceID, lockedHostID: hostID, lockedProjectID: projectID, initialChatType: "all") }
-            } else if let setup = setups.first(where: { "draft:" + $0.id == selected }) {
-                NewChatView(internet: setup.internet, lockedWorkspaceID: workspaceID, lockedProjectID: projectID, draftKey: setup.draftKey, onCancel: { closeSetup(setup.id) }) { id in closeSetup(setup.id); openChat(id) }.environment(store).id(setup.id)
-            } else if let file = orderedChildren.first(where: { $0["id"].string == selected })?["workspaceFile"], file != .null {
-                let location = file["kind"].string == "files"
-                NativeFileBrowser(workspaceID: file["workspaceId"].string, initialFile: location ? nil : file, initialLocation: location ? file : nil, onOpenFile: openFile, onOpenLocation: openFileLocation).environment(store).id(selected)
-            } else if let reference = scratchTabs.first(where: { $0["tabID"].string == selected }) {
-                ScratchpadResourceTab(id: selected, reference: reference, changed: { updateScratch($0) }).id(selected)
-            } else if selected.hasPrefix("chat:") { ChatView(id: String(selected.dropFirst(5)), onBack: { selected = "workspace" }, workspaceBrowserScope: scope).environment(store).id(selected) }
-            else if selected.hasPrefix("document:"), let document = shared.documents(in: scope).first(where: { "document:" + $0.id == selected }), let chatID = document.sourceChatID {
-                ChatView(id: chatID, onBack: { selected = "workspace" }, workspaceBrowserScope: scope, resourceDocumentID: document.id).environment(store).id(selected)
-            }
-            else if let browser = shared.tabs(in: scope).first(where: { $0.id == selected }), let preview = shared.documents(in: scope).first(where: { $0.previewTabID == (browser.contentTabId ?? browser.id) }), let chatID = preview.sourceChatID {
-                ChatView(id: chatID, onBack: { selected = "workspace" }, workspaceBrowserScope: scope, resourceDocumentID: preview.id).environment(store).id(selected)
-            }
-            else if selected.hasPrefix("remote:") {
-                ContentUnavailableView("Available on \(store.displayName)", systemImage: "desktopcomputer", description: Text("This saved terminal or host document remains on its computer. For workspace files, allow Browse files in this device’s Connections settings.")).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else { TeamBrowserView(scope: scope, showTabs: false, tabID: selected, onBackToList: { selected = "workspace" }, newTabOptions: [NativeNewTabAction(title: "New chat", symbol: "bubble.left.and.bubble.right", enabled: store.connected, replacesBlank: false, run: { openSetup(internet: false) }), NativeNewTabAction(title: "Internet Search", symbol: "magnifyingglass", enabled: store.connected, replacesBlank: false, run: { openSetup(internet: true) })]) }
+            workspacePageContent.nativeLandscapePageSides()
         }
         // Children swipe back to this home over its last image; the home swipes forward to the last tab.
         .environment(\.nativeSelectResource, { id, resourceScope in
@@ -879,15 +986,34 @@ struct NativeWorkspaceContentView: View {
             if shared.tabs(in: scope).contains(where: { $0.id == selected }) { shared.select(selected, in: scope) }
         }).background(NativeTheme.background).navigationTitle(NativeDesignPreview.enabled ? "" : profile["name"].string).navigationBarTitleDisplayMode(.inline)
             .nativeFeaturePage(projectID.flatMap { store.projectCatalog.project(id: $0, workspaceID: workspaceID)?["name"].string } ?? profile["name"].string, barHidden: NativePhonePreview.enabled)
-            .sheet(isPresented: $reorder) { NativeTabReorderSheet(items: orderedChildren.filter { $0["sortId"] != .null }.map { (id: $0["id"].string, title: $0["title"].string) }) { ids in let children = orderedChildren; mutateTabs([.object(["action": .string("reorder"), "ids": .array(ids.compactMap { id in children.first { $0["id"].string == id }?["sortId"] })])]) } }
+            .nativeSheet(isPresented: $reorder) { NativeTabReorderSheet(items: orderedChildren.filter { $0["sortId"] != .null }.map { (id: $0["id"].string, title: $0["title"].string) }) { ids in let children = orderedChildren; mutateTabs([.object(["action": .string("reorder"), "ids": .array(ids.compactMap { id in children.first { $0["id"].string == id }?["sortId"] })])]) } }
+            .nativeSheet(isPresented: $terminalPicker) { NativeTerminalPicker(owner: store, workspaceID: workspaceID, onOpen: openTerminal) }
+            .nativeSheet(isPresented: $documentPicker) {
+                NavigationStack {
+                    NativeFileBrowser(workspaceID: workspaceID, onOpenFile: { file in documentPicker = false; openFile(file) }, picksFile: true)
+                        .environment(store).navigationTitle("Open a workspace file").navigationBarTitleDisplayMode(.inline)
+                        .toolbar { Button("Cancel") { documentPicker = false } }
+                }
+            }
             .environment(\.nativeOpenChatSetup, { request in if request.hostID == hostID { openSetup(internet: request.internet) } })
-            .onChange(of: shared.scopedSelection[scope]) { _, value in if (orderedChildren.first(where: { $0["id"].string == selected })?["workspaceFile"] ?? .null) == .null, let value, value != selected { selected = value } }
+            .onChange(of: shared.scopedSelection[scope]) { _, value in
+                guard !instantMessageTabs.contains(where: { $0["tabID"].string == selected }),
+                      !scopedResourceTabs.contains(where: { $0["id"].string == selected }),
+                      (orderedChildren.first(where: { $0["id"].string == selected })?["workspaceFile"] ?? .null) == .null,
+                      let value, value != selected else { return }
+                selected = value
+            }
             .onChange(of: shared.workspaceContentDescriptors[scope]) { _, value in
                 guard let value else { return }
                 reconcileProjectTabSelection()
                 NativeWorkspaceNavigation.adoptOwnerChats(value, navigationKey: navigationKey, remote: store)
             }
-            .onAppear { reconcileProjectTabSelection(); claimBack() }
+            .onAppear { restoreInstantMessageTabs();reconcileProjectTabSelection(); claimBack() }
+            .onChange(of:life.accountIdentity) { _,_ in
+                if instantMessageTabs.contains(where: { $0["tabID"].string == selected })
+                    || selected.hasPrefix("remote-desktop:") || selected.hasPrefix("reminder:") { selected = "workspace" }
+                restoreInstantMessageTabs()
+            }
             .onChange(of: selected) { old, new in
                 if NativePhonePreview.enabled && areaActive { phoneChrome.revealNavigation() }
                 rememberLeaving(old, new); claimBack()
@@ -897,9 +1023,71 @@ struct NativeWorkspaceContentView: View {
             .onDisappear { if NativePhonePreview.enabled { phoneChrome.contentOwnsBack = false } }
             // Poll only while this project is on screen; hidden phone areas stay mounted.
             .task(id: scope + String(areaActive) + String(scenePhase == .active) + String(store.connected)) { guard areaActive, scenePhase == .active else { return }; destinations.activateVisibleOwner(hostID); migrateSetupPlaceholders(); while !Task.isCancelled { await shared.refreshContentTabs(scope: scope, remote: store, kind: scopeKind, id: scopeID); try? await Task.sleep(for: .seconds(3)) } }
+            .task(id: scope + String(shouldPrefetchBrowserPreviews)) {
+                guard let projectID, shouldPrefetchBrowserPreviews else { return }
+                await shared.prefetchProjectBrowserPreviews(projectID, scope: scope, remote: store)
+            }
+            .nativeLandscapeEdgeToEdge()
+    }
+    private var shouldPrefetchBrowserPreviews: Bool {
+        projectID != nil && areaActive && scenePhase == .active && store.connected
+            && shared.workspaceContentDescriptors[scope] != nil
+            && store.stateValue("capabilities").array.contains(.string("tabs.project-previews.v1"))
     }
     private var workspacePageNames: [String] { projectID == nil ? (store.supportsProjects ? ["Projects", "Chats", "Tabs", "Scratches", "Reminders", "Configuration"] : ["Chats", "Tabs", "Scratches", "Reminders", "Configuration"]) : [] }
     private var homeTabID: String { selected == "workspace" ? (projectID == nil ? "page:" + page : "page:home") : selected }
+    private var workspacePageContent: some View {
+        VStack(spacing: 0) {
+            // N11-32: Files (streamed from the owning computer) sits beside Chats and Tabs in a
+            // project; workspace pages keep a labelled entry point.
+            if selected == "workspace" && projectID == nil { Button("Files on \(store.displayName)", systemImage: "folder") { page = "Files" }.padding(.horizontal, 12).padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("workspace-files") }
+            if selected == "workspace" {
+                if projectID != nil { Picker("Project page", selection: Binding(get: { page }, set: { page = $0 })) { Text("Chats").tag("Chats"); Text("Tabs").tag("Tabs"); Text("Scratches").tag("Scratches"); Text("Reminders").tag("Reminders"); Text("Files").tag("Files") }.pickerStyle(.segmented).padding(12).accessibilityIdentifier("workspace-files") }
+                if page == "Files" { NativeFileBrowser(workspaceID: workspaceID, onOpenFile: openFile, onOpenLocation: openFileLocation).environment(store) }
+                else if page == "Scratches" { ScratchpadView(owner: store, projectID: projectID, workspaceID: projectID == nil ? workspaceID : nil) }
+                else if page == "Reminders" { LifeScopedRemindersView(workspaceID: workspaceID, projectID: projectID) }
+                else if page == "Projects" && projectID == nil && store.supportsProjects { NativeProjectsView(workspaceID: workspaceID, onOpen: onOpenProject) }
+                else if page == "Tabs" { NativeWorkspaceTabsView(workspaceID: workspaceID, projectID: projectID, onOpen: openManagedTab).environment(store) }
+                else if page == "Configuration" { ContextView(workspaceID: workspaceID).environment(store) }
+                else { AggregateChatsView(onSelect: { openChat($0.run["id"].string) }, lockedWorkspaceID: workspaceID, lockedHostID: hostID, lockedProjectID: projectID, initialChatType: "all") }
+            } else if let setup = setups.first(where: { "draft:" + $0.id == selected }) {
+                NewChatView(internet: setup.internet, lockedWorkspaceID: workspaceID, lockedProjectID: projectID, draftKey: setup.draftKey, onCancel: { closeSetup(setup.id) }) { id in closeSetup(setup.id); openChat(id) }.environment(store).id(setup.id)
+            } else if let file = orderedChildren.first(where: { $0["id"].string == selected })?["workspaceFile"], file != .null {
+                let location = file["kind"].string == "files"
+                NativeFileBrowser(workspaceID: file["workspaceId"].string, initialFile: location ? nil : file,
+                    initialLocation: location && !file["rootId"].string.isEmpty ? file : nil, onOpenFile: openFile,
+                    onOpenLocation: openFileLocation, memoryScope: scope + ":" + selected).environment(store).id(selected)
+            } else if let resource = scopedResourceTabs.first(where: { $0["id"].string == selected }) {
+                if resource["type"].string == "remote-desktop" {
+                    let id = resource["id"].string
+                    if let viewer = remoteDesktopSessions.tabs[id], viewer.account == life.accountIdentity {
+                        NativeRemoteDesktopView(session: viewer) { rememberScopedResourceTitle($0, id: id) }.id(id)
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .task(id: id) { remoteDesktopSessions.tabs[id] = NativeRemoteDesktopTab(account: life.accountIdentity) }
+                    }
+                } else if resource["type"].string == "reminder" {
+                    LifeScopedRemindersView(workspaceID: workspaceID, projectID: projectID).id(selected)
+                }
+            } else if let reference = scratchTabs.first(where: { $0["tabID"].string == selected }) {
+                ScratchpadResourceTab(id: selected, reference: reference, changed: { updateScratch($0) }).id(selected)
+            } else if let reference=instantMessageTabs.first(where:{$0["tabID"].string==selected}),reference["accountID"].string==life.accountIdentity {
+                if life.instantMessagesSettings["enabled"].bool && life.instantMessagesSettings["available"].bool { LifeInstantMessagesFeatureView(storageNamespace: scope + ":" + selected, restoredConversationID: reference["conversationId"].string).id(selected) } else { ContentUnavailableView("Instant Messages unavailable",systemImage:"bubble.left.and.bubble.right") }
+            } else if selected.hasPrefix("chat:") { ChatView(id: String(selected.dropFirst(5)), onBack: { selected = "workspace" }, workspaceBrowserScope: scope).environment(store).id(selected) }
+            else if selected.hasPrefix("document:"), let document = shared.documents(in: scope).first(where: { "document:" + $0.id == selected }), let chatID = document.sourceChatID {
+                ChatView(id: chatID, onBack: { selected = "workspace" }, workspaceBrowserScope: scope, resourceDocumentID: document.id).environment(store).id(selected)
+            }
+            else if let browser = shared.tabs(in: scope).first(where: { $0.id == selected }), let preview = shared.documents(in: scope).first(where: { $0.previewTabID == (browser.contentTabId ?? browser.id) }), let chatID = preview.sourceChatID {
+                ChatView(id: chatID, onBack: { selected = "workspace" }, workspaceBrowserScope: scope, resourceDocumentID: preview.id).environment(store).id(selected)
+            }
+            else if let row = orderedChildren.first(where: { $0["id"].string == selected && $0["type"].string == "terminal" }),
+                    let terminal = NativeTerminalReference(id: row["terminalId"].string, title: row["title"].string) {
+                NativeRemoteTerminalView(owner: store, terminal: terminal).id(terminal.id)
+            } else if selected.hasPrefix("remote:") {
+                ContentUnavailableView("Available on \(store.displayName)", systemImage: "desktopcomputer", description: Text("For workspace files, allow Browse files in this device’s Connections settings.")).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else { TeamBrowserView(scope: scope, showTabs: false, tabID: selected, onBackToList: { selected = "workspace" }, newTabOptions: newBrowserActions) }
+        }
+    }
     private var workspaceTabStrip: some View {
         HStack(spacing: 0) {
             // The only sidebar control on iPhone and (for workspace tabs) iPad; no header bar.
@@ -908,33 +1096,60 @@ struct NativeWorkspaceContentView: View {
                 HStack(spacing: 0) {
                     // The project home scrolls with its tabs; a pinned tab costs too much width on iOS.
                     if let projectID {
-                        NativeTabSelectButton(id: "page:home") { selected = "workspace" } label: { Label(store.projectCatalog.project(id: projectID, workspaceID: workspaceID)?["name"].string ?? "Project", systemImage: "folder").lineLimit(1).frame(maxWidth: 200).padding(12).background(selected == "workspace" ? NativeTheme.accent.opacity(0.12) : .clear) }.overlay(alignment: .bottom) { Rectangle().fill(selected == "workspace" ? NativeTheme.accent : .clear).frame(height: 2) }.accessibilityIdentifier("project-pinned-tab").id("page:home")
+                        NativeTabSelectButton(id: "page:home") { selected = "workspace" } label: {
+                            NativeContentTabLabel(title: store.projectCatalog.project(id: projectID, workspaceID: workspaceID)?["name"].string ?? "Project", symbol: "folder")
+                                .frame(maxWidth: 200).padding(12).background(selected == "workspace" ? NativeTheme.accent.opacity(0.12) : .clear)
+                        }.overlay(alignment: .bottom) { Rectangle().fill(selected == "workspace" ? NativeTheme.accent : .clear).frame(height: 2) }.accessibilityIdentifier("project-pinned-tab").id("page:home")
                         Divider().frame(height: 24)
                     }
                     ForEach(workspacePageNames, id: \.self) { name in
-                        NativeTabSelectButton(id: "page:" + name) { selected = "workspace"; page = name } label: { Text(name) }.padding(.horizontal, 10).padding(.vertical, 12).background(selected == "workspace" && page == name ? NativeTheme.accent.opacity(0.12) : .clear).overlay(alignment: .bottom) { Rectangle().fill(selected == "workspace" && page == name ? NativeTheme.accent : .clear).frame(height: 2) }.accessibilityIdentifier("workspace-page-" + name).id("page:" + name)
+                        NativeTabSelectButton(id: "page:" + name) { selected = "workspace"; page = name } label: { Text(name).foregroundStyle(NativeTheme.tabTitle) }.padding(.horizontal, 10).padding(.vertical, 12).background(selected == "workspace" && page == name ? NativeTheme.accent.opacity(0.12) : .clear).overlay(alignment: .bottom) { Rectangle().fill(selected == "workspace" && page == name ? NativeTheme.accent : .clear).frame(height: 2) }.accessibilityIdentifier("workspace-page-" + name).id("page:" + name)
                         Divider().frame(height: 24)
                     }
                     ForEach(orderedChildren, id: \.self) { child in workspaceChild(child); Divider().frame(height: 24) }
                 }
             }.scrollIndicators(.hidden)
-            Button { shared.open(nil, scope: scope); selected = shared.selected(in: scope) ?? "workspace" } label: { Image(systemName: "plus").padding(12) }.accessibilityLabel("New workspace tab")
-        }.buttonStyle(.plain).nativeTabBar()
+            Button { shared.open(nil, scope: scope); selected = shared.selected(in: scope) ?? "workspace" } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+                .accessibilityLabel("New workspace tab").accessibilityIdentifier(projectID == nil ? "workspace-add-tab" : "project-add-tab")
+        }
+        // Keep the drawer button's center clear of the rounded corner in landscape.
+        .padding(.leading, max(0, landscapeInsets.leading - 18))
+            .padding(.trailing, landscapeInsets.trailing > 0 ? 8 : 0)
+            .buttonStyle(.plain).nativeTabBar()
     }
     private func workspaceChild(_ child: JSON) -> some View {
         HStack {
             NativeTabSelectButton(id: child["id"].string) { selected = child["id"].string; if child["type"].string == "browser" { shared.select(selected, in: scope) } } label: { NativeContentTabLabel(title: child["title"].string, symbol: NativeTabSymbol.name(kind: child["type"].string, chatType: child["type"].string == "chat" ? run(child["chatId"].string)["chatType"].string : "", mediaType: child["mediaType"].string), icon: child["type"].string == "browser" ? shared.browserFavicon(child["id"].string) : nil) }.lineLimit(1).frame(maxWidth: 220).accessibilityIdentifier("workspace-child-tab-" + child["id"].string).accessibilityLabel(child["title"].string).accessibilityValue(selected == child["id"].string ? "Selected" : "")
-            Button {
-                selectNeighborBeforeClose(child["id"].string)
-                if child["type"].string == "chat-setup" { closeSetup(String(child["id"].string.dropFirst(6))) }
-                else if child["type"].string == "chat" { closeChat(child["chatId"].string) }
-                else if child["type"].string == "scratch" { closeScratch(child["id"].string) }
-                else if child["type"].string == "files" { store.setDraft(navigationKey + ":file-locations", .array(fileLocations.filter { $0["tabID"] != child["id"] })) }
-                else if child["type"].string == "browser" { shared.close(child["id"].string) }
-                else { mutateTabs([.object(["action": .string("close"), "id": child["sortId"]])]) }
-            } label: { Image(systemName: "xmark").font(.caption2) }.accessibilityLabel("Close " + child["title"].string).accessibilityIdentifier("workspace-child-close-" + child["id"].string)
+            // Close for a mobile terminal removes its viewer. A host terminal
+            // in the shared strip still belongs to the owning desktop.
+            if child["type"].string != "terminal" || child["sortId"] == .null {
+                Button { closeWorkspaceChild(child) } label: { Image(systemName: "xmark").font(.caption2) }
+                    .accessibilityLabel("Close " + child["title"].string)
+                    .accessibilityIdentifier("workspace-child-close-" + child["id"].string)
+            }
         }.padding(12).background(selected == child["id"].string ? NativeTheme.accent.opacity(0.12) : .clear).overlay(alignment: .bottom) { Rectangle().fill(selected == child["id"].string ? NativeTheme.accent : .clear).frame(height: 2) }.id(child["id"].string)
             .modifier(NativeWorkspaceChildMenu(child: child, scope: scope, hostID: hostID, onOpenMain: onOpenMain))
+    }
+    private func closeWorkspaceChild(_ child: JSON) {
+        let id = child["id"].string
+        selectNeighborBeforeClose(id)
+        switch child["type"].string {
+        case "chat-setup": closeSetup(String(id.dropFirst(6)))
+        case "chat": closeChat(child["chatId"].string)
+        case "scratch": closeScratch(id)
+        case "instant-message": closeInstantMessage(id)
+        case "remote-desktop", "reminder":
+            store.setDraft(scopedResourceKey, .array(scopedResourceTabs.filter { $0["id"].string != id }))
+            if let viewer = remoteDesktopSessions.tabs.removeValue(forKey: id) {
+                Task { await viewer.close(life: life) }
+            }
+        case "files": store.setDraft(fileTabKey, .array(fileLocations.filter { $0["tabID"] != child["id"] }))
+        case "terminal": store.setDraft(terminalKey, .array(terminalTabs.filter { $0["id"] != child["id"] }))
+        case "browser": shared.close(id)
+        default: mutateTabs([.object(["action": .string("close"), "id": child["sortId"]])])
+        }
     }
     private func openManagedTab(_ tab: JSON) {
         if projectID == nil, tab["ownerScope"].string == "project" {
@@ -961,11 +1176,20 @@ struct NativeWorkspaceContentView: View {
     private func openFile(_ reference: JSON) {
         Task {
             do {
-                guard store.stateValue("capabilities").array.contains(.string("workspace.files.tabs.v1")) else { throw RemoteError(message: "Update this computer to open shared workspace file tabs.") }
+                if !store.stateValue("capabilities").array.contains(.string("workspace.files.tabs.v1")) {
+                    var local = reference.object
+                    local["kind"] = .string("workspace-file")
+                    openFileLocation(.object(local))
+                    return
+                }
                 let sourceWorkspace = reference["workspaceId"].string.isEmpty ? workspaceID : reference["workspaceId"].string
                 let result = try await store.request("files.open", ["workspaceId": .string(sourceWorkspace), "rootId": reference["rootId"], "file": reference["file"], "scope": .string(scopeKind), "scopeId": .string(scopeID)])
-                await shared.refreshContentTabs(scope: scope, remote: store, kind: scopeKind, id: scopeID)
-                selected = "remote:" + result["tabId"].string
+                let id = result["tabId"].string
+                guard !id.isEmpty, result["tabs"].array.contains(where: { $0["id"].string == id && $0["workspaceFile"] != .null }) else {
+                    throw RemoteError(message: "The owning computer did not return a readable file tab.")
+                }
+                shared.applyContentTabs(result, scope: scope)
+                selected = "remote:" + id
             } catch { store.error = error.localizedDescription }
         }
     }
@@ -1063,10 +1287,10 @@ struct NativeWorkspaceCopyView: View {
             NativeForm {
                 TextField("Workspace name", text: $name)
                 Picker("Computer", selection: $hostID) { ForEach(destinations.destinations) { Text($0.label).tag($0.id) } }
-                Text("A local copy includes the complete configuration and approvals. Chats and open tabs remain with their original workspace.").font(.caption).foregroundStyle(.secondary)
+                Text("A local copy includes the complete configuration and approvals. Chats and open tabs remain with their original workspace.").font(.caption).foregroundStyle(NativeTheme.muted)
                 if hostID != source.hostID {
                     ForEach(sourceRoots, id: \.self) { root in Picker(root, selection: Binding(get: { mappings[root] ?? "" }, set: { mappings[root] = $0 })) { Text("Choose destination folder").tag(""); ForEach(targetRoots, id: \.self) { Text($0).tag($0) } } }
-                    Text("Folders must be mapped to configured locations on the destination computer. Approvals require review on the destination computer. Browser sessions and credentials remain on their original device.").font(.caption).foregroundStyle(.secondary) }
+                    Text("Folders must be mapped to configured locations on the destination computer. Approvals require review on the destination computer. Browser sessions and credentials remain on their original device.").font(.caption).foregroundStyle(NativeTheme.muted) }
                 if !message.isEmpty { Text(message).foregroundStyle(.orange) }
             }.nativeEditorSurface().navigationTitle("Copy workspace").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -1137,7 +1361,7 @@ struct NativeBrowserTransferView: View {
                 NativeMoveDestinationPicker(groups: browserMoveGroups, selection: $destination)
 
                 Toggle("Make a copy", isOn: $copy)
-                Text("Browser sessions stay on this device. A copy opens the address in the same browser profile; it does not copy a remote computer’s sign-in.").font(.caption).foregroundStyle(.secondary)
+                Text("Browser sessions stay on this device. A copy opens the address in the same browser profile; it does not copy a remote computer’s sign-in.").font(.caption).foregroundStyle(NativeTheme.muted)
             }.nativeEditorSurface().navigationTitle(copy ? "Copy tab" : "Move tab").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button(copy ? "Copy tab" : "Move tab") { transfer() }.disabled(busy || (!copy && destination == tab.scope)) }
@@ -1221,13 +1445,15 @@ struct NativeScopeTabRows: View {
         let children = NativeWorkspaceNavigation.children(scope: scope, navigationKey: navigationKey, remote: remote, shared: shared)
         let selected = remote.draft(navigationKey)["selected"].string
         VStack(alignment: .leading, spacing: 2) {
-            Text("Open tabs · " + owner).font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 12).padding(.top, 4)
-            if children.isEmpty { Text("No open tabs").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 6) }
+            Text("Open tabs · " + owner).font(.caption.weight(.semibold)).foregroundStyle(NativeTheme.muted).lineLimit(1).padding(.horizontal, 12).padding(.top, 4)
+            if children.isEmpty { Text("No open tabs").font(.caption).foregroundStyle(NativeTheme.muted).padding(.horizontal, 12).padding(.vertical, 6) }
             ForEach(children, id: \.self) { child in
                 let id = child["id"].string, title = child["title"].string.isEmpty ? (child["type"].string == "chat" ? "Chat" : "Tab") : child["title"].string
                 HStack(spacing: 2) {
                     Button { open(child) } label: {
-                        Label(title, systemImage: NativeTabSymbol.name(kind: child["type"].string, chatType: child["type"].string == "chat" ? NativeWorkspaceNavigation.run(child["chatId"].string, remote: remote)["chatType"].string : "", mediaType: child["mediaType"].string))
+                        Label { Text(title).foregroundStyle(NativeTheme.tabTitle) } icon: {
+                            NativeTabSymbol.image(NativeTabSymbol.name(kind: child["type"].string, chatType: child["type"].string == "chat" ? NativeWorkspaceNavigation.run(child["chatId"].string, remote: remote)["chatType"].string : "", mediaType: child["mediaType"].string))
+                        }
                             .lineLimit(2).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 9).contentShape(Rectangle())
                     }.accessibilityIdentifier("scope-tab-" + id).accessibilityValue(selected == id ? "Active" : "Inactive")
                     Button { close(child) } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(NativeTheme.accent).frame(width: 44, height: 40, alignment: .trailing).contentShape(Rectangle()) }

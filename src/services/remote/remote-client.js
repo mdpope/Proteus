@@ -2,6 +2,7 @@
 // Conversation payloads stay on this encrypted wire. Account credential custody is a separate adapter.
 import {remoteTransportLimits as limits} from './remote-transport.js';
 import {applyStatePatch} from './state-patch.js';
+import {RelayAccess, usesAccountRelay} from './relay-access.js';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -72,23 +73,32 @@ export function parsePairing(code, options) {
     return capsule;
 }
 export class BrowserRemoteClient extends EventTarget {
-    constructor(host, { socketFactory = url => new WebSocket(url), name = 'Proteus browser', onPaired = async () => {}, onCredential = async () => {}, timeoutMs = 20_000 } = {}) {
-        super(); this.host = host; this.socketFactory = socketFactory; this.name = name; this.onPaired = onPaired; this.onCredential = onCredential; this.waiting = new Map(); this.outgoing = 0; this.incoming = 0; this.sendQueue = Promise.resolve(); this.receiveQueue = Promise.resolve(); this.queuedSendBytes=0;this.queuedReceiveBytes=0;this.queuedReceivePackets=0;this.status = 'disconnected'; this.timeoutMs=timeoutMs; this.stage='relay';
+    constructor(host, { socketFactory = (url, protocols) => new WebSocket(url, protocols), relayGrant, name = 'Proteus browser', onPaired = async () => {}, onCredential = async () => {}, timeoutMs = 20_000 } = {}) {
+        super(); this.host = host; this.socketFactory = socketFactory; this.relayGrant = relayGrant; this.name = name; this.onPaired = onPaired; this.onCredential = onCredential; this.waiting = new Map(); this.outgoing = 0; this.incoming = 0; this.sendQueue = Promise.resolve(); this.receiveQueue = Promise.resolve(); this.queuedSendBytes=0;this.queuedReceiveBytes=0;this.queuedReceivePackets=0;this.status = 'disconnected'; this.timeoutMs=timeoutMs; this.stage='relay';
     }
     event(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
     progress(stage,message) { this.stage=stage;this.event('stage',{stage,message}); }
     async connect() {
-        if (this.socket) throw new Error('This connection already started.');
+        if (this.status !== 'disconnected') throw new Error('This connection already started.');
         this.status = 'connecting'; this.event('status', this.status);
-        if (this.host.inviteKey) {if(this.host.expiresAt&&Date.parse(this.host.expiresAt)<=Date.now())throw new Error('Invitation expired before connection. Generate a fresh code on the computer.');this.inviteKey = await importKey(this.host.inviteKey);}
+        let protocols;
+        try {
+            if (this.host.inviteKey) {if(this.host.expiresAt&&Date.parse(this.host.expiresAt)<=Date.now())throw new Error('Invitation expired before connection. Generate a fresh code on the computer.');this.inviteKey = await importKey(this.host.inviteKey);}
+            if (usesAccountRelay(this.host.relay)) {
+                this.progress('relay-account', 'Checking website account access to the private relay…');
+                this.relayAccess = new RelayAccess(this.relayGrant, {relay:this.host.relay,role:'client',host:this.host.hostId});
+                protocols = await this.relayAccess.protocols();
+            }
+        } catch (error) { this.fail(error.message); throw error; }
+        if (this.status === 'closed') throw new Error('Relay connection was cancelled.');
         this.progress('relay','Connecting to the relay…');
         return new Promise((resolve, reject) => {
             this.connected = { resolve, reject };
             this.timer = setTimeout(() => this.fail(this.stage==='account-save'?'Account save did not finish. Check website sign-in and retry; the computer may have consumed the invitation.':this.stage==='pairing'?'Pairing did not finish. Check the computer’s Connections page and create a fresh invitation.':'Computer authentication did not finish. Check that the computer is online and retry.'), this.timeoutMs);
-            this.socket = this.socketFactory(`${this.host.relay}/socket?role=client&host=${encodeURIComponent(this.host.hostId)}`);
+            this.socket = this.socketFactory(`${this.host.relay}/socket?role=client&host=${encodeURIComponent(this.host.hostId)}`, protocols);
             this.socket.addEventListener('message', event => this.queueMessage(event.data));
             this.socket.addEventListener('error', () => this.fail('Could not reach the relay. Check the computer connection and relay origin settings.'));
-            this.socket.addEventListener('close', event => {if(event.code===1008)this.event('recovery-blocked',{reason:'authentication'});this.fail(event.code === 1013 ? 'Computer is offline or the relay is busy. Connect the computer to the relay, then retry.' : event.code === 1012 ? 'Computer disconnected during '+this.stage+'. Reconnect when it is online.' : event.code === 1008 ? 'Relay refused the connection during '+this.stage+'. Check computer access and use a fresh invitation for pairing.' : 'Connection interrupted during '+this.stage+' (close '+event.code+'). Reconnect; pairing may require a fresh invitation.');});
+            this.socket.addEventListener('close', event => {if(event.code===1008)this.event('recovery-blocked',{reason:'authentication'});this.fail(event.code === 4003 ? 'Private relay account authorization ended. Sign in and reconnect.' : event.code === 1013 ? 'Computer is offline or the relay is busy. Connect the computer to the relay, then retry.' : event.code === 1012 ? 'Computer disconnected during '+this.stage+'. Reconnect when it is online.' : event.code === 1008 ? 'Relay refused the connection during '+this.stage+'. Check computer access and use a fresh invitation for pairing.' : 'Connection interrupted during '+this.stage+' (close '+event.code+'). Reconnect; pairing may require a fresh invitation.');});
         });
     }
     queueMessage(data) {
@@ -113,6 +123,10 @@ export class BrowserRemoteClient extends EventTarget {
     }
     async receive(packet) {
         if(this.status==='closed')return;
+        if (packet.type === 'relay.account') {
+            this.relayAccess?.maintain(this.socket, error => this.fail(error.message));
+            return;
+        }
         if (packet.type === 'challenge') {
             if (this.challenge || !/^[a-f0-9]{64}$/.test(packet.challenge || '')) throw new Error('Invalid challenge.'); this.challenge = packet.challenge;
             if (this.host.key) await this.authenticate();
@@ -205,6 +219,7 @@ export class BrowserRemoteClient extends EventTarget {
     }
     fail(message) {
         if (this.status === 'closed') return;
+        this.relayAccess?.stop();
         if(this.sendDelay){clearTimeout(this.sendDelay.timer);this.sendDelay.resolve();this.sendDelay=null;}
         clearTimeout(this.timer);if(this.credentialSaved&&this.status!=='online'&&!message.includes('Disconnected'))message+=' The account destination was saved; reconnect using it rather than reusing the invitation.'; this.status = 'closed'; this.connected?.reject(new Error(message)); this.connected = null;
         for (const pending of this.waiting.values()) { clearTimeout(pending.timer); pending.reject(new Error(message)); } this.waiting.clear();

@@ -1,3 +1,64 @@
+## Dec 2 — 0.2.51 in development
+
+The iOS follow-up fixes Instant Messages tab navigation, composer styling and iPad floating
+keyboard layout. Remote Desktop uses the compatible viewer and Proteus controls on iPhone
+and iPad. [iOS changelog](ios/CHANGELOG.md)
+
+- On iPhone and iPad, Back and Forward use the live page history when the saved list has no step in that direction. New tabs open at 100% scale. Browser scrolling and page loads avoid redundant WebKit updates and snapshot work. [Browser guide](docs/browser.md#browser-page-scale)
+- Opening a project on iPhone or iPad fills missing Tab Overview images from the desktop's saved previews when sharing is enabled for that pairing. The device leaves unopened pages unloaded. [Browser thumbnails](docs/browser.md#thumbnails-for-inactive-agent-tabs)
+- Tab Overview gets a thumbnail when an agent loads an inactive browser tab. The page stays in the background, and the thumbnail remains available if the tab unloads. [Browser thumbnails](docs/browser.md#thumbnails-for-inactive-agent-tabs)
+- **Open Link in New Tab** shows the new tab while the website loads. A refresh of cached Ghostery rules runs in the background.
+- Browsing history reads require explicit approval for the selected profile and date range or exact tab. [History access](docs/browser.md#agent-access-to-browsing-history)
+- Ask an agent to open a computer shared through Life and its Remote Desktop viewer appears beside the chat in a private tab. Open shared computers from **New Tab → Remote Desktop**, or from Engine Room. The viewer fills the tab beneath a compact header with Disconnect, monitor selection, Fit and 10% zoom steps. iPad supports touch and pointer input. Remote Desktop sessions keep their connection and controls when you switch tabs. Full Screen fills the desktop app window or iOS screen, with a toolbar you can pin or reveal from the top edge. The Windows companion runs in the signed-in desktop session.
+- On iPad, trackpad pinch zooms the remote image at a gentler rate. In full screen, the controls reveal from the top edge of the display.
+- The iPad app uses more of the window at the bottom and leaves space for the system gesture and a docked keyboard.
+- Selecting a computer starts its Remote Desktop stream and opens the first display. The toolbar offers a reconnect action and the host’s monitor list. A themed options panel holds remote input, keyboard shortcuts, and the available session controls.
+- On iPhone and iPad, type directly with the Remote Desktop keyboard. Remote Desktop options includes a trackpad mode and the host's available monitors.
+- On iOS, scroll the remote desktop vertically with two fingers while zoomed in and pan it with three. Trackpad mode can follow the pointer. Tab icons and titles use the accent and light title colors, including in New Tab.
+- On iPhone and iPad, hold and move in Trackpad mode to drag from the black, white-outlined pointer. The iPhone landscape tab strip reaches the screen edges while page content respects the system’s safe sides.
+- Desktop Remote Desktop offers Trackpad mode on touchscreens, including press-and-hold dragging and the outlined pointer.
+- Remote Desktop menu buttons, shortcuts, and connection status follow the active viewer palette. On Mac, Remote Desktop settings can reveal the installed MeshAgent for its Screen Recording grant.
+- Sending and replying to chats has reserved capacity when background tab sync fills the owner’s command history. iPhone and iPad skip browser metadata updates that already match the owner’s saved state.
+- Workspace Configuration on iPhone and iPad can create workspaces and manage their folders. Workspace and chat folder pickers use the computer’s source library, and chat attachment menus keep their rows stable during background updates.
+- On iPhone and iPad, website account setup starts with a blank address. Enter your own HTTPS website for relay or Life sign-in. Existing accounts keep their saved address.
+- The Windows build receipt names the failed dependency installation or packaging step and points to the job’s private diagnostics.
+- On Linux, the Remote Desktop companion receives the signed-in session settings it needs to detect Wayland.
+- Remote Desktop has its own allowance of 60 connection attempts per minute. If Life asks you to wait, the mobile viewer shows when Connect becomes available again.
+- FedEx sign-in can load its first-party security script with browser content filtering enabled.
+- On macOS, Edit → Paste and Command-V reach the active website when its embedded view has the editor. They also work in the focused Proteus text field.
+- App Setup, computer pairing, saved connections, relay editing, account setup, and browser settings use the same palette on iPhone and iPad.
+- Open or attach to a paired computer’s terminal on iPhone and iPad from a main, workspace or project tab. The owner requires **Use terminal sessions** for the device. Read terminal output history and send shell input without ending the session when you close the mobile viewer.
+- An approved managed rollout pins one release for the selected computers. Owners stage, install and verify the update, and the initiating chat receives failures and verified outcomes. The AI update chat can take over an existing job. [Managed updates](docs/desktop-updates.md#dec-2--managed-rollouts-and-ai-recovery)
+- Save approval for specific date, identifier or data-file arguments in a recurring scheduled command. The review shows the argument positions and any changes in the command’s sandbox or reviewed sources. [Saved schedule access](docs/schedule-access-overlay.md#supported-contract)
+- Let a scoped schedule request temporary read or write access to an exact folder for a repair. Routine folder access can be saved for future runs of the same schedule with separate approval. Commands still require approval. [Scheduled repair](docs/schedule-access-overlay.md#supported-contract)
+- Instant Messages uses a compact conversation list, readable message bubbles, and a multiline composer that focuses when you click inside it. The thread and conversation retain their own drafts and attachments as the window changes size. [Design preview](docs/design/2026-11-30/instant-messages.html)
+- Desktop windows reopen their saved Instant Messages conversation tabs and reconnect their drafts after restart.
+- Right-click a page element or linked ad to preview, hide or save a site rule. Fox News filtering also hides the two observed prompts and restores scrolling when Admiral locks the page. [Browser filtering](docs/browser.md#fox-news-admiral-filtering-n11-71)
+- Reminders loads more rows as you scroll and applies the selected sort direction to the whole list. [Reminders plan](docs/2026-12-02-release-plan.md#d02-23--ship-reminders-continuous-scrolling-and-sort-direction)
+- Desktop update recovery waits for saved windows to finish restoring and keeps independent navigation diagnostics for the candidate and fallback. [Update recovery](docs/desktop-updates.md#dec-2--navigation-verification-after-window-restoration)
+- Claude setup-token mode uses the Mac login Keychain and is checked during update recovery. When no token is saved, choose **Run setup** on the Claude provider card. A private shell tab opens on this Mac, runs `claude setup-token`, then asks you to paste the token at a hidden Keychain prompt. Agents, chats, transcripts and logs never receive the session. Proteus verifies the saved token before switching, and your current login stays in use if setup is cancelled. [Claude setup](docs/2026-12-02-release-plan.md#d02-09--guide-claude-setup-token-sign-in-from-the-provider-card)
+- **Continue automatically when allowance resets** now works when Claude's usage read is unavailable. Proteus keeps the reset time Claude reports with the limit and continues after it. If allowance returns before that time, it continues as soon as the next check sees it. With no reset reported at all, an enabled chat checks every five minutes and retries hourly. The checkbox now also appears on the allowance message itself and shows **On · saved on the executing computer** once the owner has stored it, or why it was not saved.
+- Remote Desktop in **Engine Room → Accounts and connections**: enroll this computer, choose **Ask each time** or **Managed computer**, and share it with people by Life email or with your own devices. The Remote Desktop service runs only while sharing is on, and the tray shows its status with Start, Restart and Stop. **Connect** opens a shared computer in a private browser tab. Revoking access or turning sharing off ends open sessions. [Remote Desktop](docs/2026-12-02-release-plan.md#d02-20--ship-meshcentral-remote-desktop)
+- Click anywhere on the **Other Computers** row to expand or collapse the list. Each computer row expands or collapses its workspaces the same way.
+- Closing an embedded browser tab stops its audio. A second window or an in-progress reload can no longer leave a page playing after its tab disappears.
+- Invalid legacy activity logs report the affected entry and preserve the original for recovery. Proteus retries the import after the data is repaired.
+- A remote shell’s robot indicator shows whether its owning desktop has shared that session with agents. [Paired terminals](docs/terminals.md#paired-desktop-terminals)
+- The private internet relay requires an authorized Life website account on desktop, web, iPhone and iPad. App Setup offers relay-only sign-in, and existing device pairings still authorize each computer separately. [Relay account access](docs/web-remote.md#life-account-admission)
+- Search Proteus opens over a live browser tab and keeps the page visible.
+- Asking an agent to open a shell tab creates it in the chat’s project, workspace or chat after approval. [Terminal tools](docs/terminals.md)
+- A blocked Mac screenshot opens a prompt with **Open System Settings** and **Not Now**. Return and Escape activate the two choices. On first use, ⌘⇧E registers the running build with macOS Screen Recording. If System Settings shows Proteus enabled but capture is still denied, **Reset Proteus Access** removes only Proteus’s stale entry, and **Quit and Reopen** finishes the change. [Screenshot capture](docs/2026-12-02-release-plan.md#d02-17--capture-a-screen-selection-directly-into-the-screenshots-tray)
+- Mac updates verify that the app keeps the signing requirement macOS uses for existing privacy grants. [Release signing](docs/release-process.md#build-once-for-each-native-target)
+- The Mac app now has its own executable identity, separate from stock Electron and other apps built on Electron. macOS no longer confuses Proteus with those apps for **Local Network** access, so websites and LAN services such as Home Assistant keep working after an automatic update relaunch.
+- On a Mac, the Cua Driver background service now stops after two idle minutes when no other tool is using it. Proteus starts it again on the next desktop-control request, and its Accessibility and Screen Recording grants are kept.
+
+## Dec 1 — 0.2.50
+
+- Enable **Instant Messages** in Life to message yourself, invite friends by email, or start a group conversation. Open conversations in their own tabs and reply in a thread. Sign in on another device to retrieve your conversation history.
+- Use the composer to format Markdown, insert code and Scratches, and attach files. Uploaded files display their remaining availability and expire after 30 days. The Life service encrypts messages and attachments. Self-hosters configure the wrapping key and relay separately.
+- In Internet Search defaults, save settings for the provider you are changing even when another provider is signed out.
+- In Computer Connections, copy a paired computer’s incoming device ID when preparing a release transfer.
+- Browser links show their expected destination on hover. Shift-click opens an adjacent tab with the same browser profile. **Open in project** opens the destination picker.
+
 ## Nov 30 — 0.2.49
 
 - When instructions change before a new chat starts, choose **Refresh context** in the draft. Proteus checks the sources the selected computer will use, including selections from another workspace. The draft stays open for review and an explicit Send. [New Chat context](docs/context-loading.md#refreshing-a-new-chat)

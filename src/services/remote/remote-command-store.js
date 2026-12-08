@@ -6,7 +6,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { StringDecoder } from 'node:string_decoder';
 
-export const commandJournalLimits = Object.freeze({ maxRecords: 10_000, maxBytes: 512 * 1024 * 1024, retentionMs: 24 * 3600_000 });
+// Keep the existing ordinary and recovery budgets when adding room for chat delivery.
+export const commandJournalLimits = Object.freeze({ maxRecords: 10_256, maxBytes: 544 * 1024 * 1024, retentionMs: 24 * 3600_000 });
 // Ordinary tab snapshots are often below 64 KiB; compress them too without
 // changing replay, retention or admission limits. Tiny receipts remain inline.
 const compressionThreshold = 4096;

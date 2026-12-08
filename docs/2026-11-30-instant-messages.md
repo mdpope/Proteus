@@ -4,6 +4,9 @@ The first release includes one-to-one conversations, private groups and **Messag
 
 ## The inbox
 
+On iPhone and iPad, a conversation opens in a tab within the Instant Messages feature.
+**Conversations** takes you back to the list. The conversation tab stays open and keeps its draft.
+
 In **Life settings → Features**, enable **Instant Messages** for the signed-in account. It gains its own sidebar entry and a **New tab → Instant Messages** choice. The feature has a pinned **Instant Messages** tab and accepts ordinary resource tabs. An IM tab opened at app level, in another feature, in a workspace or in a project gets its own selection, scroll position and thread. Choosing a person or group opens that conversation in place. Closing the tab preserves the conversation. Life membership checks apply in every tab location. [Proteus navigation conventions](feature-navigation.md)
 
 The narrow left column holds **Message yourself**, friends with their presence, and private groups. **New group** lets a person select friends and name the conversation. The middle column holds the selected conversation and composer. **Reply in thread** opens the parent message, its replies and a separate composer in a third column. A reply count links back to the thread from the timeline. Each draft survives switching tabs or closing and reopening the thread. At intermediate iPad widths the thread can replace the list. On a phone, step through **Conversations → Conversation → Thread** and return to the same message on Back. Respect the app theme, text size, keyboard and touch targets.

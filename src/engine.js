@@ -503,7 +503,7 @@ export class Engine extends EventEmitter {
     const run = this.getRun(id); const pending = this.pending.get(id);
     if (!pending || run.pending?.id !== requestId) throw new Error('This request is no longer waiting for an answer.');
     if (typeof answer !== 'string' || !answer.trim()) throw new Error('A reply is required.');
-    const isPermission = run.pending.type === 'permission',isScopedCommand=run.pending.details?.kind==='scoped-command'&&isOwnerScopedCommandRequest(run.pending.details);
+    const isPermission = run.pending.type === 'permission',isScopedCommand=run.pending.details?.kind==='scoped-command'&&isOwnerScopedCommandRequest(run.pending.details);let savedGrantId;
     let questionFiles=[];
     if(attachmentDispatch){
       if(isPermission)throw Error('Tool approvals cannot contain attachments.');
@@ -518,12 +518,14 @@ export class Engine extends EventEmitter {
         const offered = run.pending.permissionChoices?.find(choice => choice.value === answer);
         const current = this.permissions.choices(run.schedule, run.pending.details || {}).find(choice => choice.value === answer);
         if (!offered || offered.label !== current?.label) throw new Error('Permission scope changed. Review the workspace permissions before continuing.');
-        if(['allow-schedule','allow-schedule-scoped'].includes(answer)){
+        if(['allow-schedule','allow-schedule-scoped','allow-schedule-entrypoint'].includes(answer)){
           const current=this.schedules.get(run.schedule.permissionScope.id),prepared=this.prepareSchedule?this.prepareSchedule(current):current;
           if(scheduleAccessBinding(prepared)!==scheduleAccessBinding(run.schedule))throw Error('Schedule resources changed. Reload and review access before saving consent.');
           const folder=this.permissions.folderOffer(run.schedule,run.pending.details),rule=operationRule(run.pending.details),command=run.pending.details?.kind==='scoped-command'&&isOwnerScopedCommandRequest(run.pending.details)?run.pending.details.commandIdentity:null;
           if(!folder&&!rule&&!command)throw Error('This operation cannot be saved as schedule access.');
-          this.schedules.save(addScheduleAccess(current,answer==='allow-schedule-scoped'?{commandScope:{scopeHash:command.scopeHash,sourceHash:command.sourceHash}}:command?{command}:folder?{folder}:{rule},{managedBindings:run.schedule.managedConnectionBindings}),revision(current));
+          const updated=addScheduleAccess(current,answer==='allow-schedule-entrypoint'?{commandEntrypoint:run.pending.details.commandEntrypoint}:answer==='allow-schedule-scoped'?{commandScope:{scopeHash:command.scopeHash,sourceHash:command.sourceHash,inputs:command.inputs}}:command?{command}:folder?{folder}:{rule},{managedBindings:run.schedule.managedConnectionBindings});
+          this.schedules.save(updated,revision(current));
+          if(command)savedGrantId=updated.accessOverlay.grants.find(grant=>!grant.revokedAt&&(answer==='allow-schedule-entrypoint'?JSON.stringify(grant.commandEntrypoint)===JSON.stringify(run.pending.details.commandEntrypoint):answer==='allow-schedule-scoped'?grant.commandScope?.scopeHash===command.scopeHash&&grant.commandScope?.sourceHash===command.sourceHash:grant.command?.digest===command.digest))?.id;
         } else if (answer === 'trust-folder-chat') { const folder = this.permissions.folderOffer(run.schedule, run.pending.details); this.setChatFolder(run.id, folder.path, folder.access, false, this.permissions.describe(run.schedule).id, run.chatPermissionRevision || null, false); }
         else if (answer === 'always-tool-chat') {
           const context = this.permissions.describe(run.schedule), rule = operationRule(run.pending.details);
@@ -533,12 +535,19 @@ export class Engine extends EventEmitter {
           run.chatPermission = {...previous, rules}; run.chatPermissionRevision = randomUUID(); this.persist(run);
         } else this.permissions.remember(run.schedule, run.pending.details, answer);
       }
-      this.event(run, 'system', answer === 'deny' ? 'Permission denied.' : `Permission approved: ${answer}.`, { permission: { kind: run.pending.details?.kind, intention:displayText(run.pending.details?.intention||run.pending.question||'Tool permission',240), request:displayText(run.pending.details||{},12000), decision: answer, automatic: false, ...(typeof run.pending.details?.toolCallId === 'string' ? { toolCallId: run.pending.details.toolCallId.slice(0,128) } : {}) } });
+      const prior=run.pending.details?.grantDiagnostics?.[0];
+      const compared=prior?[
+        prior.scopeChanged?'sandbox changed':'sandbox matched',
+        prior.sourceChanged?'source changed':'source matched',
+        ...(prior.inputContractChanged?['JSON input requires separate consent']:[]),
+        ...(prior.argumentContractChanged?['fixed arguments or data positions changed']:[]),
+      ].join(', '):'';
+      this.event(run, 'system', (answer === 'deny' ? 'Permission denied.' : `Permission approved: ${answer}.`)+(compared?` Saved variation comparison: ${compared}.`:''), { permission: { kind: run.pending.details?.kind, intention:displayText(run.pending.details?.intention||run.pending.question||'Tool permission',240), request:displayText(run.pending.details||{},12000), decision: answer, automatic: false, ...(savedGrantId?{scheduleGrantId:savedGrantId}:{}), ...(typeof run.pending.details?.toolCallId === 'string' ? { toolCallId: run.pending.details.toolCallId.slice(0,128) } : {}) } });
     }
     if(inputOrigin)run.turnOrigin=inputOrigin;this.pending.delete(id); run.pending = null; run.status = 'running';resumeTurn(run,this.now());providerProgress(run,this.now(),{observable:true});
     if (!isPermission) this.event(run, 'user', answer, {questionReply:{requestId},...(attachmentDispatch?{attachments:questionFiles,delivery:{id:attachmentDispatch.messageId,questionReplyDigest:attachmentDispatch.signature}}:{})}); else this.persist(run);
     const providerAnswer=attachmentDispatch?answer+`\nThe user attached ${questionFiles.length} file(s). Call proteus_question_attachments with requestId ${requestId} to inspect the files before continuing; use list/read for bounded access to original bytes.`:answer;
-    pending.resolve(isPermission&&['allow-schedule','allow-schedule-scoped'].includes(answer)&&isScopedCommand?'approve-schedule':isPermission && !['approve','deny'].includes(answer) ? 'approve' : providerAnswer);
+    pending.resolve(isPermission&&['allow-schedule','allow-schedule-scoped','allow-schedule-entrypoint'].includes(answer)&&isScopedCommand?'approve-schedule':isPermission && !['approve','deny'].includes(answer) ? 'approve' : providerAnswer);
     if (isPermission) this.recheckPermissions();
     return run;
   }
@@ -593,7 +602,7 @@ export class Engine extends EventEmitter {
     run.automaticApprovals = (run.automaticApprovals || 0) + 1;
     const tool = request?.toolCallId ? run.events.findLast(event => event.data?.tool?.callId === request.toolCallId)?.data?.tool : null;
     if (tool) tool.approval = decision.reason;
-    this.event(run, 'system', `Auto-approved ${request?.kind || 'tool'}: ${decision.reason}.`, { permission: { kind: request?.kind, request:displayText(request||{},12000), intention:displayText(request?.intention||request?.toolName||request?.fullCommandText||request?.fileName||request?.kind||'Tool request',240), automatic: true, reason: decision.reason, mode: decision.mode, source: decision.source || 'workspace',...(typeof request?.toolCallId==='string'?{toolCallId:request.toolCallId.slice(0,128)}:{}),...(decision.resolvedTarget?{resolvedTarget:decision.resolvedTarget.slice(0,1024)}:{}),...(decision.matchedRoot?{matchedRoot:decision.matchedRoot.slice(0,1024)}:{}) } });
+    this.event(run, 'system', `Auto-approved ${request?.kind || 'tool'}: ${decision.reason}.`, { permission: { kind: request?.kind, request:displayText(request||{},12000), intention:displayText(request?.intention||request?.toolName||request?.fullCommandText||request?.fileName||request?.kind||'Tool request',240), automatic: true, reason: decision.reason, mode: decision.mode, source: decision.source || 'workspace',...(decision.scheduleGrantId?{scheduleGrantId:decision.scheduleGrantId}:{}),...(typeof request?.toolCallId==='string'?{toolCallId:request.toolCallId.slice(0,128)}:{}),...(decision.resolvedTarget?{resolvedTarget:decision.resolvedTarget.slice(0,1024)}:{}),...(decision.matchedRoot?{matchedRoot:decision.matchedRoot.slice(0,1024)}:{}) } });
   }
   recheckPermissions() {
     for(const check of this.scopedCommandChecks||[])check();
@@ -665,7 +674,7 @@ export class Engine extends EventEmitter {
       const incompatible=error.code==='PROVIDER_AGENT_TOOL_FILTERS'&&Array.isArray(error.agents)&&error.agents.every(agent=>typeof agent?.id==='string');
       const answered=run.events.some(event=>event.role==='assistant');
       const retryPrompt=incompatible?(answered?prompt:run.events.find(event=>event.role==='user'&&typeof event.text==='string'&&event.text.trim())?.text||prompt):undefined;
-      this.event(run, 'system', controller.progressTimeout||error.message,{failure:{kind:controller.progressTimeout?'stalled':incompatible?'incompatible-agents':isActiveExecutionLimit(error)?'active-time-limit':capacityFailure(error.message)?'capacity':allowanceFailure(error)?'allowance':'error',...(incompatible?{agents:error.agents.slice(0,20),retryPrompt,attachmentsOmitted:!!dispatch}:{})}});
+      this.event(run, 'system', controller.progressTimeout||error.message,{failure:{kind:controller.progressTimeout?'stalled':incompatible?'incompatible-agents':isActiveExecutionLimit(error)?'active-time-limit':capacityFailure(error.message)?'capacity':allowanceFailure(error)?'allowance':'error',...(allowanceFailure(error)&&Number.isFinite(Date.parse(error.resetAt))?{resetAt:new Date(error.resetAt).toISOString()}:{}),...(incompatible?{agents:error.agents.slice(0,20),retryPrompt,attachmentsOmitted:!!dispatch}:{})}});
     } finally {
       // Provider errors/timeouts can leave permission promises pending. Settle them
       // before another turn reuses this run's serialized question queue.

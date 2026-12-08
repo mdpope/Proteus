@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import WebKit
 import CryptoKit
+import ImageIO
 
 /// Reviewed navigation is shared with release builds. Synthetic service access
 /// still requires a separate Debug simulator identity/explicit rehearsal launch.
@@ -215,7 +216,7 @@ extension View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let search {
                     HStack {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        Image(systemName: "magnifyingglass").foregroundStyle(NativeTheme.muted)
                         TextField("Search", text: search).textInputAutocapitalization(.never).autocorrectionDisabled()
                         if !search.wrappedValue.isEmpty {
                             Button { search.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -403,6 +404,7 @@ struct NativeOverviewSnapshot {
     var activateArea: ((String) -> Void)?
     var newMainChat: ((Bool) -> Void)?
     var newMainResource: ((String) -> Void)?
+    var newRemoteDesktop: ((String?) -> Void)?
 
     func refreshThumbnails() {
         guard previewRefreshTask == nil else { return }
@@ -677,7 +679,7 @@ struct NativePhoneOverview: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(title).font(.title2.bold())
                             let count = items.filter { !$0.id.hasPrefix("project-home:") && !$0.id.hasPrefix("workspace-home:") }.count
-                            Text("\(count) " + (count == 1 ? "tab" : "tabs")).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("overview-tab-count")
+                            Text("\(count) " + (count == 1 ? "tab" : "tabs")).font(.caption).foregroundStyle(NativeTheme.muted).accessibilityIdentifier("overview-tab-count")
                         }; Spacer()
                         Button("Done") { chrome.closeOverview() }.frame(minWidth: 44, minHeight: 44)
                     }.padding(.horizontal, 20)
@@ -697,6 +699,7 @@ struct NativePhoneOverview: View {
                                             let image = item.id == activeID ? transitionSnapshot?.image ?? item.preview : item.preview
                                             if let image {
                                                 Image(uiImage: image).resizable().scaledToFill().frame(width: tileWidth, height: 225, alignment: .top).clipped()
+                                                    .accessibilityIdentifier(item.symbol == NativeTabSymbol.remoteDesktop ? "remote-desktop-thumbnail" : "tab-thumbnail")
                                             } else if let browserID = item.browserID {
                                                 NativeBrowserThumbnail(id: browserID) { placeholder(item) }
                                                     .frame(width: tileWidth, height: 225, alignment: .top).clipped()
@@ -711,8 +714,8 @@ struct NativePhoneOverview: View {
                                                     GeometryReader { tile in Color.clear.preference(key: PhoneTabRects.self, value: [item.id: tile.frame(in: .named("phone-overview"))]) }
                                                 }
                                             }
-                                        Label(item.title, systemImage: item.symbol).font(.caption).lineLimit(2)
-                                        Text(item.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                                        Label { Text(item.title) } icon: { NativeTabSymbol.image(item.symbol) }.font(.caption).lineLimit(2)
+                                        Text(item.detail).font(.caption2).foregroundStyle(NativeTheme.muted).lineLimit(2)
                                     }.frame(width: tileWidth, alignment: .leading).contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityIdentifier("phone-tab-" + item.id).id(item.id)
                                 // N11-30: close in the corner, plus the tab's actions on long press.
@@ -720,7 +723,7 @@ struct NativePhoneOverview: View {
                                     if let close = item.close {
                                         Button(action: close) {
                                             Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(.primary)
-                                                .frame(width: 26, height: 26).background(.regularMaterial, in: Circle())
+                                                .frame(width: 26, height: 26).background(NativeTheme.surface, in: Circle())
                                                 .frame(width: 44, height: 44).contentShape(Rectangle())
                                         }.buttonStyle(.plain).accessibilityLabel("Close " + item.title).accessibilityIdentifier("phone-tab-close-" + item.id)
                                     }
@@ -770,7 +773,10 @@ struct NativePhoneOverview: View {
     }
 
     private func placeholder(_ item: NativePhoneTab) -> some View {
-        VStack(spacing: 12) { Image(systemName: item.symbol).font(.title); Text("Preview unavailable").font(.caption) }
+        VStack(spacing: 12) {
+            NativeTabSymbol.image(item.symbol, size: 40).font(.title)
+            if item.symbol != NativeTabSymbol.remoteDesktop { Text("Preview unavailable").font(.caption) }
+        }
             .frame(maxWidth: .infinity, maxHeight: .infinity).background(NativeTheme.surface)
     }
 }
@@ -819,9 +825,13 @@ enum NativeThumbnailCache {
         let cache = NSCache<NSString, UIImage>(); cache.countLimit = 100; cache.totalCostLimit = 20 * 1024 * 1024; return cache
     }()
     private static let lock = NSLock()
-    private static var requested: [String: Date] = [:]
+    private static var reading = Set<String>()
+    private static var missing: [String: Date] = [:]
     private static var directory: URL { URL.applicationSupportDirectory.appending(path: "tab-thumbnails", directoryHint: .isDirectory) }
-    private static func file(_ key: String) -> URL { directory.appending(path: SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".jpg") }
+    private static var desktopDirectory: URL { directory.appending(path: "desktop-browser", directoryHint: .isDirectory) }
+    private static func file(_ key: String, desktop: Bool = false) -> URL {
+        (desktop ? desktopDirectory : directory).appending(path: SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".jpg")
+    }
     // Publish a single presentation change for a batch of disk reads. A large
     // overview must not rebuild both grids once for every loaded thumbnail.
     private static var notificationPending = false
@@ -836,25 +846,66 @@ enum NativeThumbnailCache {
         }
     }
     static func cached(_ key: String) -> UIImage? { images.object(forKey: key as NSString) }
+    static func missingFiles(_ keys: [String]) async -> Set<String> {
+        await withCheckedContinuation { continuation in
+            writer.async { continuation.resume(returning: Set(keys.filter { !contains($0) })) }
+        }
+    }
+    private static func contains(_ key: String) -> Bool {
+        cached(key) != nil || FileManager.default.fileExists(atPath: file(key).path) || FileManager.default.fileExists(atPath: file(key, desktop: true).path)
+    }
+    static func importBrowserPreviews(_ frames: [(key: String, data: Data)]) {
+        guard !frames.isEmpty else { return }
+        writer.async {
+            var changed = false
+            for frame in frames where !contains(frame.key) {
+                guard frame.data.count <= 66_000, frame.data.starts(with: [0xff, 0xd8]),
+                      let source = CGImageSourceCreateWithData(frame.data as CFData, nil),
+                      let dimensions = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                      let width = dimensions[kCGImagePropertyPixelWidth] as? Int, (1...800).contains(width),
+                      let height = dimensions[kCGImagePropertyPixelHeight] as? Int, (1...1200).contains(height)
+                else { continue }
+                do {
+                    try store(frame.data, key: frame.key, desktop: true)
+                    changed = true
+                } catch { /* Treat an unavailable cache as a missing preview. */ }
+            }
+            if changed {
+                try? prune(desktop: true)
+                announceReady()
+            }
+        }
+    }
     static func load(_ key: String) -> UIImage? {
         if let image = cached(key) { return image }
         lock.lock()
-        let recent = Date().timeIntervalSince(requested[key] ?? .distantPast) < 30
-        if !recent {
-            requested[key] = Date()
-            if requested.count > 512 { for old in requested.sorted(by: { $0.value < $1.value }).prefix(requested.count - 512) { requested.removeValue(forKey: old.key) } }
-        }
+        let shouldRead = Date().timeIntervalSince(missing[key] ?? .distantPast) >= 30 && reading.insert(key).inserted
         lock.unlock()
-        guard !recent else { return nil }
+        guard shouldRead else { return nil }
         // Overview construction never performs one filesystem read per tab on
         // the main thread. Missing files are negatively cached, too.
         writer.async {
-            let url = file(key)
-            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 262144, let data = try? Data(contentsOf: url), let image = UIImage(data: data)?.preparingForDisplay() else { return }
-            images.setObject(image, forKey: key as NSString, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? data.count)
+            var found = false
+            defer {
+                lock.lock()
+                reading.remove(key)
+                missing[key] = found ? nil : Date()
+                if missing.count > 512 {
+                    for old in missing.sorted(by: { $0.value < $1.value }).prefix(missing.count - 512) { missing.removeValue(forKey: old.key) }
+                }
+                lock.unlock()
+            }
+            guard let (image, size) = read(file(key)) ?? read(file(key, desktop: true)) else { return }
+            found = true
+            images.setObject(image, forKey: key as NSString, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? size)
             announceReady()
         }
         return nil
+    }
+    private static func read(_ url: URL) -> (UIImage, Int)? {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 262144,
+              let data = try? Data(contentsOf: url), let image = UIImage(data: data)?.preparingForDisplay() else { return nil }
+        return (image, data.count)
     }
     static func save(_ image: UIImage, key: String) {
         writer.async { autoreleasepool { write(image, key: key) } }
@@ -868,15 +919,32 @@ enum NativeThumbnailCache {
         images.setObject(resized, forKey: key as NSString, cost: resized.cgImage.map { $0.bytesPerRow * $0.height } ?? 262144)
         announceReady()
         guard let data = resized.jpegData(compressionQuality: 0.65), data.count <= 262144 else { return }
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try data.write(to: file(key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]).filter { $0.pathExtension == "jpg" }.sorted { ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) > ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
-            var bytes = 0
-            for (index, url) in files.enumerated() { bytes += (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0; if index >= 200 || bytes > 24 * 1024 * 1024 { try? FileManager.default.removeItem(at: url) } }
-        } catch { /* Keep the previous good preview and the icon fallback. */ }
+        do { try store(data, key: key); try prune() }
+        catch { /* Keep the previous good preview and the icon fallback. */ }
     }
-    static func remove(_ key: String) { images.removeObject(forKey: key as NSString); writer.async { try? FileManager.default.removeItem(at: file(key)); images.removeObject(forKey: key as NSString) } }
+    private static func store(_ data: Data, key: String, desktop: Bool = false) throws {
+        let destination = file(key, desktop: desktop)
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        lock.lock()
+        missing[key] = nil
+        lock.unlock()
+    }
+    private static func prune(desktop: Bool = false) throws {
+        let files = try FileManager.default.contentsOfDirectory(at: desktop ? desktopDirectory : directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]).filter { $0.pathExtension == "jpg" }.sorted { ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) > ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
+        let maximumCount = desktop ? 500 : 200
+        let maximumBytes = (desktop ? 32 : 24) * 1024 * 1024
+        var bytes = 0
+        for (index, url) in files.enumerated() { bytes += (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0; if index >= maximumCount || bytes > maximumBytes { try? FileManager.default.removeItem(at: url) } }
+    }
+    static func remove(_ key: String) {
+        images.removeObject(forKey: key as NSString)
+        writer.async {
+            try? FileManager.default.removeItem(at: file(key))
+            try? FileManager.default.removeItem(at: file(key, desktop: true))
+            images.removeObject(forKey: key as NSString)
+        }
+    }
 }
 
 struct NativeBrowserThumbnail<Placeholder: View>: View {
@@ -939,7 +1007,21 @@ extension EnvironmentValues {
     }
 }
 
+/// Everything the shared browser actions render. Equality is the only reason SwiftUI may rebuild an open menu.
+struct NativeBrowserTabActionsModel: Equatable {
+    var tab: BrowserDescriptor
+    var loaded: Bool
+    var canPresentDialogs: Bool
+    var showsBulkClose: Bool
+    var others: [String]
+    var toRight: [String]
+}
+
 /// Browser actions shared by the strip, navigation drawer, overview and More menu.
+///
+/// The wrapper reads the store, but the rendered rows sit behind an `Equatable` boundary. Store
+/// publications (polling, page progress, previews) therefore never rebuild an open UIKit menu, which
+/// is what made it flash and jump back to the bottom of its scroll position.
 struct NativeBrowserTabActions: View {
     @EnvironmentObject private var shared: SharedAppStore
     @Environment(\.nativeBrowserTabDialog) private var presentDialog
@@ -949,44 +1031,64 @@ struct NativeBrowserTabActions: View {
     var orderedBrowserIDs: [String]? = nil
 
     var body: some View {
-        if let tab = shared.browserTabs.first(where: { $0.id == id }) {
-            Button("New tab to left", systemImage: "plus") {
-                shared.open(nil, scope: tab.scope, profileId: tab.profileId, beforeSourceID: id, incognito: tab.incognito, privateSourceID: tab.incognito ? id : nil)
+        if let model = model {
+            NativeBrowserTabActionsContent(model: model, store: shared, present: presentDialog, close: close).equatable()
+        }
+    }
+    private var model: NativeBrowserTabActionsModel? {
+        guard let tab = shared.browserTabs.first(where: { $0.id == id }) else { return nil }
+        let visible = shared.tabs(in: tab.scope).filter { !$0.hidden }.map(\.id)
+        let allowed = Set(visible)
+        let siblings = orderedBrowserIDs?.filter(allowed.contains) ?? visible
+        var others: [String] = [], toRight: [String] = []
+        if showsBulkClose, let index = siblings.firstIndex(of: id) {
+            others = siblings.filter { $0 != id }
+            toRight = Array(siblings.dropFirst(index + 1))
+        }
+        return NativeBrowserTabActionsModel(tab: tab, loaded: !shared.unloadedBrowsers.contains(tab.id) && shared.isBrowserLoaded(tab.id), canPresentDialogs: presentDialog != nil, showsBulkClose: showsBulkClose && siblings.contains(id), others: others, toRight: toRight)
+    }
+}
+
+struct NativeBrowserTabActionsContent: View, Equatable {
+    let model: NativeBrowserTabActionsModel
+    let store: SharedAppStore
+    let present: ((NativeBrowserTabDialog) -> Void)?
+    let close: (() -> Void)?
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.model == rhs.model }
+
+    var body: some View {
+        let tab = model.tab, id = tab.id
+        Button("New tab to left", systemImage: "plus") {
+            store.open(nil, scope: tab.scope, profileId: tab.profileId, beforeSourceID: id, incognito: tab.incognito, privateSourceID: tab.incognito ? id : nil)
+        }
+        Button("New tab to right", systemImage: "plus") {
+            store.open(nil, scope: tab.scope, profileId: tab.profileId, afterSourceID: id, incognito: tab.incognito, privateSourceID: tab.incognito ? id : nil)
+        }
+        Button("Duplicate tab", systemImage: "plus.square.on.square") { store.duplicateBrowser(id) }
+        Button("Duplicate as Incognito tab", systemImage: "eye.slash") { store.duplicateBrowser(id, incognito: true) }
+        if model.canPresentDialogs, let present {
+            Button("Rename tab…", systemImage: "pencil") { present(.init(tab: tab, action: .rename)) }
+            if !tab.incognito {
+                Button("Move to…", systemImage: "arrow.right.square") { present(.init(tab: tab, action: .move)) }
+                Button("Copy to…", systemImage: "square.on.square") { present(.init(tab: tab, action: .copy)) }
             }
-            Button("New tab to right", systemImage: "plus") {
-                shared.open(nil, scope: tab.scope, profileId: tab.profileId, afterSourceID: id, incognito: tab.incognito, privateSourceID: tab.incognito ? id : nil)
-            }
-            Button("Duplicate tab", systemImage: "plus.square.on.square") { shared.duplicateBrowser(id) }
-            Button("Duplicate as Incognito tab", systemImage: "eye.slash") { shared.duplicateBrowser(id, incognito: true) }
-            if let presentDialog {
-                Button("Rename tab…", systemImage: "pencil") { presentDialog(.init(tab: tab, action: .rename)) }
-                if !tab.incognito {
-                    Button("Move to…", systemImage: "arrow.right.square") { presentDialog(.init(tab: tab, action: .move)) }
-                    Button("Copy to…", systemImage: "square.on.square") { presentDialog(.init(tab: tab, action: .copy)) }
-                }
-            }
-            if shared.unloadedBrowsers.contains(tab.id) || !shared.isBrowserLoaded(tab.id) {
-                Button("Load tab", systemImage: "arrow.clockwise") { shared.reload(tab.id) }
-            } else {
-                Button("Reload", systemImage: "arrow.clockwise") { shared.refreshBrowser(tab.id) }
-                Button("Unload browser tab", systemImage: "pause.circle") { shared.unload(tab.id) }.disabled(tab.persist)
-            }
-            if !tab.incognito { Button(tab.persist ? "Do not persist tab" : "Persist tab", systemImage: tab.persist ? "pin.slash" : "pin") { shared.persistBrowser(tab.id, enabled: !tab.persist) } }
-            if let url = tab.url, !url.isEmpty { Button("Copy link", systemImage: "link") { shared.copyBrowserText(url, id: id) } }
-            Button("Copy Proteus tab ID", systemImage: "number") { shared.copyBrowserText(tab.contentTabId ?? tab.id, id: id) }
-            Divider()
-            Button("Close tab", systemImage: "xmark", role: .destructive) {
-                if let close { close() } else { shared.close(tab.id) }
-            }
-            let visible = shared.tabs(in: tab.scope).filter { !$0.hidden }.map(\.id)
-            let allowed = Set(visible)
-            let siblings = orderedBrowserIDs?.filter(allowed.contains) ?? visible
-            if showsBulkClose, let index = siblings.firstIndex(of: id) {
-                let others = siblings.filter { $0 != id }
-                let toRight = Array(siblings.dropFirst(index + 1))
-                Button("Close other browser tabs", role: .destructive) { others.forEach { shared.close($0) } }.disabled(others.isEmpty)
-                Button("Close browser tabs to the right", role: .destructive) { toRight.forEach { shared.close($0) } }.disabled(toRight.isEmpty)
-            }
+        }
+        if !model.loaded {
+            Button("Load tab", systemImage: "arrow.clockwise") { store.reload(id) }
+        } else {
+            Button("Reload", systemImage: "arrow.clockwise") { store.refreshBrowser(id) }
+            Button("Unload browser tab", systemImage: "pause.circle") { store.unload(id) }.disabled(tab.persist)
+        }
+        if !tab.incognito { Button(tab.persist ? "Do not persist tab" : "Persist tab", systemImage: tab.persist ? "pin.slash" : "pin") { store.persistBrowser(id, enabled: !tab.persist) } }
+        if let url = tab.url, !url.isEmpty { Button("Copy link", systemImage: "link") { store.copyBrowserText(url, id: id) } }
+        Button("Copy Proteus tab ID", systemImage: "number") { store.copyBrowserText(tab.contentTabId ?? id, id: id) }
+        Divider()
+        Button("Close tab", systemImage: "xmark", role: .destructive) {
+            if let close { close() } else { store.close(id) }
+        }
+        if model.showsBulkClose {
+            Button("Close other browser tabs", role: .destructive) { model.others.forEach { store.close($0) } }.disabled(model.others.isEmpty)
+            Button("Close browser tabs to the right", role: .destructive) { model.toRight.forEach { store.close($0) } }.disabled(model.toRight.isEmpty)
         }
     }
 }

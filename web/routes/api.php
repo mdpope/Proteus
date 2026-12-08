@@ -3,11 +3,14 @@
 use App\Http\Controllers\ApiController;
 use App\Http\Controllers\CaptureController;
 use App\Http\Controllers\LifeApiController;
+use App\Http\Controllers\RelayAdmissionController;
 use App\Http\Middleware\AppScope;
 use Illuminate\Support\Facades\Route;
 use Laravel\Passport\Http\Middleware\CheckTokenForAnyScope;
 
 Route::prefix('v1')->middleware(['auth:api', 'throttle:60,1'])->group(function () {
+    Route::get('/relay-grant', [RelayAdmissionController::class, 'native']);
+    Route::get('/relay-account', [RelayAdmissionController::class, 'identity']);
     Route::middleware(CheckTokenForAnyScope::using('brain:read', 'mcp:use'))->group(function () {
         Route::get('/vehicles', [ApiController::class, 'vehicles']);
         Route::get('/vehicles/{vehicle}', [ApiController::class, 'vehicle']);

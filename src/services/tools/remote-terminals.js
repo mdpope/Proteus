@@ -5,7 +5,7 @@ const FRAME = 16 * 1024;
 export function remoteTerminals(store, action, args, authorize){
  authorize();
  if(action==='options'){
-  const sessions=[...store.sessions.values()].filter(session=>session.status==='running').map(session=>{
+  const sessions=[...store.sessions.values()].filter(session=>session.status==='running'&&!session.private).map(session=>{
    const {id,name,cwd,createdAt}=store.info(session);return {id,name,cwd,createdAt};
   });
   const profiles=store.profiles().profiles.map(({id,name})=>({id,name}));
@@ -21,7 +21,7 @@ export function remoteTerminals(store, action, args, authorize){
    return sessionView(created);
   });
  }
- const record=store.find(args.id);
+ const record=store.findShareable(args.id);
  if(action==='read'){
   if(args.archive===true){if(record.status!=='running')throw Error('This shared terminal is no longer running.');return store.outputHistory(record.id,args.before);}
   const {gap,...frame}=record.output.frame(args.cursor,FRAME);
@@ -31,6 +31,6 @@ export function remoteTerminals(store, action, args, authorize){
  throw Error('Unsupported terminal command.');
 }
 
-function sessionView({id,name,cwd,status,cols,rows,appearance,persistence,exitCode}){
- return {id,name,cwd,status,cols,rows,appearance,persistence,exitCode};
+function sessionView({id,name,cwd,status,cols,rows,appearance,persistence,exitCode,agentShared}){
+ return {id,name,cwd,status,cols,rows,appearance,persistence,exitCode,agentShared};
 }

@@ -319,35 +319,63 @@ test('sub-64KiB completed snapshots recover capacity losslessly while pending cl
  assert.deepEqual(store.lookup('pending'),pending);assert.equal(store.claim('next','next',new Date(at).toISOString(),at,'chat.send').claimed,true);
 });
 
-test('ordinary traffic cannot consume update/recovery count reserve and replay survives restart',t=>{
+test('tab traffic cannot consume chat delivery or recovery capacity and replay survives restart',t=>{
  const dir=home(t),limits={maxRecords:32,maxBytes:1024*1024};let store=new RemoteCommandStore(dir,limits);
- for(let i=0;i<30;i++){store.claim('tab'+i,'d'+i,now(),undefined,'tabs.mutate');store.complete('tab'+i,'d'+i,{result:{revision:i}});}
- assert.throws(()=>store.claim('blocked','b',now(),undefined,'chat.start'),{code:'JOURNAL_BUSY'});
+ for(let i=0;i<28;i++){store.claim('tab'+i,'d'+i,now(),undefined,'tabs.mutate');store.complete('tab'+i,'d'+i,{result:{revision:i}});}
+ assert.throws(()=>store.claim('blocked','b',now(),undefined,'tabs.mutate'),{code:'JOURNAL_BUSY'});
+ assert.equal(store.claim('send','s',now(),undefined,'chat.send').claimed,true);
+ store.complete('send','s',{result:{messageId:'one-send'}});
+ assert.equal(store.claim('start','n',now(),undefined,'chat.start').claimed,true);
+ assert.throws(()=>store.claim('reply','r',now(),undefined,'chat.reply'),{code:'JOURNAL_BUSY'});
  assert.equal(store.claim('update','u',now(),undefined,'update.start').claimed,true);
  store.complete('update','u',{result:{runId:'one-update'}});
  assert.equal(store.claim('cancel','c',now(),undefined,'chat.cancel').claimed,true);
  assert.throws(()=>store.claim('full','f',now(),undefined,'update.start'),{code:'JOURNAL_BUSY'});
  store.close();store=new RemoteCommandStore(dir,limits);closeBeforeRemove(dir,()=>store.close());
  assert.deepEqual(store.claim('update','u','expired',undefined,'update.start').previous.result,{runId:'one-update'});
+ assert.deepEqual(store.claim('tab0','d0','expired',undefined,'tabs.mutate').previous.result,{revision:0});
+ assert.deepEqual(store.claim('send','s','expired',undefined,'chat.send').previous.result,{messageId:'one-send'});
  assert.equal(store.lookup('cancel').pending,true);assert.equal(store.diagnostics().records,32);
- assert.equal(store.diagnostics().ordinaryAdmission.reservedRecords,2);
+ assert.equal(store.diagnostics().ordinaryAdmission.reservedRecords,4);
 });
 
 test('byte reserve admits recovery without deleting protected results',t=>{
  const dir=home(t),store=new RemoteCommandStore(dir,{maxBytes:16000});closeBeforeRemove(dir,()=>store.close());
  const record={digest:'bulk',at:Date.now(),result:''},empty=store.encode('bulk',record);
- record.result='x'.repeat(14999-empty.bytes);const encoded=store.encode('bulk',record);
+ record.result='x'.repeat(13999-empty.bytes);const encoded=store.encode('bulk',record);
  store.insert.run('bulk','bulk',0,record.at,encoded.payload,encoded.bytes);
  assert.throws(()=>store.claim('ordinary','o',now(),undefined,'tabs.mutate'),{code:'JOURNAL_BUSY'});
+ assert.equal(store.claim('answer','a',now(),undefined,'chat.answer-question').claimed,true);
  assert.equal(store.claim('repair','r',now(),undefined,'chat.recover').claimed,true);
  assert.deepEqual(store.lookup('bulk'),record);
 });
 
+test('chat photo upload and send can complete while ordinary journal capacity is full',t=>{
+ const dir=home(t),store=new RemoteCommandStore(dir,{maxRecords:96,maxBytes:1024*1024});closeBeforeRemove(dir,()=>store.close());
+ for(let i=0;i<84;i++){
+  store.claim('tab'+i,'d'+i,now(),undefined,'tabs.mutate');
+  store.complete('tab'+i,'d'+i,{result:{revision:i}});
+ }
+ assert.throws(()=>store.claim('blocked','b',now(),undefined,'tabs.mutate'),{code:'JOURNAL_BUSY'});
+ const methods=['chat.attachments.begin','chat.attachments.chunk','chat.attachments.finish','chat.attachments.authorize','chat.send'];
+ for(const method of methods){
+  assert.equal(store.claim(method,method,now(),undefined,method).claimed,true);
+  store.complete(method,method,{result:{accepted:true}});
+  assert.deepEqual(store.claim(method,method,'expired',undefined,method).previous.result,{accepted:true});
+ }
+ assert.equal(store.claim('other-send','s',now(),undefined,'chat.send').claimed,true);
+ assert.throws(()=>store.claim('another-upload','u',now(),undefined,'chat.attachments.begin'),{code:'JOURNAL_BUSY'});
+ assert.equal(store.claim('recover','r',now(),undefined,'chat.recover').claimed,true);
+ assert.equal(store.diagnostics().pending,2);
+});
+
 test('owner classifies update starts, not caller priority hints',async()=>{
- const {journalMethod}=await import('../src/services/remote/command-journal-policy.js');
+ const {journalMethod,journalAdmissionLimits}=await import('../src/services/remote/command-journal-policy.js');
  assert.equal(journalMethod('chat.start',{purpose:'update'}),'update.start');
  assert.equal(journalMethod('chat.start',{purpose:'build',priority:'update'}),'chat.start');
  assert.equal(journalMethod('tabs.mutate',{purpose:'update'}),'tabs.mutate');
  const {commandJournalLimits}=await import('../src/services/remote/remote-command-store.js');
- assert.equal(commandJournalLimits.maxBytes,512*1024*1024);
+ assert.equal(journalAdmissionLimits(commandJournalLimits,'tabs.mutate').maxRecords,9744);
+ assert.equal(journalAdmissionLimits(commandJournalLimits,'tabs.mutate').maxBytes,480*1024*1024);
+ assert.equal(journalAdmissionLimits(commandJournalLimits,'chat.send').maxRecords,10000);
 });

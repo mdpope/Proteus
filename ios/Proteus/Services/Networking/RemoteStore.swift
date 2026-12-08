@@ -139,6 +139,9 @@ struct RemoteHostInfo: Equatable {
     private var outgoing = 0
     private var cursor = "" { didSet { if cursor != oldValue { cacheRevision &+= 1 } } }
     private var socket: URLSessionWebSocketTask?
+    private var relayConnectTask: Task<Void, Never>?
+    private var relayRenewalTask: Task<Void, Never>?
+    @ObservationIgnored var relayGrant: ((String, String, UUID) async throws -> String)?
     private var readTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var sendTask: Task<Void, Error>?
@@ -305,7 +308,7 @@ struct RemoteHostInfo: Equatable {
         }
     }
     func connect() {
-        guard active, socket == nil, connection != nil || invite != nil else { return }
+        guard active, socket == nil, relayConnectTask == nil, connection != nil || invite != nil else { return }
         let relay = connection?.relay ?? invite?["relay"].string ?? ""
         let host = connection?.hostId ?? invite?["hostId"].string ?? ""
         guard let url = URL(string: "\(relay)/socket?role=client&host=\(host)") else { return }
@@ -313,9 +316,34 @@ struct RemoteHostInfo: Equatable {
         sentRequests = []; capacityWaiter?.resume(); capacityWaiter = nil
         sendBudget = NativeSendBudget()
         incoming = 0; outgoing = 0; challenge = ""; prefix = ""; status = "Connecting…"
+        guard url.scheme == "wss" else {
+            openSocket(URLSession.shared.webSocketTask(with: url), generation: current)
+            return
+        }
+        let channel = UUID()
+        status = "Checking private relay access…"
+        relayConnectTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                guard let grant = relayGrant else { throw RemoteError(message: "Sign in to your website account to use the private relay.") }
+                let ticket = try await grant(relay, host, channel)
+                guard generation == current, !Task.isCancelled else { return }
+                relayConnectTask = nil
+                status = "Connecting…"
+                let task = URLSession.shared.webSocketTask(with: url, protocols: ["proteus-relay.v1", "ticket." + ticket])
+                openSocket(task, generation: current, grant: { try await grant(relay, host, channel) })
+            } catch {
+                guard generation == current, !Task.isCancelled else { return }
+                relayConnectTask = nil
+                status = (error as? LifeHTTPError)?.message ?? error.localizedDescription
+                if error is URLError || ((error as? LifeHTTPError)?.status ?? 0) >= 500 { scheduleReconnect() }
+            }
+        }
+    }
+    private func openSocket(_ task: URLSessionWebSocketTask, generation current: UUID, grant: (() async throws -> String)? = nil) {
         // Hosts and the relay accept 8 MB packets. URLSession defaults to 1 MiB and drops the socket
         // ("Message too long") once a real host's state grows past it, leaving the device offline.
-        let task = URLSession.shared.webSocketTask(with: url); task.maximumMessageSize = 8_000_000; socket = task; task.resume()
+        task.maximumMessageSize = 8_000_000; socket = task; task.resume()
         readTask = Task {
             do {
                 while !Task.isCancelled {
@@ -326,6 +354,10 @@ struct RemoteHostInfo: Equatable {
                     // Decode off the main actor; the loop still processes one message at a time.
                     let packet = try await Self.decoded(data)
                     guard generation == current, self.socket === task else { return }
+                    if packet["type"].string == "relay.account" {
+                        if let grant, relayRenewalTask == nil { maintainRelayAccess(task, generation: current, grant: grant) }
+                        continue
+                    }
                     try await receive(packet)
                 }
             } catch {
@@ -333,7 +365,35 @@ struct RemoteHostInfo: Equatable {
                     #if DEBUG
                     print("Proteus transport: \(error.localizedDescription); state=\(task.state.rawValue), closeCode=\(task.closeCode.rawValue), active=\(active), pending=\(pendingCommands.count)")
                     #endif
-                    lost()
+                    if task.closeCode.rawValue == 4003 {
+                        disconnect()
+                        status = "Private relay access ended · reconnect"
+                        scheduleReconnect()
+                    } else { lost() }
+                }
+            }
+        }
+    }
+    private func maintainRelayAccess(_ socket: URLSessionWebSocketTask, generation current: UUID, grant: @escaping () async throws -> String) {
+        relayRenewalTask = Task { [weak self, weak socket] in
+            var delay = 90
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard let self, let socket, self.socket === socket, generation == current else { return }
+                do {
+                    let ticket = try await grant()
+                    guard self.socket === socket, generation == current, !Task.isCancelled else { return }
+                    try await raw(.object(["type": .string("relay.renew"), "ticket": .string(ticket)]))
+                    delay = 90
+                } catch {
+                    guard self.socket === socket, generation == current, !Task.isCancelled else { return }
+                    if let error = error as? LifeHTTPError, [401, 403, 409].contains(error.status) {
+                        disconnect()
+                        status = error.message
+                        scheduleReconnect()
+                        return
+                    }
+                    delay = 10
                 }
             }
         }
@@ -870,10 +930,34 @@ struct RemoteHostInfo: Equatable {
         }
     }
     private func lost() {
+        relayRenewalTask?.cancel(); relayRenewalTask = nil
         socket?.cancel(with: .goingAway, reason: nil); socket = nil; connected = false; operationsVerified = false; status = paired ? "\(displayName) offline · reconnecting" : "Pairing connection lost"
+        stopTerminalRequests()
+        scheduleReconnect()
+    }
+    private func scheduleReconnect() {
         if active && (paired || invite != nil) { retryTask?.cancel(); retryTask = Task { try? await Task.sleep(for: .seconds(3)); if !Task.isCancelled { connect() } } }
     }
-    func disconnect() { sentRequests = []; capacityWaiter?.resume(); capacityWaiter = nil; generation = UUID(); readTask?.cancel(); retryTask?.cancel(); socket?.cancel(with: .goingAway, reason: nil); socket = nil; connected = false; operationsVerified = false; status = paired ? "Offline · cached history" : "Not paired" }
+    func relayAccountChanged() {
+        let relay = connection?.relay ?? invite?["relay"].string ?? ""
+        guard URL(string: relay)?.scheme == "wss" else { return }
+        let reconnect = active
+        suspend(reason: "Private relay account changed. Check the computer before retrying an unconfirmed action.")
+        activity(reconnect)
+    }
+    private func stopTerminalRequests() {
+        // A PTY can already have consumed input whose acknowledgement was lost.
+        // Starting or controlling a shell requires a fresh action after reconnect.
+        let ids = pendingCommands.filter { $0.value["method"].string.hasPrefix("terminal.") }.map(\.key)
+        for id in ids {
+            pendingCommands.removeValue(forKey: id)
+            timeouts.removeValue(forKey: id)?.cancel()
+            sentRequests.remove(id)
+            waiting.removeValue(forKey: id)?.resume(throwing: RemoteError(message: "The terminal connection was interrupted. Check the shell before trying an action again."))
+        }
+        if !ids.isEmpty { capacityWaiter?.resume(); capacityWaiter = nil }
+    }
+    func disconnect() { stopTerminalRequests(); sentRequests = []; capacityWaiter?.resume(); capacityWaiter = nil; generation = UUID(); readTask?.cancel(); retryTask?.cancel(); relayConnectTask?.cancel(); relayConnectTask = nil; relayRenewalTask?.cancel(); relayRenewalTask = nil; socket?.cancel(with: .goingAway, reason: nil); socket = nil; connected = false; operationsVerified = false; status = paired ? "Offline · cached history" : "Not paired" }
     func forget() { active = false; suspend(); if legacyCredentials { DeviceKeychain.clear() }; connection = nil; invite = nil; paired = false; wireState = NativeRemoteStateStream(); appliedWireRevision = 0; state = .null; operationsObservedAt = nil; chats = [:]; allRuns = []; allRunOffset = 0; drafts = [:]; draftRevision &+= 1; selectedChat = nil; visibleChat = nil; chatVisibilityManaged = false; cursor = ""; cacheTimer?.cancel(); removeCache(); for c in waiting.values { c.resume(throwing: RemoteError(message: "Device forgotten.")) }; waiting.removeAll(); pendingCommands.removeAll(); timeouts.values.forEach { $0.cancel() }; timeouts.removeAll() }
     // A host switch never leaves a retry behind. Commands already accepted by the host continue there.
     func suspend(reason: String = "Computer selection changed. An unconfirmed action may have reached that computer; refresh its history before retrying.") {
@@ -1006,6 +1090,12 @@ struct PairingCompletion: Equatable {
     private let service: String
     private var active = false
     private var computerOrder: [String]?
+    var relayGrant: ((String, String, UUID) async throws -> String)? {
+        didSet {
+            for remote in stores.values { remote.relayGrant = relayGrant }
+            pairing?.relayGrant = relayGrant
+        }
+    }
     var selectedLabel: String { destinations.first { $0.id == selectedID }?.label ?? "Choose a computer" }
     var indexURL: URL { root.appendingPathComponent("destinations.json") }
     init(root: URL? = nil, keychainService: String = "org.proteusapp.proteus.mobile") {
@@ -1057,6 +1147,7 @@ struct PairingCompletion: Equatable {
         if connect && active { remote.activity(true) }
     }
     private func observeHostName(_ remote: RemoteStore, id: String) {
+        remote.relayGrant = relayGrant
         remote.onHostName = { [weak self, weak remote] label in
             guard let self, let remote, self.stores[id] === remote else { return }
             self.hydrateHostLabel(label, for: id)
@@ -1130,6 +1221,7 @@ struct PairingCompletion: Equatable {
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 80 else { throw RemoteError(message: "Enter a name for this computer (up to 80 characters).") }
         let candidate = RemoteStore(connection: nil, cacheRoot: root.appendingPathComponent("pending-pair"), legacyCredentials: false)
+        candidate.relayGrant = relayGrant
         candidate.onPaired = { [weak self, weak candidate] connection in
             guard let self, let candidate, self.pairing === candidate else { throw RemoteError(message: "Pairing was cancelled.") }
             let existingLabel = self.destinations.first { $0.id == connection.hostId }?.label
@@ -1196,6 +1288,10 @@ struct PairingCompletion: Equatable {
         for destination in destinations { if let remote = remote(for: destination.id) { remote.activity(active); if remote.connected { await remote.refresh() } } }
     }
     func status(_ id: String) -> String { if let remote = stores[id] { return remote.status }; return "Saved · not connected" }
+    func relayAccountChanged() {
+        for remote in stores.values { remote.relayAccountChanged() }
+        if let pairing, !stores.values.contains(where: { $0 === pairing }) { pairing.relayAccountChanged() }
+    }
     func activity(_ value: Bool) {
         active = value
         if value { for destination in destinations { remote(for: destination.id)?.activity(true) } }

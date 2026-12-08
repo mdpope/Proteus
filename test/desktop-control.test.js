@@ -1,7 +1,7 @@
 import {privateTemporaryDirectory} from '../src/shared/private-paths.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {DesktopControl,desktopTools,desktopExecutable} from '../src/services/remote/desktop-control.js';
+import {DesktopControl,desktopTools,desktopExecutable,releaseCuaDaemon} from '../src/services/remote/desktop-control.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -164,4 +164,27 @@ test('each verification failure stops at its stage with a next step and never cl
 test('verification will not interrupt a chat that owns desktop input',async()=>{
  const {broker}=verifyFixture();await broker.handle({action:'catalog'},'chat');
  await assert.rejects(broker.handle({action:'verify'},'operator'),/owned by another chat/);
+});
+
+test('the shared Cua daemon is released only when it reports no live sessions',async()=>{
+ const script=replies=>{const calls=[];return {calls,run:async(file,args)=>{calls.push(args.join(' '));return replies[args[0]]??null;}};};
+ const idle=script({sessions:'{"count":0,"sessions":[]}',status:'Cua Driver daemon is running\n  pid: 4242\n',stop:''});
+ assert.equal(await releaseCuaDaemon('/driver',{run:idle.run}),'stopped');
+ assert.deepEqual(idle.calls,['sessions --json','status','stop --expected-pid 4242']);
+ const busy=script({sessions:'{"count":1,"sessions":[{"id":"other-tool"}]}'});
+ assert.equal(await releaseCuaDaemon('/driver',{run:busy.run}),'in-use');assert.deepEqual(busy.calls,['sessions --json']);
+ const down=script({sessions:'{"count":0,"sessions":[]}',status:'Cua Driver daemon is not running\n'});
+ assert.equal(await releaseCuaDaemon('/driver',{run:down.run}),'not-running');assert.ok(!down.calls.some(call=>call.startsWith('stop')));
+ const unreadable=script({sessions:'not json'});
+ assert.equal(await releaseCuaDaemon('/driver',{run:unreadable.run}),'unknown');assert.deepEqual(unreadable.calls,['sessions --json']);
+});
+
+test('idle stop releases the Cua daemon on Mac after Cua was used, and never for Peekaboo-only or other platforms',async()=>{
+ const client={request:async method=>method==='tools/list'?{tools:[]}:{},close(){}};
+ const make=platform=>{const released=[];let now=0;const broker=new DesktopControl({platform,locate:id=>'/bin/'+id,connect:async()=>client,now:()=>now,idleMs:1000,release:async file=>{released.push(file);return 'stopped';}});clearInterval(broker.timer);return {broker,released,advance:ms=>now+=ms};};
+ const mac=make('darwin');await mac.broker.client('cua');mac.advance(5000);const status=await mac.broker.stop();
+ assert.deepEqual(mac.released,['/bin/cua']);assert.equal(status.daemonRelease.outcome,'stopped');assert.equal(status.backends.find(b=>b.id==='cua').running,false);
+ const peekaboo=make('darwin');await peekaboo.broker.client('peekaboo');await peekaboo.broker.stop();assert.deepEqual(peekaboo.released,[]);
+ const windows=make('win32');await windows.broker.client('cua');await windows.broker.stop();assert.deepEqual(windows.released,[],'Windows and Linux keep their documented always-on service');
+ const unused=make('darwin');await unused.broker.stop();assert.deepEqual(unused.released,[],'Stopping without having used Cua leaves another tool\'s daemon alone');
 });

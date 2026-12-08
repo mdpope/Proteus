@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Attachment;
 use App\Services\AppRecords;
+use App\Services\InstantMessageAccess;
 use App\Services\LifeActions;
 use App\Services\LifeReadModel;
 use App\Services\PushDelivery;
@@ -15,7 +16,10 @@ class LifeApiController extends Controller
 {
     public function notifications(Request $request, AppRecords $records, LifeReadModel $read)
     {
-        return response()->json(['accountId' => $read->profile($request->user())['accountId'], 'notifications' => array_slice($records->all($request->user(), 'notifications'), 0, 20)])->header('Cache-Control', 'private, no-store');
+        $access = app(InstantMessageAccess::class);
+        $notifications = array_values(array_filter($records->all($request->user(), 'notifications'), fn ($item) => $access->canNotify($request->user()->id, $item)));
+
+        return response()->json(['accountId' => $read->profile($request->user())['accountId'], 'notifications' => array_slice($notifications, 0, 20)])->header('Cache-Control', 'private, no-store');
     }
 
     public function status(Request $request, LifeReadModel $read)

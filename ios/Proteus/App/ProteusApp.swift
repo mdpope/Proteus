@@ -31,12 +31,33 @@ private struct NativeDockedKeyboardInset: UIViewRepresentable {
 
     private final class MeasurementView: UIView {
         var onChange: ((CGFloat) -> Void)?
+        private var keyboardFrame: CGRect?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        }
+
+        required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+        @objc private func keyboardChanged(_ note: Notification) {
+            keyboardFrame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            publishInset()
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
-            let height = bounds.height
+            publishInset()
+        }
+
+        private func publishInset() {
             DispatchQueue.main.async { [weak self] in
-                guard let self, window != nil, bounds.height == height else { return }
-                onChange?(max(0, height - 1))
+                guard let self, let window, let screen = window.windowScene?.screen else { return }
+                if let keyboardFrame, keyboardFrame.width + 1 < screen.bounds.width {
+                    onChange?(0)
+                } else {
+                    onChange?(max(0, bounds.height - 1))
+                }
             }
         }
     }
@@ -78,18 +99,21 @@ struct ProteusRoot: View {
     @State private var dockedKeyboardInset: CGFloat = 0
     @ViewBuilder private var applicationContent: some View {
         if UIDevice.current.userInterfaceIdiom == .pad {
-            GeometryReader { geometry in
-                NativeShell()
-                    .frame(width: geometry.size.width, height: max(0, geometry.size.height - dockedKeyboardInset))
-                    .clipped()
-                    .background(alignment: .top) {
-                        Color.black.frame(height: geometry.safeAreaInsets.top).offset(y: -geometry.safeAreaInsets.top)
-                            .accessibilityIdentifier("ipad-system-status-background").allowsHitTesting(false)
-                    }
-            }.background { NativeDockedKeyboardInset(inset: $dockedKeyboardInset).allowsHitTesting(false).accessibilityHidden(true) }
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-                .background(NativeTheme.background.ignoresSafeArea(.container, edges: .bottom))
-                .background(Color.black.ignoresSafeArea(.container, edges: .top))
+            ZStack(alignment: .top) {
+                NativeTheme.background.ignoresSafeArea()
+                GeometryReader { geometry in
+                    NativeShell()
+                        .frame(width: geometry.size.width, height: max(0, geometry.size.height - dockedKeyboardInset))
+                        .clipped()
+                        .background(alignment: .top) {
+                            Color.black.frame(height: geometry.safeAreaInsets.top).offset(y: -geometry.safeAreaInsets.top)
+                                .accessibilityIdentifier("ipad-system-status-background").allowsHitTesting(false)
+                        }
+                }.background { NativeDockedKeyboardInset(inset: $dockedKeyboardInset).allowsHitTesting(false).accessibilityHidden(true) }
+                // Give the shell and its touch targets the same window bounds. The UIKit
+                // keyboard guide supplies the obstruction when the keyboard is docked.
+                .ignoresSafeArea([.container, .keyboard], edges: .bottom)
+            }
         } else { NativeShell() }
     }
     var body: some View {
@@ -100,6 +124,10 @@ struct ProteusRoot: View {
                     }
                 }
                 .onAppear {
+                    destinations.relayGrant = { [weak account = life] relay, host, channel in
+                        guard let account else { throw RemoteError(message: "Website account is unavailable.") }
+                        return try await account.relayGrant(relay: relay, host: host, channel: channel)
+                    }
                     if !UserDefaults.standard.bool(forKey: "proteus.foreground-reading-default-v1") { keepScreenAwake = true; UserDefaults.standard.set(true, forKey: "proteus.foreground-reading-default-v1") }
                     UIApplication.shared.isIdleTimerDisabled = keepScreenAwake && phase == .active
                 }
@@ -108,7 +136,7 @@ struct ProteusRoot: View {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in shared.closeIncognitoBrowsers() }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in shared.relieveBrowserMemoryPressure() }
                 .onOpenURL { url in if url.scheme == "proteus" && url.host == "pair" { do { try destinations.add(url.absoluteString, label: "New computer"); incomingPairing = true } catch { destinations.error = error.localizedDescription } } }
-                .sheet(isPresented: $incomingPairing, onDismiss: { destinations.cancelPairing() }) { NavigationStack { PairView().toolbar { Button("Cancel") { incomingPairing = false } } } }
+                .nativeSheet(isPresented: $incomingPairing, onDismiss: { destinations.cancelPairing() }) { NavigationStack { PairView().toolbar { Button("Cancel") { incomingPairing = false } } } }
                 .onChange(of: destinations.pairingCompletion) { _, completion in if completion != nil { incomingPairing = false } }
                 .task {
                     await shared.restoreStartupCaches()
@@ -265,6 +293,7 @@ struct ProteusRoot: View {
                     destinations.activity(value == .active)
                 }
                 .onChange(of: lifeEnabled) { _, enabled in if !enabled { area = "macs" } }
+                .onChange(of: life.accountIdentity) { _, _ in destinations.relayAccountChanged() }
                 .alert("Proteus", isPresented: Binding(get: { destinations.error != nil }, set: { if !$0 { destinations.error = nil } })) { Button("OK") { destinations.error = nil } } message: { Text(destinations.error ?? "") }
     }
 }
@@ -282,9 +311,9 @@ struct DestinationRoot: View {
                 }
             } else { NavigationStack { PairView().toolbar { ToolbarItem(placement: .primaryAction) { Button("App setup", systemImage: "gearshape") { setup = true }.accessibilityIdentifier("app-setup") } } } }
         }
-        .sheet(isPresented: $setup) { NavigationStack { NativeSetupView() } }
-        .sheet(isPresented: $adding, onDismiss: { destinations.cancelPairing() }) { NavigationStack { PairView().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { destinations.cancelPairing(); adding = false } } } } }
-        .sheet(isPresented: $managing) { NavigationStack { DestinationsView { managing = false; adding = true }.toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { managing = false } } } } }
+        .nativeSheet(isPresented: $setup) { NavigationStack { NativeSetupView() } }
+        .nativeSheet(isPresented: $adding, onDismiss: { destinations.cancelPairing() }) { NavigationStack { PairView().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { destinations.cancelPairing(); adding = false } } } } }
+        .nativeSheet(isPresented: $managing) { NavigationStack { DestinationsView { managing = false; adding = true }.toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { managing = false } } } } }
         .onChange(of: destinations.pairingCompletion) { _, completion in if completion != nil { adding = false; managing = true } }
         .onChange(of: destinations.pairing != nil) { _, pairing in if !pairing { adding = false } }
     }
@@ -297,7 +326,7 @@ struct DestinationBar: View {
     @Binding var setup: Bool
     var body: some View {
         HStack {
-            Menu {
+            NativeStableMenu(key: destinations.destinations.map { $0.id + $0.label }.joined(separator: "|") + (destinations.selectedID ?? "")) {
                 ForEach(destinations.destinations) { destination in
                     Button { do { try destinations.select(destination.id) } catch { destinations.error = error.localizedDescription } } label: { Label(destination.label, systemImage: destination.id == destinations.selectedID ? "checkmark" : "desktopcomputer") }
                 }
@@ -306,23 +335,23 @@ struct DestinationBar: View {
                 Button("Manage computers", systemImage: "desktopcomputer") { managing = true }
                 Button("App setup", systemImage: "gearshape") { setup = true }.accessibilityIdentifier("app-setup")
             } label: {
-                HStack(spacing: 9) { Image(systemName: "desktopcomputer"); VStack(alignment: .leading, spacing: 2) { Text(destinations.selectedLabel).font(.subheadline.bold()); Text(remote.status).font(.caption2).foregroundStyle(.secondary) }; Image(systemName: "chevron.down").font(.caption); Spacer() }
+                HStack(spacing: 9) { Image(systemName: "desktopcomputer"); VStack(alignment: .leading, spacing: 2) { Text(destinations.selectedLabel).font(.subheadline.bold()); Text(remote.status).font(.caption2).foregroundStyle(NativeTheme.muted) }; Image(systemName: "chevron.down").font(.caption); Spacer() }
             }.accessibilityIdentifier("destination-picker").accessibilityLabel("Computer: " + destinations.selectedLabel)
             Circle().fill(remote.connected ? Color.green : Color.orange).frame(width: 7, height: 7)
-        }.padding(.horizontal).padding(.vertical, 9).background(.bar)
+        }.padding(.horizontal).padding(.vertical, 9).background(NativeTheme.rail)
     }
 }
 struct NativeSetupView: View {
     @AppStorage("lifeEnabled") private var lifeEnabled = false
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        Form {
+        NativeForm {
             Section("Optional features") {
                 Toggle("Show Life", isOn: $lifeEnabled).accessibilityIdentifier("show-life")
-                Text("Add the Life tab for your website account. This preference belongs to this device and is independent of your selected computer. Website sign-in is required separately.").font(.footnote).foregroundStyle(.secondary)
-                Text("Hiding Life keeps its secure sign-in. To remove that session, sign out from Life account first.").font(.footnote).foregroundStyle(.secondary)
+                Text("Add the Life tab for your website account. This preference belongs to this device and is independent of your selected computer. Website sign-in is required separately.").font(.footnote).foregroundStyle(NativeTheme.muted)
+                Text("Hiding Life keeps its secure sign-in. To remove that session, sign out from Life account first.").font(.footnote).foregroundStyle(NativeTheme.muted)
             }
-        }.navigationTitle("App setup").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }.nativeEditorSurface().navigationTitle("App setup").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
     }
 }
 private enum Page: String, CaseIterable, Identifiable {
@@ -355,33 +384,41 @@ struct RootView: View {
 }
 struct ConnectionStatus: View {
     @Environment(RemoteStore.self) var store
-    var body: some View { HStack(spacing: 7) { Circle().fill(store.connected ? Color.green : Color.orange).frame(width: 7, height: 7); Text(store.status).font(.caption).foregroundStyle(.secondary); Spacer() }.accessibilityElement(children: .combine) }
+    var body: some View { HStack(spacing: 7) { Circle().fill(store.connected ? Color.green : Color.orange).frame(width: 7, height: 7); Text(store.status).font(.caption).foregroundStyle(NativeTheme.muted); Spacer() }.accessibilityElement(children: .combine) }
 }
 struct PairView: View {
     @EnvironmentObject var destinations: DestinationStore
+    @EnvironmentObject var life: LifeStore
+    var embedded = false
     @State private var code = ""
     @State private var label = "My computer"
     @State private var scan = false
     @State private var scannedCode: String?
     var body: some View {
-        Form {
+        NativeForm {
             Section {
                 Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 52)).foregroundStyle(.tint).frame(maxWidth: .infinity).padding()
                 Text("Add your computer").font(.title2.bold())
-                Text("Open Connections in Proteus on your computer, then create a one-time pairing code. Each computer keeps its own chats, schedules and workspace context.").foregroundStyle(.secondary)
+                Text("Open Connections in Proteus on your computer, then create a one-time pairing code. Each computer keeps its own chats, schedules and workspace context.").foregroundStyle(NativeTheme.muted)
             }
             Section("Add a computer") {
                 TextField("Computer name", text: $label).accessibilityIdentifier("destination-name")
-                Text("This name updates from the computer after it connects.").font(.caption).foregroundStyle(.secondary)
+                Text("This name updates from the computer after it connects.").font(.caption).foregroundStyle(NativeTheme.muted)
                 Button("Scan pairing QR code", systemImage: "qrcode.viewfinder") { scan = true }
                 TextField("Paste pairing link", text: $code, axis: .vertical).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("pairing-link")
                 Button("Pair computer") { pair() }.disabled(code.isEmpty || label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("pair-mac")
                 if let remote = destinations.pairing { PairingStatus(remote: remote) }
             }
+            if !life.signedIn {
+                Section("Private internet relay") {
+                    NavigationLink("Set up website sign-in") { SharedAccountView() }
+                    Text("Sign in when your computer uses the private relay. Local network pairing is available on your local network.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             if !destinations.destinations.isEmpty { Section("Saved computers") { ForEach(destinations.destinations) { destination in Button(destination.label) { do { try destinations.select(destination.id) } catch { destinations.error = error.localizedDescription } } } } }
-            Section { Text("Computers can share the same encrypted relay address. Pair each computer separately; adding one does not replace another. Life remains your shared website database. Omi pendant capture remains in the separate Omi app.").font(.footnote).foregroundStyle(.secondary) }
-        }.navigationTitle(destinations.destinations.isEmpty ? "Proteus" : "Add computer")
-            .sheet(isPresented: $scan, onDismiss: {
+            Section { Text("Computers can share the same encrypted relay address. Pair each computer separately; adding one does not replace another. Life remains your shared website database. Omi pendant capture remains in the separate Omi app.").font(.footnote).foregroundStyle(NativeTheme.muted) }
+        }.nativeEditorSurface().navigationTitle(embedded ? "" : (destinations.destinations.isEmpty ? "Proteus" : "Add computer"))
+            .nativeSheet(isPresented: $scan, onDismiss: {
                 // Finish dismissing the camera before success can dismiss its parent.
                 if let value = scannedCode { scannedCode = nil; code = value; pair() }
             }) { QRScanner { value in scannedCode = value; scan = false }.ignoresSafeArea().overlay(alignment: .topTrailing) { Button("Cancel") { scannedCode = nil; scan = false }.padding().buttonStyle(.borderedProminent) } }
@@ -390,7 +427,7 @@ struct PairView: View {
 }
 struct PairingStatus: View {
     var remote: RemoteStore
-    var body: some View { VStack(alignment: .leading) { Text(remote.status).font(.caption).foregroundStyle(.secondary); if let platform = remote.hostInfo.platformDescription { Text(platform).font(.caption).foregroundStyle(.secondary) }; if let error = remote.error { Text(error).foregroundStyle(.orange) } } }
+    var body: some View { VStack(alignment: .leading) { Text(remote.status).font(.caption).foregroundStyle(NativeTheme.muted); if let platform = remote.hostInfo.platformDescription { Text(platform).font(.caption).foregroundStyle(NativeTheme.muted) }; if let error = remote.error { Text(error).foregroundStyle(.orange) } } }
 }
 struct DestinationsView: View {
     @EnvironmentObject var destinations: DestinationStore
@@ -400,20 +437,20 @@ struct DestinationsView: View {
     @State private var forgetID: String?
     @State private var editingRelay: HostDestination?
     var body: some View {
-        List {
+        NativeList {
             if let completion = destinations.pairingCompletion,
                let destination = destinations.destinations.first(where: { $0.id == completion.hostID }) {
                 Section {
                     Label("Paired successfully with \(destination.label)", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green).accessibilityIdentifier("pairing-success")
-                    Text("The computer is saved. Its current connection status is shown below.").font(.caption).foregroundStyle(.secondary)
+                    Text("The computer is saved. Its current connection status is shown below.").font(.caption).foregroundStyle(NativeTheme.muted)
                 }
             }
             Section("Saved computers") {
                 ForEach(destinations.destinations) { destination in
                     VStack(alignment: .leading, spacing: 9) {
                         HStack { Label(destination.label, systemImage: "desktopcomputer").font(.headline); Spacer(); if destination.id == destinations.selectedID { HStack(spacing: 4) { Image(systemName: "checkmark.circle.fill"); Text("Selected") }.font(.caption).foregroundStyle(.tint).fixedSize() } }.fixedSize(horizontal: false, vertical: true)
-                        if let remote = destinations.remote(for: destination.id) { PairingStatus(remote: remote) } else { Text("Saved · not connected").font(.caption).foregroundStyle(.secondary) }
+                        if let remote = destinations.remote(for: destination.id) { PairingStatus(remote: remote) } else { Text("Saved · not connected").font(.caption).foregroundStyle(NativeTheme.muted) }
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), alignment: .leading)], alignment: .leading, spacing: 8) {
                             Button(destination.id == destinations.selectedID ? "Selected" : "Use computer") { do { try destinations.select(destination.id) } catch { destinations.error = error.localizedDescription } }.disabled(destination.id == destinations.selectedID).accessibilityIdentifier("select-" + destination.id)
                             Button("Reconnect") { destinations.remote(for: destination.id)?.activity(true) }
@@ -424,9 +461,9 @@ struct DestinationsView: View {
                     }.padding(.vertical, 5)
                 }
             }
-            Section { Button("Add computer", systemImage: "plus", action: addComputer); Text("Switching stops local retries to the previous computer. Work already accepted by that computer continues there. Unconfirmed actions should be checked in that computer’s history before retrying.").font(.footnote).foregroundStyle(.secondary) }
-        }.navigationTitle("Computers")
-            .sheet(item: $editingRelay) { destination in NavigationStack { RelayEditor(destination: destination, address: destinations.relayAddress(for: destination.id) ?? "") } }
+            Section { Button("Add computer", systemImage: "plus", action: addComputer); Text("Switching stops local retries to the previous computer. Work already accepted by that computer continues there. Unconfirmed actions should be checked in that computer’s history before retrying.").font(.footnote).foregroundStyle(NativeTheme.muted) }
+        }.nativeEditorSurface().navigationTitle("Computers")
+            .nativeSheet(item: $editingRelay) { destination in NavigationStack { RelayEditor(destination: destination, address: destinations.relayAddress(for: destination.id) ?? "") } }
             .alert("Rename computer", isPresented: Binding(get: { renameID != nil }, set: { if !$0 { renameID = nil } })) { TextField("Computer name", text: $renameLabel); Button("Cancel", role: .cancel) { renameID = nil }; Button("Save") { if let id = renameID { do { try destinations.rename(id, label: renameLabel) } catch { destinations.error = error.localizedDescription } }; renameID = nil } }
             .confirmationDialog("Forget this computer? Its key, cached history and local drafts will be removed from this device. Other computers are unchanged.", isPresented: Binding(get: { forgetID != nil }, set: { if !$0 { forgetID = nil } }), titleVisibility: .visible) { Button("Forget computer", role: .destructive) { if let id = forgetID { do { try destinations.forget(id) } catch { destinations.error = error.localizedDescription } }; forgetID = nil } }
     }
@@ -438,17 +475,17 @@ struct RelayEditor: View {
     @State var address: String
     @State private var failure: String?
     var body: some View {
-        Form {
+        NativeForm {
             Section(destination.label) {
                 TextField("Relay address", text: $address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("relay-address")
-                Text("Use wss:// for an internet relay, or ws:// for a local network relay. Configure \(destination.label) to use the same relay first.").font(.footnote).foregroundStyle(.secondary)
+                Text("Use wss:// for an internet relay, or ws:// for a local network relay. Configure \(destination.label) to use the same relay first.").font(.footnote).foregroundStyle(NativeTheme.muted)
             }
             Section {
                 Text("The identity, device key, cached history and drafts for \(destination.label) stay the same. Only its relay address on this device changes. It reconnects immediately.")
-                Text("Unconfirmed actions will stop retrying. Check \(destination.label)’s refreshed history before submitting them again.").font(.footnote).foregroundStyle(.secondary)
+                Text("Unconfirmed actions will stop retrying. Check \(destination.label)’s refreshed history before submitting them again.").font(.footnote).foregroundStyle(NativeTheme.muted)
                 if let failure { Text(failure).foregroundStyle(.orange).accessibilityIdentifier("relay-error") }
             }
-        }.navigationTitle("Edit relay")
+        }.nativeEditorSurface().navigationTitle("Edit relay")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Save") { do { try destinations.editRelay(destination.id, address: address); dismiss() } catch { failure = error.localizedDescription } }.accessibilityIdentifier("save-relay").disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
@@ -461,8 +498,8 @@ struct ConnectionView: View {
     @State private var adding = false
     var body: some View {
         DestinationsView { adding = true }
-            .safeAreaInset(edge: .bottom) { VStack(alignment: .leading, spacing: 7) { Text(destinations.selectedLabel).font(.headline); ConnectionStatus(); Text(store.connection?.relay ?? "").font(.caption).textSelection(.enabled); Button("Reconnect " + destinations.selectedLabel) { store.disconnect(); store.activity(true) } }.padding().frame(maxWidth: .infinity, alignment: .leading).background(.bar) }
-            .sheet(isPresented: $adding, onDismiss: { destinations.cancelPairing() }) { NavigationStack { PairView().toolbar { Button("Cancel") { destinations.cancelPairing(); adding = false } } } }
+            .safeAreaInset(edge: .bottom) { VStack(alignment: .leading, spacing: 7) { Text(destinations.selectedLabel).font(.headline); ConnectionStatus(); Text(store.connection?.relay ?? "").font(.caption).textSelection(.enabled); Button("Reconnect " + destinations.selectedLabel) { store.disconnect(); store.activity(true) } }.padding().frame(maxWidth: .infinity, alignment: .leading).background(NativeTheme.surface) }
+            .nativeSheet(isPresented: $adding, onDismiss: { destinations.cancelPairing() }) { NavigationStack { PairView().toolbar { Button("Cancel") { destinations.cancelPairing(); adding = false } } } }
             .onChange(of: destinations.pairingCompletion) { _, completion in if completion != nil { adding = false } }
     }
 }

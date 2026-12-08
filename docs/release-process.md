@@ -157,6 +157,15 @@ Every release keeps these repository records:
 
 ## Build once for each native target
 
+Deploy only packages signed with the production identity for the target platform, regardless of
+channel or destination. On macOS use the enrolled publisher Developer ID Application identity and
+verify notarization and the stapled ticket. Keep development, preview-identity and ad hoc builds
+in isolated test environments. An existing installation from a different signing team requires
+a separate, verified migration that preserves its data and Keychain access. Keep the updater’s
+same-identity check in force. Routine macOS updates must preserve the bundle identifier, signing
+team and designated requirement that macOS uses to match existing privacy grants. A signing
+migration may require the operator to grant access to the new identity in System Settings.
+
 Default `package:mac`, `package:linux` and `package:windows` outputs live under the operating
 system's user cache directory in `Proteus/DesktopPackages`, shared across worktrees and preview
 flavors. Read the exact output path from the package receipt; do not assume checkout-local `dist`.
@@ -327,6 +336,13 @@ gone and that current catalogs/downloads still work. A short in-flight replaceme
 as soon as the new generation has verified; it is not a second retained release on the server.
 
 ## Push and observe from the command center
+
+Owners that advertise managed updates can use **Install managed updates** for the named controller
+under **Computer Connections**. With the target packages published, preview the exact source commit
+and devices using `proteus_managed_updates`, then approve the returned rollout digest. Status and
+feedback stay with the originating chat. Use the same operation to start a fallback chat when an
+owner encounters an exception. A corrected package follows the same build, transfer, signing and
+publication checks and needs a new approved digest. [Managed update and backup rules](desktop-updates.md#dec-2--managed-rollouts-and-ai-recovery)
 
 1. Discover current computer IDs and obtain the applicable chat access scope. Select the intended
    targets explicitly; a paired or online computer is not automatically an update target.

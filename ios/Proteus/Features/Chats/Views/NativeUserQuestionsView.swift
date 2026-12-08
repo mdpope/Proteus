@@ -31,12 +31,12 @@ struct NativeUserQuestionCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Divider().overlay(NativeTheme.line)
             if question.blocking && question.status == "pending" { Label("Your input is needed", systemImage: "person.crop.circle.badge.questionmark").font(.headline) }
-            if question.queueCleared && question.status == "pending" { Text("Cleared from queue · You can still answer here.").font(.caption).foregroundStyle(.secondary) }
+            if question.queueCleared && question.status == "pending" { Text("Cleared from queue · You can still answer here.").font(.caption).foregroundStyle(NativeTheme.muted) }
             if showHeading { Text(NativeChatLink.attributed(question.text)).font(.subheadline.weight(.semibold)) }
             if question.status == "pending" {
-                ForEach(question.choices, id: \.self) { choice in Button { send(choice) } label: { VStack(alignment: .leading, spacing: 3) { Text(choice); if let description = question.choiceDescriptions[choice] { Text(description).font(.caption).foregroundStyle(.secondary) } } }.buttonStyle(.bordered).disabled(busy) }
+                ForEach(question.choices, id: \.self) { choice in Button { send(choice) } label: { VStack(alignment: .leading, spacing: 3) { Text(choice); if let description = question.choiceDescriptions[choice] { Text(description).font(.caption).foregroundStyle(NativeTheme.muted) } } }.buttonStyle(.bordered).disabled(busy) }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Your answer").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text("Your answer").font(.caption.weight(.semibold)).foregroundStyle(NativeTheme.muted)
                     NativeGrowingReplyEditor(text: $answer, placeholder: "", isFocused: answerFocused,
                         minimumHeight: 68, maximumHeight: 144, focusChanged: { answerFocused = $0 },
                         accessibilityID: "question-answer-" + question.id, accessibilityName: "Your answer")
@@ -66,7 +66,7 @@ struct NativeUserQuestionCard: View {
                     }
                 }.font(.subheadline)
                 if busy { ProgressView().controlSize(.small) }
-            } else { Text(NativeChatLink.attributed(question.status == "uncertain" ? "Answer delivery unconfirmed. Inspect this session before sending another answer." : question.answer.isEmpty ? question.status.capitalized : "Answered: " + question.answer + (question.deliveryState == "queued" ? " · queued for the next turn" : ""))).font(.caption).foregroundStyle(.secondary) }
+            } else { Text(NativeChatLink.attributed(question.status == "uncertain" ? "Answer delivery unconfirmed. Inspect this session before sending another answer." : question.answer.isEmpty ? question.status.capitalized : "Answered: " + question.answer + (question.deliveryState == "queued" ? " · queued for the next turn" : ""))).font(.caption).foregroundStyle(NativeTheme.muted) }
             if let error { Text(error).font(.caption).foregroundStyle(.orange) }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
             .accessibilityElement(children: .contain).accessibilityIdentifier("question-card-" + question.id)
@@ -104,15 +104,15 @@ struct NativeUserQuestionCard: View {
         .fileImporter(isPresented: $picking, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             do { for url in try result.get() { try importFile(url) } } catch { self.error = error.localizedDescription }
         }
-        .sheet(isPresented: $photos) { NativePhotoSelection(limit: max(1, 4 - files.count)) { results in
+        .nativeSheet(isPresented: $photos) { NativePhotoSelection(limit: max(1, 4 - files.count)) { results in
             photos = false
             Task { do { for result in results { let data = try await selectedPhotoData(result.itemProvider); guard let image = UIImage(data: data), let png = image.pngData() else { throw RemoteError(message: "The photo could not be read.") }; try add(png, name: "Photo.png", mediaType: "image/png") } } catch { self.error = error.localizedDescription } }
         } }
-        .sheet(isPresented: $confirm) { AttachmentSendReview(attachments: files, providerName: provider.capitalized, hostName: store.displayName) { Task { await deliver(submitted) } } }
+        .nativeSheet(isPresented: $confirm) { AttachmentSendReview(attachments: files, providerName: provider.capitalized, hostName: store.displayName) { Task { await deliver(submitted) } } }
     }
     @ViewBuilder private var attachmentMenu: some View {
         if !types.isEmpty {
-            Menu {
+            NativeStableMenu(key: types.count) {
                 Button("Choose files", systemImage: "folder") { picking = false; Task { @MainActor in try? await Task.sleep(for: .milliseconds(250)); picking = true } }
                 Button("Choose photos", systemImage: "photo") { photos = true }
                 Button("Paste image or file", systemImage: "doc.on.clipboard") { paste() }

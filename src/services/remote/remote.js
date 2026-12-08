@@ -35,6 +35,7 @@ import { atomicJSON, readJSON } from '../../shared/files.js';
 import { revision } from '../scheduling/schedules.js';
 import { seal, unseal, secret } from './remote-crypto.js';
 import { startRelay } from '../../../relay/server.js';
+import {RelayAccess, usesAccountRelay} from './relay-access.js';
 import { ChatDocumentApprovals } from '../chats/chat-documents.js';
 import { ChatAttachmentConsents } from '../chats/chat-attachment-consent.js';
 import {prepareFileReferences,previewChatReference,projectedFileReferenceEvent} from '../chats/file-references.js';
@@ -131,7 +132,7 @@ export function remoteState(service) {
     runningChatCount: countRunningChats(visibleRuns),
     attentionCount: visibleRuns.filter(needsAttention).length,
     context: { ...pick(context, ['revision', 'refreshedAt', 'rootStatus', 'defaultWorkspaceId', 'workspaces', 'universalFolders', 'libraryFolders', 'documents','modes','favorites', 'errors']), entries: context.entries.map(remoteEntry) },
-    defaults: pick(defaults, ['provider', 'model', 'reasoningMode', 'reasoningEffort', 'contextTier', 'serviceTier', 'timezone', 'internetSearches']), providerStatus: service.catalog?.value || null, providerStatuses: providerCatalogSummaries(service.catalogs || {}),questionAttachmentMediaTypes:Object.fromEntries(Object.keys(service.engine.providers).map(id=>[id,questionAttachmentMediaTypes.filter(type=>service.engine.providers[id]?.acceptedMediaTypes?.includes(type))])),attachmentMediaTypes:Object.fromEntries(Object.keys(service.engine.providers).map(id=>[id,service.engine.providers[id]?.acceptedMediaTypes||[]])),mcpStatusProviders:Object.keys(service.engine.providers).filter(id=>typeof service.engine.providers[id]?.mcpStatus==='function'),mcpLoginProviders:Object.keys(service.engine.providers).filter(id=>typeof service.engine.providers[id]?.mcpLogin==='function'),capabilities:[...(service.lifeAskHost?["life.ask.view.v1"]:[]),...(service.mnemosyne?['mnemosyne.operations.v1','mnemosyne.control.v1']:[]),...(service.sharedInference?['inference.shared.v1']:[]),...(service.computerAccess?['computer.access.v1']:[]),...(service.projectFollow?['tabs.follow.v1']:[]),...(service.workspaceExplorer?['workspace.files.v1','workspace.files.v2','workspace.files.tabs.v1','chat.file-references.v1']:[]),'schedule.access-profile.v1','chat.subagents.v1','chat.agent-control.v1','remote.diagnostics.v1','chat.recapture.v1',...(service.refreshNewChatContext?['chat.context.refresh.v1']:[]),'chat.send-model-options.v1',...(service.managedConnections?['chat.managed-connections.v1']:[]),'chat.build-coordinator.v1','chat.update-coordinator.v1','chat.update-release.v1','attention.ack.v1','chat.pages.v1','chat.watch.v1','chat.delta.v1','draft.text.v1','host.platform.v1',...(service.workspaceProjects?['projects.v1','projects.move.v1','source-library.v1']:[]),'chat.paths.v1','context.auto-refresh.v1','chat.export.v1','chat.previews.v1','content-tabs.v1','chat.index.v1','chat.queue-edit.v1','integrations.health.v1','chat.review.v1','chat.lifecycle.v1','schedule.delete.v1','schedule.access.review.v1','chat.rename.v1','chat.retry-without-agents.v1','chat.attachments.view.v1','chat.internet.v1','workspaces.v1',...(service.engine.permissions?.preserveInheritedDefaults?['chat.permissions.shared.v1']:[]),'chat.permissions.folders.v1','chat.permissions.chat.v1','chat.permissions.pending.v1','chat.documents.v1','chat.attachments.v1','chat.question-attachments.v1','chat.questions.clear.v1','notifications.v1',...(service.openWebsiteNotification?['website.notifications.v1']:[]),'authenticated-revocation.v1','connection-self-revoke.v1',...(service.browserHistory?['browser.history.v1','browser.navigation.v1']:[]),...(service.liveBrowser?['browser.live.v1']:[]),...(service.resources?['resources.v1']:[])],protocol: 1 };
+    defaults: pick(defaults, ['provider', 'model', 'reasoningMode', 'reasoningEffort', 'contextTier', 'serviceTier', 'timezone', 'internetSearches']), providerStatus: service.catalog?.value || null, providerStatuses: providerCatalogSummaries(service.catalogs || {}),questionAttachmentMediaTypes:Object.fromEntries(Object.keys(service.engine.providers).map(id=>[id,questionAttachmentMediaTypes.filter(type=>service.engine.providers[id]?.acceptedMediaTypes?.includes(type))])),attachmentMediaTypes:Object.fromEntries(Object.keys(service.engine.providers).map(id=>[id,service.engine.providers[id]?.acceptedMediaTypes||[]])),mcpStatusProviders:Object.keys(service.engine.providers).filter(id=>typeof service.engine.providers[id]?.mcpStatus==='function'),mcpLoginProviders:Object.keys(service.engine.providers).filter(id=>typeof service.engine.providers[id]?.mcpLogin==='function'),capabilities:[...(service.lifeAskHost?["life.ask.view.v1"]:[]),...(service.mnemosyne?['mnemosyne.operations.v1','mnemosyne.control.v1']:[]),...(service.sharedInference?['inference.shared.v1']:[]),...(service.computerAccess?['computer.access.v1']:[]),...(service.projectFollow?['tabs.follow.v1']:[]),...(service.workspaceExplorer?['workspace.files.v1','workspace.files.v2','workspace.files.tabs.v1','chat.file-references.v1']:[]),'schedule.access-profile.v1','chat.subagents.v1','chat.agent-control.v1','remote.diagnostics.v1','chat.recapture.v1',...(service.refreshNewChatContext?['chat.context.refresh.v1']:[]),'chat.send-model-options.v1',...(service.managedConnections?['chat.managed-connections.v1']:[]),'chat.build-coordinator.v1','chat.update-coordinator.v1','chat.update-release.v1','attention.ack.v1','chat.pages.v1','chat.watch.v1','chat.delta.v1','draft.text.v1','host.platform.v1',...(service.workspaceProjects?['projects.v1','projects.move.v1','source-library.v1']:[]),'chat.paths.v1','context.auto-refresh.v1','chat.export.v1','chat.previews.v1','content-tabs.v1','chat.index.v1','chat.queue-edit.v1','integrations.health.v1','chat.review.v1','chat.lifecycle.v1','schedule.delete.v1','schedule.access.review.v1','chat.rename.v1','chat.retry-without-agents.v1','chat.attachments.view.v1','chat.internet.v1','workspaces.v1',...(service.engine.permissions?.preserveInheritedDefaults?['chat.permissions.shared.v1']:[]),'chat.permissions.folders.v1','chat.permissions.chat.v1','chat.permissions.pending.v1','chat.documents.v1','chat.attachments.v1','chat.question-attachments.v1','chat.questions.clear.v1','notifications.v1',...(service.openWebsiteNotification?['website.notifications.v1']:[]),'authenticated-revocation.v1','connection-self-revoke.v1',...(service.browserHistory?['browser.history.v1','browser.navigation.v1']:[]),...(service.liveBrowser?['browser.live.v1']:[]),...(service.projectTabThumbnail?['tabs.project-previews.v1']:[]),...(service.resources?['resources.v1']:[])],protocol: 1 };
   service.performanceDiagnostics?.stateShape?.(state);return state;
   });
 }
@@ -193,7 +194,7 @@ export class RemoteHost {
   }
   info() { return { enabled: this.config.enabled, mode: this.config.mode, status: this.status, error: this.error || null, hostId: this.config.hostId, label: this.config.label || os.hostname(), ...hostPlatformMetadata(),...(this.service.computerAccess?{computerAccess:this.service.computerAccess.get()}:{}),
     relayURL: this.config.relayURL || '', publicURL: this.config.publicURL || '', addresses: this.addresses(), port: this.config.port,
-    workspaces:this.service.context.config().workspaces.map(w=>({id:w.id,name:w.name})),devices: this.config.devices.map(d => ({ id: d.id, name: d.name, pairedAt: d.pairedAt, scope: d.scope||null, resourceAccess: d.resourceAccess === true, documentAccess:d.documentAccess===true,scratchpadAccess:d.scratchpadAccess===true,workspaceFileAccess:d.workspaceFileAccess||[],workspaceFileWriteAccess:d.workspaceFileWriteAccess||[],browserAccess:d.browserAccess===true,terminalAccess:d.terminalAccess===true,releaseAccess:d.releaseAccess===true,updateReviewAccess:d.updateReviewAccess===true, online: [...this.peers.values()].some(p => p.device?.id === d.id) })),documentRequests:this.documents.list() }; }
+    workspaces:this.service.context.config().workspaces.map(w=>({id:w.id,name:w.name})),devices: this.config.devices.map(d => ({ id: d.id, name: d.name, pairedAt: d.pairedAt, scope: d.scope||null, resourceAccess: d.resourceAccess === true, documentAccess:d.documentAccess===true,scratchpadAccess:d.scratchpadAccess===true,workspaceFileAccess:d.workspaceFileAccess||[],workspaceFileWriteAccess:d.workspaceFileWriteAccess||[],browserAccess:d.browserAccess===true,projectTabPreviewAccess:d.projectTabPreviewAccess===true,terminalAccess:d.terminalAccess===true,releaseAccess:d.releaseAccess===true,updateReviewAccess:d.updateReviewAccess===true,managedUpdateAccess:d.managedUpdateAccess===true, online: [...this.peers.values()].some(p => p.device?.id === d.id) })),documentRequests:this.documents.list() }; }
   deviceStatus(id){const checkedAt=new Date().toISOString(),device=this.info().devices.find(device=>device.id===id);if(!device)throw new Error('Unknown paired device.');return {device:{...device,checkedAt},checkedAt};}
   async configure(value) {
     if (typeof value.enabled !== 'boolean') throw new Error('Choose whether remote access is enabled.');
@@ -211,30 +212,57 @@ export class RemoteHost {
   async start() {
     if (!this.config.enabled || this.closed) return;
     try {
-      if (this.config.mode === 'local') this.relay = await startRelay({ port: this.config.port, bind: '0.0.0.0', token: this.config.relayToken });
-      this.connect();
+      if (this.config.mode === 'local') this.relay = await startRelay({ port: this.config.port, bind: '0.0.0.0', token: this.config.relayToken, localNetwork: true });
+      void this.connect();
     } catch (error) { this.status = 'error'; this.error = error.message; }
   }
-  connect() {
-    if (!this.config.enabled || this.closed) return;
+  async connect() {
+    if (!this.config.enabled || this.closed || this.socket || this.relayAttempt) return;
+    const attempt = this.relayAttempt = {};
     this.status = 'connecting';
     this.outbound?.stop();this.relayClientDisconnect=false;this.releaseAdmission=null;
     const base = this.config.mode === 'local' ? `ws://127.0.0.1:${this.config.port}` : this.config.relayURL;
-    const ws = this.socket = new WebSocket(`${base}/socket?role=host&host=${this.config.hostId}`, { headers: { Authorization: `Bearer ${this.config.relayToken}` }, maxPayload: 8_000_000, handshakeTimeout: 8000 });
+    const options = { headers: { Authorization: `Bearer ${this.config.relayToken}` }, maxPayload: 8_000_000, handshakeTimeout: 8000 };
+    let ws;
+    try {
+      let protocols;
+      if (usesAccountRelay(base)) {
+        this.relayAccess = new RelayAccess(this.service.life?.api.relayGrant.bind(this.service.life.api), {relay:base,role:'host',host:this.config.hostId});
+        protocols = await this.relayAccess.protocols();
+      }
+      if (this.relayAttempt !== attempt) return;
+      ws = this.socket = new WebSocket(`${base}/socket?role=host&host=${this.config.hostId}`, protocols, options);
+      this.relayAttempt = null;
+    } catch (error) {
+      if (this.relayAttempt !== attempt) return;
+      this.relayAttempt = null;
+      this.relayAccess?.stop();
+      this.status = 'offline';this.error = error.message;
+      if (!error.sessionInvalid) this.retryRelay();
+      this.service.notify?.();
+      return;
+    }
     ws.on('open', () => { if (this.socket !== ws) return;this.status='online';this.error=null;clearTimeout(this.stableConnectionTimer);this.stableConnectionTimer=setTimeout(()=>{this.reconnectAttempt=0;},30000);this.stableConnectionTimer.unref?.();const since=this.config.offlineSince;if(since){const elapsed=Math.max(0,Math.floor((Date.now()-Date.parse(since))/1000));this.service.activity?.add('device.reconnected',{hostId:this.config.hostId,offlineSeconds:elapsed});delete this.config.offlineSince;this.save();}this.service.activity?.log('info','transport.online','Connected to the relay.',{hostId:this.config.hostId}); });
     ws.on('error', error => { if (this.socket === ws) this.error = /Unexpected server response: (401|403)\b/.test(error.message) ? 'The relay rejected this computer’s registration. Check its relay registration token or whether this computer is already connected elsewhere. To connect to another computer, use that computer’s pairing code; incoming access here is not required.' : error.message; });
     ws.on('close', (code) => {
       this.service.performanceDiagnostics?.transport({closeCode:code});
       if (this.socket !== ws) return;
+      this.socket = null;
+      this.relayAccess?.stop();
+      if(code===4003)this.error ||= 'Private relay account authorization ended. Sign in and reconnect.';
       this.outbound?.stop();
       for(const id of this.peers.keys()){this.service.projectFollow?.removeActor(id);this.service.sharedInference?.jobs.disconnect(id);}this.peers.clear(); this.status = 'offline';this.config.offlineSince ||= new Date().toISOString();this.save();this.service.activity?.log('warning','transport.offline','Connection to the relay was interrupted.',{hostId:this.config.hostId,closeCode:code,remoteTransport:this.service.performanceDiagnostics?.snapshot().remoteTransport});
       clearTimeout(this.stableConnectionTimer);
-      if (!this.closed && this.config.enabled) {const delay=Math.min(30000,1000*2**Math.min(this.reconnectAttempt||0,5))*(.75+Math.random()*.5);this.reconnectAttempt=(this.reconnectAttempt||0)+1;this.reconnect = setTimeout(() => this.connect(), delay);}
+      this.retryRelay();
     });
     ws.on('message', bytes => {
       this.service.performanceDiagnostics?.transport({direction:'receive',bytes:bytes.length});
       try {
         const message = JSON.parse(bytes);
+        if (message.type === 'relay.account') {
+          this.relayAccess?.maintain(ws,error=>{this.error=error.message;ws.close(4003);});
+          return;
+        }
         if(message.type==='relay.ready'){this.releaseAdmission=message.capabilities?.includes(releaseStream.capability)&&/^[a-f0-9]{64}$/.test(message.releaseAdmission||'') ? message.releaseAdmission : null;this.relayClientDisconnect=message.capabilities?.includes('client.disconnect.v1')===true;return;}
         if (message.type === 'connect') {
           const peer = { id: message.clientId, challenge: secret(), incoming: 0, outgoing: 0, joined: Date.now() };
@@ -243,6 +271,15 @@ export class RemoteHost {
         else { const peer = this.peers.get(message.clientId); if (peer) void this.receive(peer, message.packet).catch(() => { this.service.projectFollow?.removeActor(peer.id);this.peers.delete(peer.id); this.raw(peer, { type: 'rejected' }); }); }
       } catch { /* Reject malformed routing frames without taking the host down. */ }
     });
+  }
+  retryRelay() {
+    if (this.closed || !this.config.enabled) return;
+    const delay=Math.min(30000,1000*2**Math.min(this.reconnectAttempt||0,5))*(.75+Math.random()*.5);
+    this.reconnectAttempt=(this.reconnectAttempt||0)+1;this.reconnect = setTimeout(() => void this.connect(), delay);
+  }
+  async accountChanged() {
+    if (this.closed || !this.config.enabled || this.config.mode !== 'external' || !usesAccountRelay(this.config.relayURL)) return;
+    await this.stop(); await this.start();
   }
   raw(peer, packet, kind='other') {
     if(this.peers&&this.peers.get(peer.id)!==peer&&packet.type!=='rejected')return;
@@ -298,11 +335,21 @@ export class RemoteHost {
     if(!enabled){this.service.liveBrowser?.clear();for(const peer of this.peers.values())peer.browserLookups?.clear();}
     return this.info();
   }
+  setProjectTabPreviewAccess(id,enabled){
+    if(typeof enabled!=='boolean'||!this.config.devices.some(device=>device.id===id&&!device.scope))throw Error('Choose an ordinary paired device and its project tab preview access.');
+    const previous=this.config.devices;
+    this.config.devices=previous.map(device=>device.id===id?{...device,projectTabPreviewAccess:enabled}:device);
+    try{this.save();}catch(error){this.config.devices=previous;throw error;}
+    return this.info();
+  }
+  projectTabPreviewsAllowed(peer){
+    return !this.closed&&!!this.service.projectTabThumbnail&&this.config.devices.some(device=>device.id===peer.device?.id&&!device.scope&&device.projectTabPreviewAccess===true);
+  }
   releaseTransfers(){
     return this.transferStore??=new ReleaseTransfers(transferRoot(this.service.home));
   }
   setReleaseAccess(id,enabled,field='releaseAccess'){
-    if(!['releaseAccess','updateReviewAccess'].includes(field))throw Error('Choose a known release permission.');
+    if(!['releaseAccess','updateReviewAccess','managedUpdateAccess'].includes(field))throw Error('Choose a known release permission.');
     if(typeof enabled!=='boolean'||!this.config.devices.some(device=>device.id===id&&!device.scope))throw Error('Choose an ordinary paired device for release transfers.');
     const previous=this.config.devices;
     this.config.devices=previous.map(device=>device.id===id?{...device,[field]:enabled}:device);
@@ -412,6 +459,7 @@ export class RemoteHost {
     if(peer.device.scope===LIFE_ASK_SCOPE){if(!LIFE_ASK_METHODS.has(method))throw new Error('This device is limited to Life Ask.');return;}
     if(LIFE_ASK_METHODS.has(method))throw new Error('Life Ask requires a Mnemosyne pairing.');
     if(method==='updates.navigation'&&!this.config.devices.some(device=>device.id===peer.device.id&&!device.scope&&device.updateReviewAccess===true))throw Error('Enable review of signed update conflicts for this controller in Connections on the owning desktop.');
+    if(method==='updates.managed'&&!this.config.devices.some(device=>device.id===peer.device.id&&!device.scope&&device.managedUpdateAccess===true))throw Error('Enable managed updates for this controller in Connections on the owning desktop.');
     if(method==='release.artifact'&&!this.config.devices.some(device=>device.id===peer.device.id&&!device.scope&&device.releaseAccess===true))throw Error('Enable release package transfers for this pairing in the owner’s Connections settings.');
     if(method.startsWith('scratchpad.')&&this.config.devices.find(device=>device.id===peer.device?.id)?.scratchpadAccess!==true)throw Error('Enable Read and edit Scratchpad for this device in Connections on the owning computer.');
     if(method.startsWith('files.'))this.requireWorkspaceFiles(peer,args.workspaceId);
@@ -473,7 +521,8 @@ export class RemoteHost {
         if(error.code==='JOURNAL_BUSY'){
           const d=error.details||{},name=this.config.label||os.hostname();
           error.details={...d,hostId:this.config.hostId,hostName:name};
-          error.message=`Remote command history is busy on ${name}: ${d.limitingCounter==='bytes'?`${d.bytes} / ${d.maxBytes} bytes`:`${d.records} / ${d.maxRecords} receipts`}; ${d.pending} unresolved. Next completed receipt expiry: ${d.nextExpiryAt||'none; unresolved actions require review'}. Background tab sync will retry with backoff. Recent and uncertain actions remain protected.`;
+          const retry = method === 'tabs.mutate' ? ' Background tab sync will retry with backoff.' : '';
+          error.message=`Remote command history is busy on ${name}: ${d.limitingCounter==='bytes'?`${d.bytes} / ${d.maxBytes} bytes`:`${d.records} / ${d.maxRecords} receipts`}; ${d.pending} unresolved. Next completed receipt expiry: ${d.nextExpiryAt||'none; unresolved actions require review'}.${retry} Recent and uncertain actions remain protected.`;
         }
         throw error;
       }
@@ -528,10 +577,34 @@ export class RemoteHost {
     return chatStartReceipt(receipt);
   }
   async execute(peer, method, args) {
+    if(method==='tabs.project-previews'){
+      if(!this.projectTabPreviewsAllowed(peer))return {allowed:false,items:[]};
+      const {id,tabIds}=args;
+      if(typeof id!=='string'||!id||!Array.isArray(tabIds)||tabIds.length<1||tabIds.length>8||
+        tabIds.some(tabId=>typeof tabId!=='string'||!(/^[a-zA-Z0-9_:.\-]{1,256}$/).test(tabId)))throw Error('Choose a project and up to eight of its tabs.');
+      if(peer.projectTabPreviewsBusy)return {allowed:true,busy:true,items:[]};
+      peer.projectTabPreviewsBusy=true;
+      try{
+        this.service.workspaceProjects.projectFor({projectId:id});
+        const descriptors=await this.service.contentTabs.browserPreviewDescriptors(id,new Set(tabIds));
+        const items=(await Promise.all(descriptors.map(tab=>this.service.projectTabThumbnail(tab)))).filter(Boolean);
+        if(!this.projectTabPreviewsAllowed(peer))return {allowed:false,items:[]};
+        // A hidden, removed, or newly navigated tab can change while the cache is reading.
+        const current=await this.service.contentTabs.browserPreviewDescriptors(id,new Set(items.map(item=>item.id)));
+        if(!this.projectTabPreviewsAllowed(peer))return {allowed:false,items:[]};
+        this.service.workspaceProjects.projectFor({projectId:id});
+        return {allowed:true,items:items.filter(item=>current.some(tab=>tab.id===item.id&&tab.profileId===item.profileId&&tab.url===item.url))};
+      }finally{peer.projectTabPreviewsBusy=false;}
+    }
+    if(method==='updates.managed'){
+      const managed=this.service.updates?.managed;
+      if(!managed)throw Error('This desktop does not support managed updates. Use an update coordinator chat.');
+      return managed.owner(args.action,args,peer.device.id);
+    }
     if(method==='updates.navigation'){
       const supervisor=this.service.updates,job=supervisor?.job();
       const run=job?.runId&&this.service.engine.getRun(job.runId);
-      if(!job||job.id!==args.id||run?.schedule.updateSession?.controllerDeviceId!==peer.device.id||!['review-navigation','decide-navigation','decision-receipt'].includes(args.action))throw Error('This pairing did not initiate the selected signed update.');
+      if(!job||job.id!==args.id||run?.schedule.updateSession?.controllerDeviceId!==peer.device.id||!['review-navigation','retry-navigation','decide-navigation','decision-receipt'].includes(args.action))throw Error('This pairing did not initiate the selected signed update.');
       const {updateNavigationReview}=await import('../updates/navigation-review.js');
       return updateNavigationReview(supervisor,args,null,{deviceId:peer.device.id,authorize:()=>this.requireCommandGrants(peer,method,args)});
     }
@@ -753,7 +826,7 @@ export class RemoteHost {
       const result=await this.service.mutateContentTabs({scope:args.scope,id:args.scopeId,expectedRevision:current.revision,operations:[{action:'open',tab:existing||tab}]});
       this.requireWorkspaceFiles(peer,args.workspaceId);return this.fileTabProjection(peer,{...result,tabId:tab.id});
     }
-    if(['files.roots','files.browse','files.preview','files.resolve-link','files.pdf','files.mutate','files.save','files.paste','files.import-image'].includes(method)){
+    if(['files.roots','files.browse','files.preview','files.read-copy','files.resolve-link','files.pdf','files.mutate','files.save','files.paste','files.import-image'].includes(method)){
       const authorize=()=>{
         const writable=this.config.devices.find(d=>d.id===peer.device?.id)?.workspaceFileWriteAccess||[];
         this.requireWorkspaceFiles(peer,args.workspaceId);
@@ -764,7 +837,7 @@ export class RemoteHost {
         if(['files.mutate','files.save','files.paste','files.import-image'].includes(method)&&!writable.includes(args.workspaceId))throw Error('File editing is not enabled for this device and workspace in Connections.');
       };
       authorize();
-      const explorer=this.service.workspaceExplorer;let result;if(method==='files.pdf'){const bytes=explorer.pdf(args);if(bytes.length>8*1024*1024)throw Error('Remote PDF limit is 8 MB.');result={dataURL:'data:application/pdf;base64,'+bytes.toString('base64')};}else result=await explorer[{'files.resolve-link':'resolveLink','files.import-image':'importImage','files.preview':'documentPreview'}[method]||method.slice(6)](args,{authorize});
+      const explorer=this.service.workspaceExplorer;let result;if(method==='files.pdf'){const bytes=explorer.pdf(args);if(bytes.length>8*1024*1024)throw Error('Remote PDF limit is 8 MB.');result={dataURL:'data:application/pdf;base64,'+bytes.toString('base64')};}else result=await explorer[{'files.resolve-link':'resolveLink','files.import-image':'importImage','files.read-copy':'readCopy','files.preview':'documentPreview'}[method]||method.slice(6)](args,{authorize});
       this.requireWorkspaceFiles(peer,args.workspaceId);if(method==='files.roots')result={...result,canWrite:this.config.devices.find(d=>d.id===peer.device?.id)?.workspaceFileWriteAccess?.includes(args.workspaceId)===true};return result;
     }
     if (method === 'context.get') {const catalog=this.service.context.get(args.workspaceId);return this.service.integrations?.decorateCatalog(catalog)||catalog;}
@@ -920,6 +993,7 @@ export class RemoteHost {
   }
   async stop() {
     clearTimeout(this.reconnect);clearTimeout(this.stableConnectionTimer); this.invite = null;this.documents.clear();
+    this.relayAttempt = null; this.relayAccess?.stop(); this.relayAccess = null;
     this.streamRuns.clear();this.outbound?.stop();const socket = this.socket; this.socket = null; socket?.terminate(); for(const id of this.peers.keys()){this.service.projectFollow?.removeActor(id);this.service.sharedInference?.jobs.disconnect(id);}this.peers.clear();
     if (this.relay) { await this.relay.close(); this.relay = null; }
     this.status = 'disabled';

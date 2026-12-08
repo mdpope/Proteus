@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {attachmentMetadata} from './attachment-input.js';
+import {requestScheduleRepairFolder} from '../scheduling/repair-folders.js';
 const requests=new WeakMap();
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
@@ -33,7 +34,7 @@ export function settleFolderAccessContinuation(engine,run,turnAttachments=[]){
 export function folderAccessTools(engine,runId){
  if(!engine||!runId)return [];
  const turn=engine.running.get(runId);
- return [{name:'proteus_folder_access',defer:'never',description:'Request exact folder access on the owning computer, with explicit human approval. Scope chat (default) grants only the requesting chat and continues it on the next provider turn. Scope workspace adds the folder to the chat’s captured execution workspace for chats using that configuration until removed. The manual path is Configuration → Working folders → Add folder, which defaults to Read & write. Agent requests state read or read-write explicitly. Grants do not select sources, grant shell or network permissions, or widen a running sandbox. Use a stable UUID operationId and status to reconcile without another prompt. Available to active nondelegated user chats.',parameters:{type:'object',properties:{action:{type:'string',enum:['request','status']},scope:{type:'string',enum:['chat','workspace']},operationId:{type:'string'},folder:{type:'string'},access:{type:'string',enum:['read','read-write']},reason:{type:'string',maxLength:1000}},required:['action','operationId'],additionalProperties:false},handler:async args=>{
+ return [{name:'proteus_folder_access',defer:'never',description:'Request exact folder access on the owner with human approval. User chats can request chat (default) or workspace access. Schedules with host-scoped commands can request turn (default) for a temporary repair or schedule for routine access. Approved schedule folders are available through proteus_exec. Commands and network keep separate permissions. Use a stable UUID operationId and status to reconcile without another prompt.',parameters:{type:'object',properties:{action:{type:'string',enum:['request','status']},scope:{type:'string',enum:['chat','workspace','turn','schedule']},operationId:{type:'string'},folder:{type:'string'},access:{type:'string',enum:['read','read-write']},reason:{type:'string',maxLength:1000}},required:['action','operationId'],additionalProperties:false},handler:async args=>{
   if(!turn||engine.running.get(runId)!==turn||turn.controller.signal.aborted)throw Error('This folder tool no longer belongs to an active turn.');
   return JSON.stringify(await requestFolderAccess(engine,runId,args,turn));
  }}];
@@ -41,10 +42,11 @@ export function folderAccessTools(engine,runId){
 export async function requestFolderAccess(engine,runId,args,turn=engine.running.get(runId)){
  if(!args||Object.keys(args).some(key=>!['action','operationId','scope','folder','access','reason'].includes(key)))throw Error('Choose only the folder-access request fields.');
  if(!uuid.test(args.operationId||'')||!['request','status'].includes(args.action))throw Error('Use request or status with a stable UUID operationId.');
+ const run=engine.getRun(runId);
+ if(!turn||engine.running.get(runId)!==turn||turn.controller.signal.aborted||run.delegation)throw Error('Folder access requires the requesting active, nondelegated turn.');
+ if(run.trigger!=='chat')return requestScheduleRepairFolder(engine,run,turn,args);
  const scope=args.scope??'chat';
  if(!['chat','workspace'].includes(scope))throw Error('Choose chat or workspace scope.');
- const run=engine.getRun(runId);
- if(!turn||engine.running.get(runId)!==turn||turn.controller.signal.aborted||run.delegation||run.trigger!=='chat')throw Error('Folder access requires the requesting active, nondelegated user chat.');
  const receipts=run.folderAccessRequests||{},existing=receipts[args.operationId];
  let pending=requests.get(engine);if(!pending){pending=new Map();requests.set(engine,pending);}const key=runId+':'+args.operationId;
  const receiptKey=createHash('sha256').update(key).digest('hex');

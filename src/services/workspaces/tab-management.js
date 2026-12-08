@@ -1,16 +1,74 @@
+import {createHash} from 'node:crypto';
 import {browserObservation} from '../browser/browser-observation.js';
+import {revision} from '../scheduling/schedules.js';
 import {chatMembership} from '../../../public/features/chats/chat-membership.js';
 import {WorkspaceDeletion} from './workspace-deletion.js';
+
+const projectChanges=new Map([
+ ['rename-project','rename'],['reorder-project','reorder'],['default-project','default'],['delete-project','delete'],
+]);
+
 export class TabManagement {
  constructor(service){this.service=service;this.tail=Promise.resolve();this.workspaceDeletion=new WorkspaceDeletion(service);}
  scope({scope,id}){if(scope==='chat')this.service.engine.getRun(id);else if(scope==='workspace')this.service.context.scope(id);else if(scope==='project')this.service.workspaceProjects.projectFor({projectId:id});this.service.contentTabs.key(scope,id);}
  handle(value={},runId){const task=this.tail.then(()=>this.perform(value,runId));this.tail=task.catch(()=>{});return task;}
+ projectView(workspaceId,projectId){
+  const {context,workspaceProjects,engine,contentTabs}=this.service;
+  const workspace=context.scope(workspaceId),catalog=workspaceProjects.read();
+  const projects=catalog.projects.filter(project=>project.workspaceId===workspace.id);
+  const view={workspace:{id:workspace.id,name:workspace.name},projects,defaultProjectId:catalog.defaultProjectIds[workspace.id],revision:catalog.revision};
+  if(!projectId)return view;
+  const project=projects.find(row=>row.id===projectId);
+  if(!project)throw Error('Project is unavailable in this workspace.');
+  const chats=engine.listRuns().filter(run=>workspaceProjects.membership(run,catalog).projectId===project.id)
+   .map(run=>({id:run.id,title:run.title,status:run.status,archived:!!run.archivedAt}));
+  const saved=contentTabs.get('project',project.id);
+  const tabs=saved.tabs.map(({id,type,title})=>({id,type,title}));
+  return {...view,project,chats,tabs,tabsRevision:saved.revision};
+ }
+ async changeProject(value,runId){
+  const {engine,workspaceProjects:projects,contentTabs}=this.service;
+  const turn=engine.running.get(runId);
+  if(!runId||!turn||turn.controller.signal.aborted)throw Error('Project changes need an active chat on the owning computer.');
+  const {workspaceId,projectId,operationId,expectedProjectRevision}=value;
+  if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(operationId||''))throw Error('Use a stable UUID operationId.');
+  if(!workspaceId||!projectId)throw Error('Choose a workspace and project from the current owner catalog.');
+  const action=projectChanges.get(value.action);
+  const request={action,workspaceId,projectId,expectedRevision:expectedProjectRevision,
+   ...(action==='rename'?{name:value.name}:action==='reorder'?{targetId:value.targetId,after:value.after}:{})};
+  const key=createHash('sha256').update(JSON.stringify([runId,operationId.toLowerCase()])).digest('hex');
+  const signature=revision(request),prior=projects.read().agentProjectChanges?.[key];
+  if(prior&&prior.signature!==signature)throw Error('This operation ID belongs to a different project request.');
+  if(!prior){
+   const review=this.projectView(workspaceId,projectId);
+   const proposed=projects.projects(request,engine,{preview:true});
+   const {workspace,project,chats,tabs,tabsRevision}=review;
+   const receivingProject=action==='delete'?review.projects.find(row=>row.id===review.defaultProjectId):null;
+   const after=proposed.projects.find(row=>row.id===projectId);
+   const order=proposed.projects.filter(row=>row.workspaceId===workspaceId).map(({id,name})=>({id,name}));
+   const verb={rename:`Rename the project “${project.name}” to “${after?.name}”`,reorder:`Reorder the project “${project.name}”`,default:`Make “${project.name}” the default project`,delete:`Delete “${project.name}” and move its ${chats.length} chats and ${tabs.length} saved tabs to “${receivingProject?.name}”`}[action];
+   const intention=`${verb} in “${workspace.name}” on this computer?`;
+   const args={action:value.action,operationId,expectedProjectRevision,workspace,project,
+    ...(action==='delete'?{receivingProject,chats,tabs}:action==='reorder'?{order}:action==='rename'?{name:after.name}:{})};
+   const answer=await engine.ask(engine.getRun(runId),{type:'permission',question:intention,
+    details:{kind:'project-change',managedApprovalRequired:true,toolName:'proteus_tabs',intention,args}},turn.controller.signal);
+   if(answer!=='approve')throw Error('Project change was not approved.');
+   if(engine.running.get(runId)!==turn||turn.controller.signal.aborted)throw Error('The originating turn changed before saving the project.');
+   const current=this.projectView(workspaceId,projectId);
+   if(current.revision!==review.revision||current.workspace.name!==workspace.name||receivingProject&&(
+    current.tabsRevision!==tabsRevision||revision(current.chats.map(chat=>chat.id).sort())!==revision(chats.map(chat=>chat.id).sort())
+   ))throw Error('The project or affected resources changed. Review again before saving.');
+   projects.projects(request,engine,{agentReceipt:{key,signature}});
+  }
+  if(action==='delete')await projects.reconcileContentTabs(contentTabs,engine);
+  await this.service.reconcileWorkspaceProjects?.();
+  this.service.notify?.();this.service.remote?.changed();
+  return {...this.projectView(workspaceId),projectId,operationId,replayed:!!prior};
+ }
  async perform(value,runId){
   const {contentTabs,engine,context}=this.service;
-  if(value.action==='projects'){
-   const workspace=context.scope(value.workspaceId),catalog=this.service.workspaceProjects.read();
-   return {workspace:{id:workspace.id,name:workspace.name},projects:catalog.projects.filter(row=>row.workspaceId===workspace.id),revision:catalog.revision};
-  }
+  if(value.action==='projects')return this.projectView(value.workspaceId,value.projectId);
+  if(projectChanges.has(value.action))return this.changeProject(value,runId);
   if(value.action==='create-project'){
    const projects=this.service.workspaceProjects,turn=engine.running.get(runId);
    if(!runId||!turn||turn.controller.signal.aborted)throw Error('Project creation needs an active chat on the owning computer.');
@@ -129,4 +187,4 @@ export class TabManagement {
   return result;
  }
 }
-export function tabTools(manager,runId){return manager?[{name:'proteus_tabs',defer:'never',description:'List or manage Proteus tab metadata across browser, document/viewer, terminal and chat tabs. List supports scope/id/type filters and offset/limit pages (follow nextOffset until null), and returns title, URL, favicon, opened/last interaction dates and revision when recorded. Hidden tabs remain registered; hiding a browser unloads it unless Persisted, restore only unhides it, and load/unload explicitly controls its page without removing it. Browser pages can be loaded while hidden. Move preserves execution/source owner; closing a chat tab does not delete or cancel its chat. Archive/unarchive and move-chat manage conversations explicitly. move-project takes projectId, destination workspaceId and the project catalog expectedRevision; it retains chat settings and uses destination defaults for new chats. For an owning-computer project, list projects with workspaceId. Create it with workspaceId, name, expectedProjectRevision from that list and a stable operationId. Creation requires an active chat and explicit owner approval. Use returned revisions for mutations.',parameters:{type:'object',properties:{offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200},action:{type:'string',enum:['projects','create-project','list','hide','restore','reorder','close','move','touch','persist','archive','unarchive','move-chat','move-project','delete-workspace','load','unload']},scope:{type:'string',enum:['main','team','workspace','project','chat','shell']},id:{type:'string'},type:{type:'string',enum:['browser','terminal','document','chat','workspace','viewer']},tabId:{type:'string'},expectedRevision:{type:['integer','string']},ids:{type:'array',items:{type:'string'}},destination:{type:'object',properties:{scope:{type:'string',enum:['main','team','workspace','project','chat','shell']},id:{type:'string'},expectedRevision:{type:['integer','string']}},required:['scope','id','expectedRevision'],additionalProperties:false},enabled:{type:'boolean'},chatId:{type:'string'},operationId:{type:'string'},name:{type:'string'},workspaceId:{type:['string','null']},projectId:{type:'string'},expectedProjectRevision:{type:'string'},moveToWorkspaceId:{type:['string','null']},expectedUpdatedAt:{type:'string'},expectedArchivedAt:{type:['string','null']}},required:['action'],additionalProperties:false},handler:async args=>JSON.stringify(browserObservation(await manager(args,runId)))}]:[];}
+export function tabTools(manager,runId){return manager?[{name:'proteus_tabs',defer:'never',description:'List or manage Proteus tab metadata across browser, document/viewer, terminal and chat tabs. List supports scope/id/type filters and offset/limit pages (follow nextOffset until null), and returns title, URL, favicon, opened/last interaction dates and revision when recorded. Hidden tabs remain registered; hiding a browser unloads it unless Persisted, restore only unhides it, and load/unload explicitly controls its page without removing it. Browser pages can be loaded while hidden. Move preserves execution/source owner; closing a chat tab does not delete or cancel its chat. Archive/unarchive and move-chat manage conversations explicitly. move-project takes projectId, destination workspaceId and the project catalog expectedRevision; it retains chat settings and uses destination defaults for new chats. List projects in order with workspaceId, optionally with projectId to inspect its chats and saved tabs. Create, rename, reorder, set the default or delete a project using the current catalog expectedProjectRevision and a stable UUID operationId. Reorder uses targetId and after within the same workspace. Project creation and these changes require explicit owner approval in an active chat. Deletion reviews the receiving default project and affected chats and tabs. Set another default before deleting the current one.',parameters:{type:'object',properties:{offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200},action:{type:'string',enum:['projects','create-project','rename-project','reorder-project','default-project','delete-project','list','hide','restore','reorder','close','move','touch','persist','archive','unarchive','move-chat','move-project','delete-workspace','load','unload']},scope:{type:'string',enum:['main','team','workspace','project','chat','shell']},id:{type:'string'},type:{type:'string',enum:['browser','terminal','document','chat','workspace','viewer']},tabId:{type:'string'},expectedRevision:{type:['integer','string']},ids:{type:'array',items:{type:'string'}},destination:{type:'object',properties:{scope:{type:'string',enum:['main','team','workspace','project','chat','shell']},id:{type:'string'},expectedRevision:{type:['integer','string']}},required:['scope','id','expectedRevision'],additionalProperties:false},enabled:{type:'boolean'},chatId:{type:'string'},operationId:{type:'string'},name:{type:'string'},workspaceId:{type:['string','null']},projectId:{type:'string'},targetId:{type:'string'},after:{type:'boolean'},expectedProjectRevision:{type:'string'},moveToWorkspaceId:{type:['string','null']},expectedUpdatedAt:{type:'string'},expectedArchivedAt:{type:['string','null']}},required:['action'],additionalProperties:false},handler:async args=>JSON.stringify(browserObservation(await manager(args,runId)))}]:[];}

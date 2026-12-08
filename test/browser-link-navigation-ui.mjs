@@ -31,6 +31,22 @@ try{
     return browser.active===id && browser.get(id).view.getVisible();
   },tab.id);
   await wait(visible);
+  // Chromium must receive a real modifier click to exercise the isolated preload.
+  await app.evaluate(async({app},id)=>{
+    const browser=process.mainModule.require(app.getAppPath()+'/desktop/main.cjs').getBrowser();
+    const wc=browser.get(id).view.webContents;
+    const point=await wc.executeJavaScript(`const input=document.createElement('input');input.id='draft';input.value='Keep this draft';document.body.append(input);
+      const link=document.createElement('a');link.href='/shift-target';link.textContent='Shift target';document.body.append(link);
+      const box=link.getBoundingClientRect();({x:Math.floor(box.x+box.width/2),y:Math.floor(box.y+box.height/2)})`);
+    wc.focus();
+    for(const type of ['mouseDown','mouseUp'])wc.sendInputEvent({type,...point,button:'left',clickCount:1,modifiers:['shift']});
+  },tab.id);
+  await wait(async()=>(await command({action:'list'})).some(item=>item.url===origin+'/shift-target'));
+  assert.equal((await command({action:'list'})).filter(item=>item.url===origin+'/shift-target'&&item.profileId===tab.profileId).length,1);
+  assert.equal((await snapshot(tab.id)).url,origin+'/one');
+  assert.equal(await app.evaluate(({app},id)=>process.mainModule.require(app.getAppPath()+'/desktop/main.cjs').getBrowser().get(id).view.webContents.executeJavaScript("document.getElementById('draft').value"),tab.id),'Keep this draft');
+  await page.locator(`[data-tab="${tab.id}"]`).click();
+  await wait(visible);
   await wait(async()=>await app.evaluate(async({app},id)=>{const s=process.mainModule.require(app.getAppPath()+'/desktop/main.cjs').getService();return (await s.contentTabs.getAsync('main','main')).tabs.some(t=>t.id===id&&t.history?.revision>=1);},tab.id));
   console.log('Rehearsal shared history ready');await click(tab.id,'#next');await wait(async()=>{const v=await snapshot(tab.id);return v.url===origin+'/slow'&&!v.body;});
   console.log('Ordinary navigation settled');

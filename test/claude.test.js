@@ -13,6 +13,7 @@ import {claudeAllowanceError,ClaudeProvider,ClaudeRPC,claudeModel,claudeMcpConfi
 import {ClaudeSetupToken,claudeSetupTokenReference} from '../src/providers/claude-setup-token.js';
 import {normalizeProviderUsage,ProviderUsageCache} from '../src/services/telemetry/usage.js';
 import {providerUsageSummary} from '../public/features/settings/usage.js';
+import {usageDetails,usageSidebar} from '../public/features/settings/provider-usage-view.js';
 const model={value:'test',displayName:'Synthetic',supportedEffortLevels:['low','high'],supportsFastMode:true};
 class Fake extends EventEmitter {
   constructor(action){super();this.action=action;this.responses=[];}
@@ -24,6 +25,20 @@ class Fake extends EventEmitter {
 const schedule={model:'test',workspace:{cwd:'/tmp',additionalDirectories:[]},reasoningEffort:'high'};
 const runArgs=()=>({run:{id:'test',schedule:structuredClone(schedule)},prompt:'synthetic',emit:()=>{},update:()=>{},stream:()=>{},ask:async()=> 'approve',signal:new AbortController().signal});
 const result=c=>c.emit('message',{type:'result',subtype:'success',usage:{input_tokens:10,output_tokens:2},session_id:'native-test'});
+test('Claude setup status distinguishes a missing Keychain item without asking for the secret',async t=>{
+  const home=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-claude-setup-status-'));
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+  const loginKeychain=path.join(home,'login.keychain-db');
+  const setup=new ClaudeSetupToken(home,{enabled:true,loginKeychain,resolve:()=>assert.fail('Status must not read the token'),inspect:async(script,args)=>{
+    assert.equal(script,'/usr/bin/security');
+    assert.deepEqual(args,['find-generic-password','-s',claudeSetupTokenReference.service,'-a',claudeSetupTokenReference.account,loginKeychain]);
+    throw Object.assign(new Error('Synthetic metadata failure'),{stderr:'The specified item could not be found in the keychain.'});
+  }});
+  const state=await setup.credentialStatus();
+  assert.equal(state.credentialState,'missing');
+  assert.equal(state.mode,'claude-code');
+  assert.equal(state.credentialNotice,'No setup token saved in the login Keychain.');
+});
 test('Claude setup mode keeps the token out of saved settings and isolates the child environment',async t=>{
   if(process.platform==='win32')return t.skip('The setup token uses the Mac Keychain.');
   const home=privateTemporaryDirectory(path.join(os.tmpdir(),'proteus-claude-setup-'));
@@ -32,8 +47,10 @@ test('Claude setup mode keeps the token out of saved settings and isolates the c
   fs.writeFileSync(command,"#!/bin/sh\nprintf '2.1.330 (Claude Code)\\n'\n",{mode:0o700});
   const token='sk-ant-oat01-synthetic_setup_token_for_tests';
   let reads=0;
-  const setup=new ClaudeSetupToken(home,{enabled:true,resolve:async reference=>{
+  const loginKeychain=path.join(home,'login.keychain-db');
+  const setup=new ClaudeSetupToken(home,{enabled:true,loginKeychain,resolve:async (reference,options)=>{
     assert.deepEqual(reference,claudeSetupTokenReference);
+    assert.equal(options.keychainPath,loginKeychain);
     reads++;
     return token;
   }});
@@ -127,12 +144,16 @@ test('Claude turn loads selected MCP servers from a private file and waits for c
   assert.equal(args.join(' ').includes('SYNTHETIC_SECRET'),false);assert.equal(observedUserBeforeStatus,false);assert.equal(statusChecks,1);
   assert.equal(a.run.mcpConnections.remote.status,'connected');assert.equal(fs.existsSync(configFile),false);
 });
-test('Claude MCP needs-auth, failed, and permission denial do not bypass the selected-server boundary',async()=>{
-  for(const state of ['needs-auth','failed']){
-    let client,configFile;const p=new ClaudeProvider({clientFactory:options=>{configFile=options.mcpConfigPath;client=new Fake();client.request=async()=>({mcpServers:[{name:'remote',status:state,error:'SYNTHETIC_SECRET'}]});return client;}});
+test('Claude continues with healthy MCPs when another selected server needs attention and still enforces tool approval',async()=>{
+  for(const state of ['needs-auth','failed','disabled','not-connected']){
+    let client,configFile;const p=new ClaudeProvider({clientFactory:options=>{configFile=options.mcpConfigPath;client=new Fake(result);client.request=async()=>({mcpServers:[{name:'remote',status:state,error:'SYNTHETIC_SECRET'},{name:'healthy',status:'connected'}]});return client;}});
     const a=runArgs();a.run.schedule.mcpServers={remote:{type:'sse',url:'https://mcp.example.invalid/sse'}};
-    await assert.rejects(p.run(a),error=>error.message.includes(state)&&!error.message.includes('SYNTHETIC_SECRET'));
-    assert.equal(client.userMessage,undefined);assert.equal(client.closed,true);assert.equal(fs.existsSync(configFile),false);
+    a.run.schedule.mcpServers.healthy={type:'http',url:'https://healthy.example.invalid/api'};
+    const notices=[];const emit=a.emit;a.emit=(role,text)=>{if(role==='system')notices.push(text);emit(role,text);};
+    await p.run(a);
+    assert.ok(client.userMessage);assert.equal(client.closed,true);assert.equal(fs.existsSync(configFile),false);
+    assert.equal(a.run.mcpConnections.remote.status,state);assert.equal(a.run.mcpConnections.healthy.status,'connected');
+    assert.match(notices.join(' '),new RegExp(state));assert.ok(!notices.join(' ').includes('SYNTHETIC_SECRET'));
   }
   let client;const p=new ClaudeProvider({clientFactory:()=>{client=new Fake();client.request=async()=>({mcpServers:[{name:'remote',status:'connected'}]});return client;}});
   const a=runArgs();a.run.schedule.mcpServers={remote:{type:'http',url:'https://mcp.example.invalid/api'}};a.ask=async()=> 'deny';
@@ -310,7 +331,7 @@ test('provider quota timeout leaves healthy rows available and ignores late data
   resolve({windows:[{id:'late',remainingPercent:99}]});await new Promise(r=>setImmediate(r));assert.equal(result.providers.claude.available,false);
 });
 test('Claude errors fail a turn even if followed by a success result',async()=>{
-  const provider=new ClaudeProvider({clientFactory:()=>new Fake(c=>{c.emit('message',{type:'assistant',error:'authentication_failed'});result(c);})});await assert.rejects(provider.run(runArgs()),/authentication_failed/);
+  const provider=new ClaudeProvider({clientFactory:()=>new Fake(c=>{c.emit('message',{type:'assistant',error:'authentication_failed'});result(c);})});await assert.rejects(provider.run(runArgs()),{code:'PROVIDER_AUTH_REQUIRED',message:'Sign in to Claude Code from Engine Room.'});
 });
 test('Claude quota stays unknown when an event gives status but no utilization',async()=>{
   const provider=new ClaudeProvider({clientFactory:()=>new Fake(c=>{c.emit('message',{type:'rate_limit_event',rate_limit_info:{rateLimitType:'seven_day',status:'allowed'}});result(c);})});await provider.run(runArgs());assert.equal((await provider.quota()).windows[0].remainingPercent,null);
@@ -368,6 +389,28 @@ test('Claude recognizes authenticated profile-only initialization without exposi
   assert.equal(claudeAccountAvailable({tokenSource:'none',apiProvider:'firstParty'}),false);
   const c=new Fake();c.initialize=async()=>({models:[model],account:{email:'synthetic@example.invalid',organization:'synthetic',subscriptionType:'Claude Pro',apiProvider:'firstParty'}});
   const p=new ClaudeProvider({clientFactory:()=>c});const s=await p.status();assert.equal(s.available,true);assert.equal(s.models.length,1);assert.equal(JSON.stringify(s).includes('synthetic@example.invalid'),false);
+});
+
+test('a signed-out Claude runtime can advertise models but cannot send a chat or reuse an old usage window',async()=>{
+  const clients=[];
+  const p=new ClaudeProvider({clientFactory:()=>{
+    const c=new Fake();clients.push(c);
+    c.initialize=async()=>({hooks_applied:true,models:[model],account:{tokenSource:'none',apiProvider:'firstParty'}});
+    c.write=()=>assert.fail('A signed-out runtime must not receive the prompt');
+    c.request=()=>assert.fail('A signed-out runtime must not be asked for usage');
+    return c;
+  }});
+  p.rateLimits=new Map([['five_hour',{id:'five_hour',remainingPercent:77}]]);
+  p.rateLimitsAuthenticationMode='claude-code';
+  const status=await p.status();
+  assert.equal(status.available,false);assert.equal(status.authenticationRequired,true);assert.deepEqual(status.models,[]);
+  const quota=await p.quota();
+  assert.equal(quota.authenticationRequired,true);assert.deepEqual(quota.windows,[]);assert.match(quota.error,/Sign in to Claude Code/);
+  const usage={providers:{claude:quota}};
+  assert.match(usageSidebar(usage),/Claude usage details: Sign in required/);
+  assert.match(usageDetails(usage,'claude'),/Sign-in method · Claude Code login/);
+  await assert.rejects(p.run(runArgs()),{code:'PROVIDER_AUTH_REQUIRED'});
+  assert.equal(p.rateLimits.size,0);assert.ok(clients.every(c=>c.closed));
 });
 
 test('Claude structured usage uses 0–100 percentages and never exposes session or attribution data',()=>{

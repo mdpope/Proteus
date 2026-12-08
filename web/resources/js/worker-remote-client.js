@@ -1,12 +1,14 @@
 import {BrowserRemoteClient as DirectClient} from '../../../src/services/remote/remote-client.js';
 import {mergeStateProjection} from './remote-state.js';
+import {websiteRelayGrant} from './relay-grant.js';
 // Pairing callbacks stay on the page. Established sessions reuse the complete shared
 // transport in a worker: no duplicate sequencing, acknowledgement or retry logic.
 export class BrowserRemoteClient extends EventTarget {
     constructor(host, options = {}) {
         super();
-        if (!host.key || typeof Worker === 'undefined' || options.socketFactory) return new DirectClient(host, options);
-        this.host = host; this.options = {name:options.name, timeoutMs:options.timeoutMs};
+        const account = globalThis.document?.body?.dataset.browserAccount || globalThis.document?.querySelector('#remote-workspace')?.dataset.account;
+        if (!host.key || typeof Worker === 'undefined' || options.socketFactory) return new DirectClient(host, {...options,relayGrant:options.relayGrant||((binding)=>websiteRelayGrant(account,binding))});
+        this.host = host; this.options = {name:options.name, timeoutMs:options.timeoutMs, account};
         this.status = 'disconnected'; this.waiting = new Map(); this.serial = 0;
     }
     call(action, args) {

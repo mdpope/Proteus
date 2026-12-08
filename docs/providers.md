@@ -385,22 +385,33 @@ app conversation is reused. In **Engine Room → Providers → Claude**, select 
 Finish the Claude Code login in the browser and Proteus checks the result. On macOS and Linux,
 **Reopen sign-in page** returns to the same attempt. The selected browser preference determines
 whether the sign-in opens in a temporary Proteus window or the system browser. On Windows the CLI
-opens its system browser. The optional **Separate Claude setup token** section is for Mac users
-who choose a dedicated Keychain credential. It keeps its expanded state through checks and
-refreshes. The normal sign-in button works with that section closed.
+opens its system browser.
+
+On macOS, choose **Separate Claude setup token** when Proteus should use a dedicated Claude
+subscription token alongside the Claude desktop app’s sign-in. Follow the Terminal commands in
+the disclosure to run `claude setup-token` with a temporary configuration. Confirm that the
+default Keychain is login before saving. Enter the token only into the hidden password prompt,
+then choose **Use setup token**. Proteus looks up service `Proteus Claude Setup Token` and account
+`claude-code-oauth` in the Mac’s login Keychain. It verifies the token before changing the
+selected mode. A missing item needs a freshly generated setup token. Once this mode is selected,
+it stays selected through provider refreshes and updates. It uses the saved item for chats and
+allowance checks, and offers **Recheck setup token** after replacement.
 
 Application updates and compatible rollback preserve the launching process's explicit
 `CLAUDE_CONFIG_DIR` and `PROTEUS_CLAUDE_PATH` locations, alongside Codex/Copilot locations.
 The helper previously discarded these overrides, which could reopen a different credential
 namespace after restart. Default locations remain native; no new per-build profile is created.
 Isolated smoke tests override all provider locations and disable their executables. Authentication
-tokens are not copied into the update journal or added to the relaunch environment allowlist.
-This corrects an update environment defect; it does not establish the cause of every macOS
-sign-in failure. A retained Keychain item alone does not prove that Claude can use its token.
-When diagnosing, compare the actual selected CLI's non-secret authentication status while the
-Mac is unlocked. Preserve the native store and signer; do not clear credentials or force a new
-login merely because capability discovery failed. Claude's desktop-managed CLI can update
-independently of Proteus, and its authentication persistence needs separate live verification.
+tokens stay in their native stores. On Mac, the update receipt records the selected Claude mode
+and whether an active setup-token item was observed. The owner verifies that the mode survived
+restart and reports if the observed item is now missing. When diagnosing authentication, start
+with the selected mode and the actual CLI's non-secret status while the Mac is unlocked. Verify
+chat and allowance separately. Claude's desktop-managed CLI can update independently of Proteus.
+
+Claude Code can advertise model names while signed out. When the runtime explicitly reports that
+it has no credentials, Proteus drops its cached Claude model list and prompts for sign-in before
+sending a chat prompt. The allowance view reports the sign-in requirement and clears old usage
+windows. Once sign-in succeeds, the next provider refresh loads the current models and allowance.
 
 The adapter uses the bidirectional control protocol published in Anthropic's official Agent SDK.
 Initialization supplies the current model catalog and model effort capabilities. Context capacities

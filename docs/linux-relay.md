@@ -62,8 +62,11 @@ For reconnection, create a new client from the saved destination fields, setting
 invitation or leave `inviteKey` in the reconnect record. Each Linux client should
 have its own pairing rather than copying another device's credentials.
 
-A paired client does not need the host's relay registration token. Connecting to
-the same relay, website account or network does not grant host access.
+A paired client needs an authorized Life website account on the private internet relay. In
+desktop **Engine Room → App Setup**, choose **Sign in for relay access** to use your account with
+Life features disabled. Headless clients need their own supported account grant flow. Host
+registration tokens belong on the computer accepting connections. Account admission and encrypted
+device pairing are separate checks. [Relay account admission](web-remote.md#life-account-admission)
 
 ## Retry and permission rules
 

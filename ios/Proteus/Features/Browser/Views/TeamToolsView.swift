@@ -64,19 +64,19 @@ struct StandupView: View {
         Group {
             if showListPicker { Picker("Team list", selection: selection) { ForEach(shared.lists, id: \.self) { Text($0["name"].string).tag($0["id"].string) } } }
             Text(list["name"].string).font(.headline)
-            Text((dayKey.components(separatedBy: ":").last ?? "") + " · " + list["timezone"].string).font(.caption).foregroundStyle(.secondary)
+            Text((dayKey.components(separatedBy: ":").last ?? "") + " · " + list["timezone"].string).font(.caption).foregroundStyle(NativeTheme.muted)
             ForEach(Array((order.isEmpty ? list["members"].array : order).enumerated()), id: \.element) { index, person in
                 HStack(alignment: .firstTextBaseline, spacing: 10) { Text("\(index + 1).").monospacedDigit().frame(minWidth: 24, alignment: .trailing); Text(person["name"].string) }
                     .foregroundStyle(.primary).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16)).accessibilityElement(children: .combine).accessibilityLabel("\(index + 1). " + person["name"].string).accessibilityIdentifier("standup-person-" + person["id"].string)
             }
-            if !list["instructions"].string.isEmpty { Text(list["instructions"].string).font(.callout).foregroundStyle(.secondary) }
+            if !list["instructions"].string.isEmpty { Text(list["instructions"].string).font(.callout).foregroundStyle(NativeTheme.muted) }
             Button("Generate for today", systemImage: "arrow.triangle.2.circlepath") { shared.standupOrders[dayKey] = Self.shuffled(list["members"].array); shared.standupCompleted[dayKey] = [] }.frame(minHeight: 44).contentShape(Rectangle()).disabled(list["members"].array.isEmpty).accessibilityIdentifier("standup-generate")
         }
     }
     private var rows: some View {
         Group {
             if showListPicker { Picker("Team list", selection: selection) { ForEach(shared.lists, id: \.self) { Text($0["name"].string).tag($0["id"].string) } } }
-            if !list["instructions"].string.isEmpty { Text(list["instructions"].string).font(.caption).foregroundStyle(.secondary) }
+            if !list["instructions"].string.isEmpty { Text(list["instructions"].string).font(.caption).foregroundStyle(NativeTheme.muted) }
             Button("Start / shuffle") { shared.standupOrders[dayKey] = Self.shuffled(list["members"].array); shared.standupCompleted[dayKey] = [] }.disabled(list["members"].array.isEmpty)
             ForEach(order.isEmpty ? list["members"].array : order, id: \.self) { person in Button { let id = person["id"].string; var next = completed; if next.contains(id) { next.remove(id) } else { next.insert(id) }; shared.standupCompleted[dayKey] = next } label: { Label(person["name"].string, systemImage: completed.contains(person["id"].string) ? "checkmark.circle.fill" : "circle").strikethrough(completed.contains(person["id"].string)) } }
             if showLinks { Section("Links") { ForEach(list["links"].array, id: \.self) { link in if let url = SharedAppStore.safeURL(link["url"].string) { Button(link["title"].string) { shared.open(url, title: link["title"].string) } } } } }
@@ -133,6 +133,8 @@ struct TeamBrowserView: View {
     private var selectedID: String? { tabID ?? shared.selected(in: scope) }
     private var selectedTab: BrowserDescriptor? { tabs.first { $0.id == selectedID } }
     private var navigation: BrowserNavigationState { shared.browserNavigation[selectedID ?? ""] ?? BrowserNavigationState() }
+    private var hasBackPage: Bool { selectedID.map { shared.hasBrowserHistory($0, back: true) } ?? false }
+    private var hasForwardPage: Bool { selectedID.map { shared.hasBrowserHistory($0, back: false) } ?? false }
     private var displayedAddress: String { selectedTab.map { shared.displayedBrowserAddress($0) } ?? "" }
     private var historyRemote: RemoteStore? { selectedTab?.ownerHostId.flatMap { destinations.remote(for: $0) } ?? destinations.selected }
     private var availableHistory: [JSON] {
@@ -208,11 +210,9 @@ struct TeamBrowserView: View {
                         if hidden { addressFocused = false }; phoneChrome.setControlsHidden(hidden)
                     } : nil, onPinchChanged: NativeDesignPreview.enabled ? { phoneChrome.pinch($0) } : nil, onPinchEnded: NativeDesignPreview.enabled ? { phoneChrome.finishPinch(committed: $0) } : nil).id(tab.id) } }
                 else { home.simultaneousGesture(MagnificationGesture().onEnded { scale in if scale < 0.75 { showOverview() } }) }
-            // WebKit's own edge swipe (Safari's page-image animation) handles pages in its
-            // back/forward list where the page meets the screen edge. This content-edge swipe
-            // is the backup: beside a pinned iPad sidebar, for owner history WebKit lacks, and
-            // once history is exhausted it returns to the previous screen (the project home).
-            }.modifier(NativePageSwipe(enabled: !NativePhonePreview.enabled || onBackToList != nil, phone: onBackToList != nil, blockBack: onBackToList == nil && !(selectedID.map { shared.hasBrowserHistory($0, back: true) } ?? false), blockForward: !(selectedID.map { shared.hasBrowserHistory($0, back: false) } ?? false), back: {
+            // The browser owns the content-edge swipe. Project Back is available
+            // after both saved and live WebKit history are exhausted.
+            }.modifier(NativePageSwipe(enabled: phoneAreaActive, phone: NativePhonePreview.enabled, blockBack: onBackToList == nil && !hasBackPage, blockForward: !hasForwardPage, back: {
                 guard let id = selectedID, !shared.isTwoFingerNavigation(id) else { return }
                 if shared.hasBrowserHistory(id, back: true) { shared.goBack(id) } else { onBackToList?() }
             }, forward: {
@@ -234,8 +234,8 @@ struct TeamBrowserView: View {
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.88).combined(with: .opacity)).zIndex(1) }
         }
         .popover(isPresented: $showDownloads) { NativeDownloadsView().frame(idealWidth: 440, idealHeight: 420) }
-        .sheet(isPresented: $showCertificate) { if let tab = selectedTab { NativeCertificateView(view: shared.webView(tab)) } }
-        .sheet(isPresented: Binding(get: { historyDirection != nil }, set: { if !$0 { historyDirection = nil } })) {
+        .nativeSheet(isPresented: $showCertificate) { if let tab = selectedTab { NativeCertificateView(view: shared.webView(tab)) } }
+        .nativeSheet(isPresented: Binding(get: { historyDirection != nil }, set: { if !$0 { historyDirection = nil } })) {
             navigationHistorySheet
         }
     }
@@ -247,7 +247,7 @@ struct TeamBrowserView: View {
                 // Unloaded pages keep navigation available; Load tab is the explicit residency action.
                 if tabID != nil, shared.selected(in: scope) != id { shared.select(id, in: scope, activateMainBrowser: false) }
                 shared.assignBrowserOwner(id, host: destinations.selected?.connection?.hostId)
-                if NativeDesignPreview.enabled && phoneAreaActive { phoneChrome.currentID = "browser:" + id; phoneChrome.controlsHidden = false; phoneChrome.browserOwnsBack = navigation.canGoBack }
+                if NativeDesignPreview.enabled && phoneAreaActive { phoneChrome.currentID = "browser:" + id; phoneChrome.controlsHidden = false; phoneChrome.browserOwnsBack = hasBackPage }
             }
             if let remote = historyRemote { await shared.flushHistory(remote) }
         }
@@ -302,29 +302,37 @@ struct TeamBrowserView: View {
         .onChange(of: phoneChrome.overview) { _, visible in
             if visible { addressFocused = false; homeAddressFocused = false; editingAddress = false }
         }
-        .onChange(of: navigation.url) { _, url in if !addressFocused && !url.isEmpty { text = url }; if NativePhonePreview.enabled && phoneAreaActive { phoneChrome.browserOwnsBack = navigation.canGoBack } }
-        .onChange(of: navigation.canGoBack) { _, value in if NativePhonePreview.enabled && phoneAreaActive { phoneChrome.browserOwnsBack = value } }
-        .onChange(of: phoneAreaActive) { _, active in if NativePhonePreview.enabled { if active { phoneChrome.browserSurfaceScope = scope } else if phoneChrome.browserSurfaceScope == scope { phoneChrome.browserSurfaceScope = nil } }; if NativePhonePreview.enabled && active { phoneChrome.currentID = selectedID.map { "browser:" + $0 } ?? ""; phoneChrome.browserOwnsBack = navigation.canGoBack } }
+        .onChange(of: navigation.url) { _, url in if !addressFocused && !url.isEmpty { text = url } }
+        .onChange(of: hasBackPage, initial: true) { _, value in if NativePhonePreview.enabled && phoneAreaActive { phoneChrome.browserOwnsBack = value } }
+        .onChange(of: phoneAreaActive) { _, active in if NativePhonePreview.enabled { if active { phoneChrome.browserSurfaceScope = scope } else if phoneChrome.browserSurfaceScope == scope && phoneChrome.currentID == selectedID.map({ "browser:" + $0 }) { phoneChrome.browserSurfaceScope = nil; phoneChrome.browserOwnsBack = false } }; if NativePhonePreview.enabled && active { phoneChrome.currentID = selectedID.map { "browser:" + $0 } ?? ""; phoneChrome.browserOwnsBack = hasBackPage } }
         .task(id: selectedID) { while !Task.isCancelled { do { try await Task.sleep(for: .seconds(20)) } catch { return }; guard phoneAreaActive else { continue }; if let selectedID { shared.scheduleBrowserPreview(selectedID) } } }
-        .simultaneousGesture(DragGesture(minimumDistance: 1).onEnded { _ in if let selectedID { shared.scheduleBrowserPreview(selectedID) } })
-        .onDisappear { if NativeDesignPreview.enabled { phoneChrome.browserOwnsBack = false; if phoneChrome.browserSurfaceScope == scope { phoneChrome.browserSurfaceScope = nil } } }
+        .onDisappear {
+            if NativeDesignPreview.enabled, let selectedID, phoneChrome.currentID == "browser:" + selectedID, phoneChrome.browserSurfaceScope == scope {
+                phoneChrome.browserOwnsBack = false
+                phoneChrome.browserSurfaceScope = nil
+            }
+        }
     }
     private var navigationHistorySheet: some View {
             NavigationStack {
                 NativeList {
-                    if let id = selectedID, let tab = selectedTab, let history = tab.history {
-                        Section("Current page") { Label(shared.browserLabel(tab), systemImage: "checkmark"); Text(tab.url ?? "").font(.caption).foregroundStyle(.secondary) }
-                        Section("Back") { ForEach(shared.browserHistory(id, back: true), id: \.self) { item in Button(item.title ?? item.url.absoluteString) { shared.goBrowserHistory(item, in: id); historyDirection = nil }.accessibilityIdentifier("browser-history-back-\(item.index)") } }
-                        Section("Forward") { ForEach(shared.browserHistory(id, back: false), id: \.self) { item in Button(item.title ?? item.url.absoluteString) { shared.goBrowserHistory(item, in: id); historyDirection = nil }.accessibilityIdentifier("browser-history-forward-\(item.index)") } }
-                        if history.entries.indices.contains(history.index), let requested = history.entries[history.index].requestedURL, let original = URL(string: requested) { Button("Open originally requested address") { _ = shared.navigate(original, in: id); historyDirection = nil } }
-                        Text("\(history.entries.count) saved navigation entries").font(.caption).foregroundStyle(.secondary)
+                    if let id = selectedID, let tab = selectedTab {
+                        let back = shared.browserHistory(id, back: true), forward = shared.browserHistory(id, back: false)
+                        if tab.url != nil {
+                            Section("Current page") { Label(navigation.title.isEmpty ? shared.browserLabel(tab) : navigation.title, systemImage: "checkmark"); Text(displayedAddress).font(.caption).foregroundStyle(NativeTheme.muted) }
+                        }
+                        if !back.isEmpty { Section("Back") { ForEach(back, id: \.self) { item in Button(item.title ?? item.url.absoluteString) { if shared.goBrowserHistory(item, in: id) { historyDirection = nil } }.accessibilityIdentifier("browser-history-back-\(item.index)") } } }
+                        if !forward.isEmpty { Section("Forward") { ForEach(forward, id: \.self) { item in Button(item.title ?? item.url.absoluteString) { if shared.goBrowserHistory(item, in: id) { historyDirection = nil } }.accessibilityIdentifier("browser-history-forward-\(item.index)") } } }
+                        if let history = tab.history, history.entries.indices.contains(history.index), let requested = history.entries[history.index].requestedURL, let original = URL(string: requested) { Button("Open originally requested address") { _ = shared.navigate(original, in: id); historyDirection = nil } }
+                        if back.isEmpty && forward.isEmpty { Text("No previous or next pages yet.").foregroundStyle(NativeTheme.muted) }
                     }
                 }.navigationTitle("Navigation history").toolbar { Button("Done") { historyDirection = nil } }
-            }
+            }.tint(NativeTheme.accent)
     }
     private func showOverview() {
         addressFocused = false; homeAddressFocused = false; editingAddress = false
         if NativeDesignPreview.enabled { if let selectedID { phoneChrome.currentID = "browser:" + selectedID }; phoneChrome.showTabs?(); return }
+        if let selectedID { shared.captureBrowserPreview(selectedID, beforeTransition: true) }
         withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.86)) { overview = true }
     }
     @State private var showDownloads = false
@@ -357,29 +365,32 @@ struct TeamBrowserView: View {
         HStack(spacing: 0) {
             if !featureChrome {
             Button { if let id = selectedID { shared.goBack(id) } } label: { Image(systemName: "chevron.left").frame(maxWidth: .infinity).frame(height: 38).contentShape(Rectangle()) }
-                .disabled(!navigation.canGoBack).accessibilityLabel("Back").accessibilityIdentifier("browser-back")
+                .disabled(!hasBackPage).accessibilityLabel("Back").accessibilityIdentifier("browser-back")
                 .highPriorityGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in historyDirection = true })
             Button { if let id = selectedID { shared.goForward(id) } } label: { Image(systemName: "chevron.right").frame(maxWidth: .infinity).frame(height: 38).contentShape(Rectangle()) }
-                .disabled(!navigation.canGoForward).accessibilityLabel("Forward").accessibilityIdentifier("browser-forward")
+                .disabled(!hasForwardPage).accessibilityLabel("Forward").accessibilityIdentifier("browser-forward")
                 .highPriorityGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in historyDirection = false })
             Button { if let id = selectedID { navigation.isLoading ? shared.stopBrowser(id) : shared.refreshBrowser(id) } } label: { Image(systemName: navigation.isLoading ? "xmark" : "arrow.clockwise").frame(maxWidth: .infinity).frame(height: 38).contentShape(Rectangle()) }.disabled(selectedTab?.url == nil).accessibilityLabel(navigation.isLoading ? "Stop loading" : "Refresh page").accessibilityIdentifier("browser-refresh")
             }
             Button { if let tab = selectedTab { shared.webView(tab).findInteraction?.presentFindNavigator(showingReplace: false) } } label: { Image(systemName: "magnifyingglass").frame(maxWidth: .infinity).frame(height: 38).contentShape(Rectangle()) }.disabled(selectedTab?.url == nil).accessibilityLabel("Find in page").accessibilityIdentifier("browser-find")
             Menu {
-                pageOptions
-                Button("Navigation history", systemImage: "clock.arrow.circlepath") { historyDirection = true }.accessibilityIdentifier("browser-navigation-history")
-                Button("Downloads", systemImage: "arrow.down.circle") { showDownloads = true }
-                if !featureChrome {
-                Button(phoneChrome.controlsHidden ? "Show top controls" : "Hide top controls", systemImage: "rectangle.topthird.inset.filled") { addressFocused = false; phoneChrome.toggleControls() }
-                Button("App navigation", systemImage: "sidebar.left") { phoneChrome.drawer = true }
-                ForEach(shared.browserProfiles, id: \.self) { profile in Button("New browser tab · " + profile["name"].string, systemImage: "plus") { shared.open(nil, scope: scope, profileId: profile["id"].string) } }
-                }
-                if let tab = selectedTab {
-                    NativeBrowserTabActions(id: tab.id, orderedBrowserIDs: orderedBrowserIDs)
-                }
+                NativeBrowserMoreMenuContent(model: moreMenuModel, store: shared, tabActions: { id in NativeBrowserTabActions(id: id, orderedBrowserIDs: orderedBrowserIDs) }, actions: moreMenuActions).equatable()
             } label: { Image(systemName: "ellipsis.circle").frame(maxWidth: .infinity).frame(height: 38).contentShape(Rectangle()) }.accessibilityLabel("More browser options").accessibilityIdentifier("phone-browser-more")
             if !featureChrome { Button { showOverview() } label: { NativeTabOverviewIcon().frame(maxWidth: .infinity).frame(height: 38).contentShape(Rectangle()) }.accessibilityLabel("Tab overview").accessibilityIdentifier("browser-tab-overview") }
         }.nativeAdjacentTabSwipe(fallback: stepBrowserTab).buttonStyle(.plain).font(.system(size: 19)).foregroundStyle(NativeTheme.accent).background(NativeTheme.rail.ignoresSafeArea(edges: .bottom)).overlay(alignment: .top) { Divider() }
+    }
+    private var moreMenuModel: NativeBrowserMoreMenuModel {
+        let tab = selectedTab
+        return NativeBrowserMoreMenuModel(
+            tabID: tab?.id, hasPage: tab?.url != nil, scale: tab.map { shared.pageScale($0) } ?? 100,
+            blockVideoAutoplay: shared.blockVideoAutoplay, controlsHidden: phoneChrome.controlsHidden, featureChrome: featureChrome,
+            profiles: shared.browserProfiles.map { NativeBrowserMoreMenuModel.Profile(id: $0["id"].string, name: $0["name"].string) }, orderedBrowserIDs: orderedBrowserIDs)
+    }
+    private var moreMenuActions: NativeBrowserMoreMenuActions {
+        NativeBrowserMoreMenuActions(
+            showHistory: { historyDirection = true }, showDownloads: { showDownloads = true }, showCertificate: { showCertificate = true },
+            toggleControls: { addressFocused = false; phoneChrome.toggleControls() }, showDrawer: { phoneChrome.drawer = true },
+            openProfileTab: { profile in shared.open(nil, scope: scope, profileId: profile) })
     }
     @ViewBuilder private var pageOptions: some View {
         if let tab = selectedTab, tab.url != nil {
@@ -394,16 +405,16 @@ struct TeamBrowserView: View {
     }
     private var toolbar: some View {
         let chrome = NativeTheme.tabBackground
-        let field = colorScheme == .dark ? NativePalette.shared.color("input") : Color(uiColor: .secondarySystemGroupedBackground)
+        let field = NativeTheme.input
         let control = colorScheme == .dark ? Color(red: 167 / 255, green: 182 / 255, blue: 172 / 255) : Color(red: 78 / 255, green: 102 / 255, blue: 85 / 255)
         return HStack(spacing: 2) {
             if !NativePadPreview.enabled { Button { showDownloads = true } label: { Image(systemName: shared.downloads.isEmpty ? "arrow.down.circle" : "arrow.down.circle.fill").frame(minWidth: 44, minHeight: 44) }.accessibilityLabel("Downloads") }
             if !featureChrome {
             Button { if let id = selectedID { shared.goBack(id) } } label: { Image(systemName: "chevron.left").frame(minWidth: 44, minHeight: 44) }
-                .frame(width: 44, height: 44).contentShape(Rectangle()).disabled(!navigation.canGoBack).accessibilityLabel("Back").accessibilityIdentifier("browser-back")
+                .frame(width: 44, height: 44).contentShape(Rectangle()).disabled(!hasBackPage).accessibilityLabel("Back").accessibilityIdentifier("browser-back")
                 .highPriorityGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in historyDirection = true })
             Button { if let id = selectedID { shared.goForward(id) } } label: { Image(systemName: "chevron.right").frame(minWidth: 44, minHeight: 44) }
-                .frame(width: 44, height: 44).contentShape(Rectangle()).disabled(!navigation.canGoForward).accessibilityLabel("Forward").accessibilityIdentifier("browser-forward")
+                .frame(width: 44, height: 44).contentShape(Rectangle()).disabled(!hasForwardPage).accessibilityLabel("Forward").accessibilityIdentifier("browser-forward")
                 .highPriorityGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in historyDirection = false })
             Button { if let id = selectedID { navigation.isLoading ? shared.stopBrowser(id) : shared.refreshBrowser(id) } } label: { Image(systemName: navigation.isLoading ? "xmark" : "arrow.clockwise").frame(minWidth: 44, minHeight: 44) }.frame(width: 44, height: 44).contentShape(Rectangle()).disabled(selectedTab?.url == nil).accessibilityLabel(navigation.isLoading ? "Stop loading" : "Refresh page").accessibilityIdentifier("browser-refresh")
             }
@@ -418,27 +429,27 @@ struct TeamBrowserView: View {
             if !featureChrome { Button { showOverview() } label: { NativeTabOverviewIcon() }.frame(width: 44, height: 44).contentShape(Rectangle()).accessibilityLabel("Tab overview").accessibilityIdentifier("browser-tab-overview") }
         }.buttonStyle(.plain).foregroundStyle(control).font(.system(size: 14, weight: .medium))
             .padding(.horizontal, 4).padding(.vertical, 2)
-            .frame(minHeight: 44).background { if colorScheme == .dark { chrome } else { Rectangle().fill(.bar) } }
+            .frame(minHeight: 44).background(chrome)
     }
     private var recentSites: some View {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let items = matchingHistory
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline) { Text("Recent sites").font(.subheadline.weight(.semibold)); Text(historyAvailability).font(.caption2).foregroundStyle(.secondary).lineLimit(2); Spacer(minLength: 0) }.padding(12)
+                HStack(alignment: .firstTextBaseline) { Text("Recent sites").font(.subheadline.weight(.semibold)); Text(historyAvailability).font(.caption2).foregroundStyle(NativeTheme.muted).lineLimit(2); Spacer(minLength: 0) }.padding(12)
                 if query.contains(where: \.isWhitespace) {
                     ForEach([engine] + ["Google", "DuckDuckGo", "Bing"].filter { $0 != engine }, id: \.self) { choice in
                         Button("Search with " + choice + (choice == engine ? " · default" : "")) { navigate(searchEngine: choice) }.padding(.horizontal, 12).padding(.vertical, 8)
                     }
                 }
-                if items.isEmpty, !query.isEmpty { Text("No matching available history.").foregroundStyle(.secondary).padding(12) }
-                else if items.isEmpty, shared.snapshot != .null, life.credential?.appAuthorized == true, shared.error == nil, !shared.busy { Text("No recent sites yet.").foregroundStyle(.secondary).padding(12) }
+                if items.isEmpty, !query.isEmpty { Text("No matching available history.").foregroundStyle(NativeTheme.muted).padding(12) }
+                else if items.isEmpty, shared.snapshot != .null, life.credential?.appAuthorized == true, shared.error == nil, !shared.busy { Text("No recent sites yet.").foregroundStyle(NativeTheme.muted).padding(12) }
                 ForEach(items, id: \.self) { item in
                     Button { text = item["url"].string; navigate() } label: {
                         HStack(spacing: 10) { NativeHistorySiteIcon(item: item); VStack(alignment: .leading, spacing: 4) {
                             Text(item["title"].string.isEmpty ? item["url"].string : item["title"].string).font(.subheadline).lineLimit(1)
-                            Text(item["url"].string).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            Text(BrowserHistoryRows.details(item, timeZone: .current, locale: .current)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(item["url"].string).font(.caption).foregroundStyle(NativeTheme.muted).lineLimit(1)
+                            Text(BrowserHistoryRows.details(item, timeZone: .current, locale: .current)).font(.caption).foregroundStyle(NativeTheme.muted).lineLimit(1)
                         }.frame(maxWidth: .infinity, alignment: .leading) }.padding(.horizontal, 12).padding(.vertical, 10).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("browser-recent-" + item["id"].string)
                     Divider()
@@ -454,18 +465,50 @@ struct TeamBrowserView: View {
         }
         let privateAction = NativeNewTabAction(title: "Incognito", symbol: "eye.slash", replacesBlank: false, run: { if let id = selectedID { shared.makeBlankIncognito(id) } else { shared.open(nil, scope: scope, incognito: true) } })
         let browsers = profiles + [privateAction]
-        let unsupported = [NativeNewTabAction(title: "Markdown file", symbol: "doc.text", enabled: false, run: {}), NativeNewTabAction(title: "Terminal on host", symbol: "terminal", enabled: false, run: {})]
-        if scope == "main" { return browsers + unsupported + [NativeNewTabAction(title: "Reminders", symbol: "checklist", run: { phoneChrome.newMainResource?("reminder") }), NativeNewTabAction(title: "Scratch", symbol: "note.text", replacesBlank: false, run: { phoneChrome.newMainResource?("scratch") }), NativeNewTabAction(title: "Workspace files", symbol: "folder", replacesBlank: false, run: { phoneChrome.newMainResource?("files") }), NativeNewTabAction(title: "New chat", symbol: "bubble.left.and.bubble.right", enabled: destinations.selected?.connected == true, run: { phoneChrome.newMainChat?(false) }), NativeNewTabAction(title: "Internet Search", symbol: "magnifyingglass", enabled: destinations.selected?.connected == true, run: { phoneChrome.newMainChat?(true) })] }
+        let unsupported = newTabOptions.contains(where: { $0.title == "Markdown file" }) ? [] :
+            [NativeNewTabAction(title: "Markdown file", symbol: "doc.text", enabled: false, run: {})]
+        if scope == "main" {
+            let terminal = NativeNewTabAction(title: "Terminal on host", symbol: "terminal", enabled: destinations.selected?.connected == true, replacesBlank: false, run: { phoneChrome.newMainResource?("terminal") })
+            return browsers + unsupported + [terminal] + mainHomeActions
+        }
         return browsers + unsupported + newTabOptions
+    }
+    private var mainHomeActions: [NativeNewTabAction] {
+        let messaging = life.instantMessagesSettings["enabled"].bool && life.instantMessagesSettings["available"].bool
+            ? [NativeNewTabAction(title: "Instant Messages", symbol: "bubble.left.and.bubble.right", run: { phoneChrome.newMainResource?("instant-message") })] : []
+        return messaging + [
+            NativeNewTabAction(title: "Remote Desktop", symbol: NativeTabSymbol.remoteDesktop, replacesBlank: false, run: { phoneChrome.newRemoteDesktop?(selectedID) }),
+            NativeNewTabAction(title: "Reminders", symbol: "checklist", run: { phoneChrome.newMainResource?("reminder") }),
+            NativeNewTabAction(title: "Scratch", symbol: "note.text", replacesBlank: false, run: { phoneChrome.newMainResource?("scratch") }),
+            NativeNewTabAction(title: "Workspace files", symbol: "folder", replacesBlank: false, run: { phoneChrome.newMainResource?("files") }),
+            NativeNewTabAction(title: "New chat", symbol: "bubble.left.and.bubble.right", enabled: destinations.selected?.connected == true, run: { phoneChrome.newMainChat?(false) }),
+            NativeNewTabAction(title: "Internet Search", symbol: "magnifyingglass", enabled: destinations.selected?.connected == true, run: { phoneChrome.newMainChat?(true) }),
+        ]
     }
     private var home: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text(selectedTab?.incognito == true ? "Incognito" : "New Tab").font(.largeTitle.bold())
-                if selectedTab?.incognito == true { Label("This session is cleared when its last tab closes. Shared history is read-only here. No downloads or saved tab state.", systemImage: "eye.slash").font(.callout).foregroundStyle(.secondary) }
+                if selectedTab?.incognito == true { Label("This session is cleared when its last tab closes. Shared history is read-only here. No downloads or saved tab state.", systemImage: "eye.slash").font(.callout).foregroundStyle(NativeTheme.muted) }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 130))], spacing: 12) {
                     ForEach(Array(homeActions.enumerated()), id: \.offset) { _, action in
-                        Button { let old = selectedID; if action.replacesBlank, let old { shared.close(old) }; action.run() } label: { VStack(alignment: .leading, spacing: 10) { Image(systemName: action.symbol).font(.title2); Text(action.title).font(.subheadline.weight(.semibold)) }.frame(maxWidth: .infinity, minHeight: 70, alignment: .leading).padding(14).background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 12)) }.buttonStyle(.plain).disabled(!action.enabled).accessibilityIdentifier("new-tab-action-" + action.title)
+                        Button {
+                            if action.replacesBlank, let old = selectedID { shared.close(old) }
+                            action.run()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 10) {
+                                NativeTabSymbol.image(action.symbol, size: 22).font(.title2)
+                                Text(action.title).font(.subheadline.weight(.semibold)).foregroundStyle(NativeTheme.tabTitle)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
+                            .padding(14)
+                            .background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(NativeTheme.line).allowsHitTesting(false) }
+                            .opacity(action.enabled ? 1 : 0.4)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!action.enabled)
+                        .accessibilityIdentifier("new-tab-action-" + action.title)
                     }
                 }
                 HStack {
@@ -476,7 +519,7 @@ struct TeamBrowserView: View {
                 if !text.isEmpty { Button("Search with " + engine) { navigate(searchEngine: engine) } }
                 if !shared.snapshot["links"].array.isEmpty { Text("Shared links").font(.headline); linkRows(shared.snapshot["links"].array) }
                 Text("Recent sites").font(.headline)
-                Text(historyAvailability).font(.caption).foregroundStyle(.secondary)
+                Text(historyAvailability).font(.caption).foregroundStyle(NativeTheme.muted)
                 BrowserHistoryRows(items: matchingHistory) { link in text = link["url"].string; navigate() }
                 if let error = shared.error { Text(error).foregroundStyle(.orange) }
             }.padding(20)
@@ -505,7 +548,7 @@ struct BrowserHistoryRows: View {
             Button { open(item) } label: {
                 HStack(spacing: 10) { NativeHistorySiteIcon(item: item); VStack(alignment: .leading, spacing: 4) {
                     Text(item["title"].string.isEmpty ? item["url"].string : item["title"].string)
-                    Text(Self.details(item, timeZone: timeZone, locale: locale)).font(.caption).foregroundStyle(.secondary)
+                    Text(Self.details(item, timeZone: timeZone, locale: locale)).font(.caption).foregroundStyle(NativeTheme.muted)
                         .accessibilityIdentifier("browser-history-details-" + item["id"].string)
                 } }
             }
@@ -627,10 +670,7 @@ struct BrowserHistoryFixture: View {
         activeNavigation = navigation
         onFinish?(view)
         shared.restoreBrowserReadingPosition(id)
-        defer {
-            shared.captureBrowserPreview(id)
-            shared.scheduleBrowserPreview(id)
-        }
+        defer { shared.scheduleBrowserPreview(id) }
         guard shared.browserSavedPages[id] == nil else { return }
         shared.completeBrowserNavigation(url, title: view.title ?? url.host ?? "Browser", in: id, nativePosition: view.backForwardList.backList.count)
         shared.captureBrowserPage(id)
@@ -712,10 +752,11 @@ struct NativeBrowser: UIViewRepresentable {
     }
     static func dismantleUIView(_ host: NativeBrowserHostView, coordinator: Coordinator) {
         if let view = host.page, view.superview === host, coordinator.shared.isCurrentBrowserView(view, id: coordinator.id) {
-            coordinator.shared.captureBrowserPreview(coordinator.id, leavingView: true)
+            coordinator.shared.captureBrowserPreview(coordinator.id, beforeTransition: true)
         }
         coordinator.detachPage()
         host.unmount()
+        coordinator.shared.browserViewDismounted(coordinator.id)
         coordinator.shared.scheduleBrowserPrune()
     }
     @MainActor final class Coordinator: NSObject, WKUIDelegate, UIGestureRecognizerDelegate {
@@ -788,6 +829,7 @@ struct NativeBrowser: UIViewRepresentable {
         }
         @objc private func observedPhoneScroll(_ gesture: UIPanGestureRecognizer) {
             guard let view, gesture.numberOfTouches <= 1, !view.scrollView.isZooming else { return }
+            if gesture.state == .ended { shared.scheduleBrowserPreview(id); return }
             let y = gesture.translation(in: view.scrollView).y
             if gesture.state == .began { chromeScrollAnchor = y }
             // Sites may scroll an inner overflow panel while the outer WKWebView stays fixed.
@@ -909,19 +951,19 @@ struct BrowserTabOverview: View {
                                         } else { Image(systemName: tab.url == nil ? "house" : "globe").font(.largeTitle) }
                                     }.frame(maxWidth: .infinity).frame(height: 110).clipped().background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                                     Text(shared.browserLabel(tab)).font(.headline).lineLimit(2)
-                                    Text(tab.url.flatMap { SharedAppStore.safeURL($0)?.absoluteString } ?? (tab.url == nil ? "Browsing home" : "Private page · not saved")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                    Text(tab.url.flatMap { SharedAppStore.safeURL($0)?.absoluteString } ?? (tab.url == nil ? "Browsing home" : "Private page · not saved")).font(.caption).foregroundStyle(NativeTheme.muted).lineLimit(2)
                                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }.buttonStyle(.plain)
                             HStack {
-                                Text(tab.url == nil ? "Home" : shared.isBrowserLoaded(tab.id) ? "Loaded" : "Unloaded").font(.caption).foregroundStyle(.secondary)
+                                Text(tab.url == nil ? "Home" : shared.isBrowserLoaded(tab.id) ? "Loaded" : "Unloaded").font(.caption).foregroundStyle(NativeTheme.muted)
                                 Spacer()
                                 Button { shared.unload(tab.id) } label: { Image(systemName: "pause.circle") }.accessibilityLabel("Unload " + tab.title).disabled(tab.url == nil)
                                 Button(role: .destructive) { shared.close(tab.id) } label: { Image(systemName: "xmark.circle") }.accessibilityLabel("Close " + tab.title)
                             }.buttonStyle(.borderless)
-                        }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(shared.selected(in: scope) == tab.id ? NativeTheme.accent : Color.secondary.opacity(0.3), lineWidth: 1))
+                        }.padding(12).background(NativeTheme.surface, in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(shared.selected(in: scope) == tab.id ? NativeTheme.accent : Color.secondary.opacity(0.3), lineWidth: 1))
                     }
                 }.padding()
-            }.background(Color(uiColor: .systemGroupedBackground)).navigationTitle("Browser tabs").toolbar {
+            }.background(NativeTheme.background).navigationTitle("Browser tabs").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { close() } }
                 ToolbarItem(placement: .primaryAction) { Button("New tab", systemImage: "plus") { shared.open(nil, scope: scope); close() } }
             }
@@ -935,7 +977,7 @@ struct NativeCertificateView: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
-            List {
+            NativeList {
                 Section("Current connection") { Text(view.url?.host ?? "No page"); Text(view.url?.absoluteString ?? "").font(.caption).textSelection(.enabled) }
                 if view.url?.scheme == "https", let trust = view.serverTrust, let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], !chain.isEmpty {
                     ForEach(Array(chain.enumerated()), id: \.offset) { index, certificate in
@@ -948,13 +990,13 @@ struct NativeCertificateView: View {
                             if let date = details.validTo { LabeledContent("Valid until", value: date.formatted(date: .abbreviated, time: .standard)) }
                             if !details.alternativeNames.isEmpty { LabeledContent("Valid names") { Text(details.alternativeNames.joined(separator: "\n")).font(.caption).textSelection(.enabled) } }
 
-                            Text("SHA-256").font(.caption).foregroundStyle(.secondary)
+                            Text("SHA-256").font(.caption).foregroundStyle(NativeTheme.muted)
                             Text(SHA256.hash(data: SecCertificateCopyData(certificate) as Data).map { String(format: "%02X", $0) }.joined(separator: ":")).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                         }
                     }
                 } else { Text("Certificate information is available for a loaded HTTPS page.") }
             }.navigationTitle("Certificate").toolbar { Button("Done") { dismiss() } }
-        }
+        }.tint(NativeTheme.accent)
     }
 }
 struct NativeDownloadRecord: Identifiable, Codable {
@@ -1019,9 +1061,9 @@ struct NativeDownloadRecord: Identifiable, Codable {
 struct NativeDownloadsView: View {
     @EnvironmentObject var shared: SharedAppStore
     @Environment(\.dismiss) private var dismiss
-    var body: some View { NavigationStack { List { ForEach(shared.downloadHistory) { row in VStack(alignment: .leading, spacing: 6) {
+    var body: some View { NavigationStack { NativeList { ForEach(shared.downloadHistory) { row in VStack(alignment: .leading, spacing: 6) {
         Label(row.name, systemImage: row.name.lowercased().hasSuffix(".pdf") ? "doc.richtext" : "doc").font(.headline); Text(row.downloadedAt?.formatted(date: .abbreviated, time: .shortened) ?? row.startedAt.formatted(date: .abbreviated, time: .shortened)).font(.caption)
-        TimelineView(.periodic(from: .now, by: 1)) { context in Text(row.state == "downloading" ? String(format: "%.1f KB/s", (context.date.timeIntervalSince(row.speedObservedAt ?? .distantPast) > 2 ? 0 : row.speedBytesPerSecond ?? 0) / 1000) : row.state).foregroundStyle(.secondary) }
+        TimelineView(.periodic(from: .now, by: 1)) { context in Text(row.state == "downloading" ? String(format: "%.1f KB/s", (context.date.timeIntervalSince(row.speedObservedAt ?? .distantPast) > 2 ? 0 : row.speedBytesPerSecond ?? 0) / 1000) : row.state).foregroundStyle(NativeTheme.muted) }
         if row.state == "downloading" { if row.total > 0 { ProgressView(value: Double(row.received), total: Double(row.total)) }; Button("Cancel", role: .destructive) { shared.downloads[row.id]?.cancel() } }
         if row.state == "completed", let file = row.file, FileManager.default.fileExists(atPath: file) { ShareLink("Open or share", item: URL(fileURLWithPath: file)) }
     } .listRowBackground(NativePalette.shared.color("menu")).listRowSeparatorTint(NativePalette.shared.color("menuBorder")) } }.scrollContentBackground(.hidden).background(NativePalette.shared.color("menu")).foregroundStyle(NativePalette.shared.color("menuText")).tint(NativePalette.shared.color("menuAccent")).navigationTitle("Downloads").toolbar { Button("Done") { dismiss() } } } }
@@ -1052,6 +1094,7 @@ struct BrowserFileExport: UIViewControllerRepresentable {
 
 /// The same account-owned records as desktop; this view changes presentation only.
 private struct NativeTeamDesignView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var life: LifeStore
     @EnvironmentObject private var shared: SharedAppStore
     @EnvironmentObject private var chrome: NativePhoneChrome
@@ -1087,17 +1130,17 @@ private struct NativeTeamDesignView: View {
                 } detail: { _ in VStack(spacing: 0) { heading; standup } }
                 .background(NativeTheme.background).toolbar(.hidden, for: .navigationBar)
                 .safeAreaInset(edge: .bottom, spacing: 0) { if NativePhonePreview.enabled && section == "Overview" { HStack { Image(systemName: "magnifyingglass"); TextField("Search Team Tools", text: $query).textInputAutocapitalization(.never) }.padding(12).background(NativeTheme.surface, in: Capsule()).padding(.horizontal, 16).padding(.vertical, 8).background(NativeTheme.background) } }
-                .sheet(isPresented: $popout) { NavigationStack { StandupView().navigationTitle("Standup").toolbar { Button("Done") { popout = false } } } }
-                .sheet(isPresented: $showAccount) { NavigationStack { SharedAccountView().navigationTitle("Website account").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showAccount = false } } } } }
-                .sheet(item: $editingList) { item in TeamListEditor(original: item.original).id(item.id) }
-                .sheet(isPresented: $reorderTabs) { NativeTabReorderSheet(items: shared.tabs(in: "team").map { (id: $0.id, title: $0.title) }) { shared.reorderBrowsers($0, in: "team") } }
-                .sheet(isPresented: $reorderLinks) { NavigationStack { List { ForEach(list["links"].array, id: \.self) { Text($0["title"].string) }.onMove { from, to in var links = list["links"].array; links.move(fromOffsets: from, toOffset: to); saveLinks(links, original: list) } }.environment(\.editMode, .constant(.active)).navigationTitle("Reorder links").toolbar { Button("Done") { reorderLinks = false } } } }
-                .sheet(isPresented: Binding(get: { editingLink != nil }, set: { if !$0 { editingLink = nil } })) { linkEditor }
+                .nativeSheet(isPresented: $popout) { NavigationStack { StandupView().navigationTitle("Standup").toolbar { Button("Done") { popout = false } } } }
+                .nativeSheet(isPresented: $showAccount) { NavigationStack { SharedAccountView().navigationTitle("Website account").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showAccount = false } } } } }
+                .nativeSheet(item: $editingList) { item in TeamListEditor(original: item.original).id(item.id) }
+                .nativeSheet(isPresented: $reorderTabs) { NativeTabReorderSheet(items: shared.tabs(in: "team").map { (id: $0.id, title: $0.title) }) { shared.reorderBrowsers($0, in: "team") } }
+                .nativeSheet(isPresented: $reorderLinks) { NavigationStack { NativeList { ForEach(list["links"].array, id: \.self) { Text($0["title"].string) }.onMove { from, to in var links = list["links"].array; links.move(fromOffsets: from, toOffset: to); saveLinks(links, original: list) } }.environment(\.editMode, .constant(.active)).navigationTitle("Reorder links").toolbar { Button("Done") { reorderLinks = false } } } }
+                .nativeSheet(isPresented: Binding(get: { editingLink != nil }, set: { if !$0 { editingLink = nil } })) { linkEditor }
                 .alert("Rename tab", isPresented: Binding(get: { renameTab != nil }, set: { if !$0 { renameTab = nil } })) { TextField("Tab name", text: $tabTitle); Button("Save") { if let tab = renameTab { shared.renameBrowser(tab.id, title: tabTitle) }; renameTab = nil }; Button("Cancel", role: .cancel) { renameTab = nil } }
         }.onAppear { if !shared.lists.contains(where: { $0["id"].string == shared.selectedTeamListID }) { shared.selectedTeamListID = shared.lists.first?["id"].string ?? "" } }
         .task { await shared.refresh(life) }
-        .task(id: life.accountIdentity) { while !Task.isCancelled { try? await Task.sleep(for: .seconds(4)); if !saving && editingLink == nil && editingList == nil { await shared.refresh(life) } } }
-        .task(id: destinations.selectedID) { while !Task.isCancelled { if let remote = destinations.selected { await shared.refreshTeamBrowserTabs(remote) }; try? await Task.sleep(for: .seconds(2)) } }
+        .task(id: life.accountIdentity + "|" + String(describing: scenePhase)) { while !Task.isCancelled, scenePhase == .active { try? await Task.sleep(for: .seconds(8)); if scenePhase == .active && !saving && editingLink == nil && editingList == nil { await shared.refresh(life) } } }
+        .task(id: (destinations.selectedID ?? "") + "|" + String(describing: scenePhase)) { while !Task.isCancelled, scenePhase == .active { if let remote = destinations.selected { await shared.refreshTeamBrowserTabs(remote) }; try? await Task.sleep(for: .seconds(6)) } }
                 .onChange(of: shared.lists) { _, lists in if !lists.contains(where: { $0["id"].string == shared.selectedTeamListID }) { shared.selectedTeamListID = lists.first?["id"].string ?? "" } }
     }
     private var heading: some View {
@@ -1127,12 +1170,12 @@ private struct NativeTeamDesignView: View {
                         .accessibilityIdentifier("team-edit-list")
                     Button("Create team list", systemImage: "list.bullet.rectangle") { editingList = TeamListEditorItem(id: "new", original: .null) }
                     Button("Website account", systemImage: "person.crop.circle") { showAccount = true }
-                    Text("Shared lists and links · website service").font(.caption).foregroundStyle(.secondary)
+                    Text("Shared lists and links · website service").font(.caption).foregroundStyle(NativeTheme.muted)
                 }
                 Section {
                     HStack { Text("Standup links").font(.headline); Spacer(); Button { beginLink(.null) } label: { Image(systemName: "plus").frame(width: 44, height: 44) }.accessibilityLabel("Add standup link"); Button { reorderLinks = true } label: { Image(systemName: "arrow.up.arrow.down").frame(width: 44, height: 44) }.disabled(list["links"].array.count < 2).accessibilityLabel("Reorder links") }.buttonStyle(.borderless)
                     ForEach(list["links"].array.filter { query.isEmpty || ($0["title"].string + $0["url"].string).localizedCaseInsensitiveContains(query) }, id: \.self) { link in linkRow(link) }
-                    if list["links"].array.isEmpty { Text("Add a link for this team list.").font(.caption).foregroundStyle(.secondary) }
+                    if list["links"].array.isEmpty { Text("Add a link for this team list.").font(.caption).foregroundStyle(NativeTheme.muted) }
                 }
                 Section { Button("Open Standup", systemImage: "slider.horizontal.3") { section = "Standup" } }
             } else { emptyTeamState }
@@ -1155,7 +1198,7 @@ private struct NativeTeamDesignView: View {
         }
     }
     private func linkRow(_ link: JSON) -> some View {
-        HStack { Button { if let url = SharedAppStore.safeURL(link["url"].string) { shared.open(url, title: link["title"].string, scope: "team"); section = shared.selectedBrowser ?? "Overview" } } label: { VStack(alignment: .leading, spacing: 5) { Text(link["title"].string.isEmpty ? link["url"].string : link["title"].string); if NativePadPreview.enabled { Text(link["url"].string).font(.caption).foregroundStyle(.secondary).lineLimit(1) } }.frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 44) }.buttonStyle(.plain).accessibilityIdentifier("team-link-" + link["id"].string)
+        HStack { Button { if let url = SharedAppStore.safeURL(link["url"].string) { shared.open(url, title: link["title"].string, scope: "team"); section = shared.selectedBrowser ?? "Overview" } } label: { VStack(alignment: .leading, spacing: 5) { Text(link["title"].string.isEmpty ? link["url"].string : link["title"].string); if NativePadPreview.enabled { Text(link["url"].string).font(.caption).foregroundStyle(NativeTheme.muted).lineLimit(1) } }.frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 44) }.buttonStyle(.plain).accessibilityIdentifier("team-link-" + link["id"].string)
             if NativePadPreview.enabled { Button { beginLink(link) } label: { Image(systemName: "pencil").frame(width: 44, height: 44) }.accessibilityLabel("Edit " + link["title"].string).accessibilityIdentifier("team-link-edit-" + link["id"].string); Button(role: .destructive) { saveLinks(list["links"].array.filter { $0["id"] != link["id"] }, original: list) } label: { Image(systemName: "trash").frame(width: 44, height: 44) }.accessibilityLabel("Remove " + link["title"].string) }
         }.buttonStyle(.borderless).contextMenu { Text(link["url"].string); Button("View or edit URL", systemImage: "pencil") { beginLink(link) }; Button("Remove link", systemImage: "trash", role: .destructive) { saveLinks(list["links"].array.filter { $0["id"] != link["id"] }, original: list) }; Button("Reorder links", systemImage: "arrow.up.arrow.down") { reorderLinks = true } }
     }
@@ -1166,7 +1209,7 @@ private struct NativeTeamDesignView: View {
             if !docked || !NativePadPreview.enabled { Section { VStack(alignment: .leading, spacing: 14) { StandupView(showListPicker: false, showLinks: false) }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8) } }
             Section("List settings") {
                 Text(list["name"].string).font(.headline)
-                Text("\(list["members"].array.count) people · \(list["timezone"].string)").font(.caption).foregroundStyle(.secondary)
+                Text("\(list["members"].array.count) people · \(list["timezone"].string)").font(.caption).foregroundStyle(NativeTheme.muted)
                 Button("Edit list settings", systemImage: "pencil") { editingList = TeamListEditorItem(id: list["id"].string, original: list) }.disabled(list == .null)
             }
             }
@@ -1195,5 +1238,54 @@ private struct NativeDesktopTeamIcon: View {
             if standup { for y in [CGFloat(6), 12, 18] { path.move(to: CGPoint(x: 4, y: y)); path.addLine(to: CGPoint(x: 20, y: y)) }; context.stroke(path, with: .foreground, lineWidth: 1.8); for (x, y) in [(CGFloat(8), CGFloat(6)), (16, 12), (11, 18)] { context.fill(Path(ellipseIn: CGRect(x: x - 2, y: y - 2, width: 4, height: 4)), with: .foreground) } }
             else { path.addEllipse(in: CGRect(x: 5, y: 4, width: 6, height: 6)); path.move(to: CGPoint(x: 2, y: 20)); path.addLine(to: CGPoint(x: 2, y: 17)); path.addCurve(to: CGPoint(x: 14, y: 17), control1: CGPoint(x: 2, y: 9), control2: CGPoint(x: 14, y: 9)); path.addLine(to: CGPoint(x: 14, y: 20)); path.move(to: CGPoint(x: 16, y: 4)); path.addCurve(to: CGPoint(x: 16, y: 10), control1: CGPoint(x: 20, y: 4), control2: CGPoint(x: 20, y: 10)); path.move(to: CGPoint(x: 17, y: 13)); path.addCurve(to: CGPoint(x: 22, y: 18), control1: CGPoint(x: 20, y: 13), control2: CGPoint(x: 22, y: 15)); path.addLine(to: CGPoint(x: 22, y: 20)); context.stroke(path, with: .foreground, lineWidth: 1.8) }
         }.accessibilityHidden(true)
+    }
+}
+
+/// Values the phone "More browser options" menu renders. Equality decides when UIKit may rebuild the open menu.
+struct NativeBrowserMoreMenuModel: Equatable {
+    struct Profile: Equatable { var id: String; var name: String }
+    var tabID: String?
+    var hasPage: Bool
+    var scale: Int
+    var blockVideoAutoplay: Bool
+    var controlsHidden: Bool
+    var featureChrome: Bool
+    var profiles: [Profile]
+    var orderedBrowserIDs: [String]?
+}
+struct NativeBrowserMoreMenuActions {
+    var showHistory: () -> Void
+    var showDownloads: () -> Void
+    var showCertificate: () -> Void
+    var toggleControls: () -> Void
+    var showDrawer: () -> Void
+    var openProfileTab: (String) -> Void
+}
+/// The menu body sits behind an `Equatable` boundary: page progress, polling and preview captures republish the
+/// shared store constantly, and rebuilding an open menu made it flash and jump to the bottom of its scroll range.
+struct NativeBrowserMoreMenuContent<TabActions: View>: View, Equatable {
+    let model: NativeBrowserMoreMenuModel
+    let store: SharedAppStore
+    let tabActions: (String) -> TabActions
+    let actions: NativeBrowserMoreMenuActions
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.model == rhs.model }
+    var body: some View {
+        if let id = model.tabID, model.hasPage {
+            ControlGroup {
+                Button("Decrease page scale", systemImage: "minus") { store.adjustPageScale(id, delta: -10) }.disabled(model.scale <= 25)
+                Button("\(model.scale)%") { store.adjustPageScale(id, delta: 0) }.accessibilityLabel("Page scale \(model.scale) percent. Reset to 100 percent")
+                Button("Increase page scale", systemImage: "plus") { store.adjustPageScale(id, delta: 10) }.disabled(model.scale >= 500)
+            }
+            Toggle("Block video autoplay in all tabs", isOn: Binding(get: { model.blockVideoAutoplay }, set: store.setBlockVideoAutoplay))
+            Button("View certificate information", systemImage: "lock.shield") { actions.showCertificate() }
+        }
+        Button("Navigation history", systemImage: "clock.arrow.circlepath") { actions.showHistory() }.accessibilityIdentifier("browser-navigation-history")
+        Button("Downloads", systemImage: "arrow.down.circle") { actions.showDownloads() }
+        if !model.featureChrome {
+            Button(model.controlsHidden ? "Show top controls" : "Hide top controls", systemImage: "rectangle.topthird.inset.filled") { actions.toggleControls() }
+            Button("App navigation", systemImage: "sidebar.left") { actions.showDrawer() }
+            ForEach(model.profiles, id: \.id) { profile in Button("New browser tab · " + profile.name, systemImage: "plus") { actions.openProfileTab(profile.id) } }
+        }
+        if let id = model.tabID { tabActions(id) }
     }
 }

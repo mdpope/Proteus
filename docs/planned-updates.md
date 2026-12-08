@@ -1,6 +1,132 @@
 Unscheduled ideas and known gaps live in [the parking lot](parking-lot.md); they are not part of any release until moved into a plan.
 
-## Nov 30 — in development
+## Dec 7 — Successor planning
+
+The queued Dec 7 design and bug work now also owns all unfinished Dec 2 implementation, platform acceptance, update recovery and rollout. [Dec 7 plan](2026-12-07-release-plan.md) · [Dec 2 carryover](2026-12-07-release-plan.md#carryover-from-dec-2)
+
+## Queued — Instant Messages conversation names
+
+Use the other participant's display name by default in a direct conversation. For groups,
+list a small number of participants and show how many more belong to the group. Let every
+user rename any of their conversation tabs and restore the generated default. Persist the
+rename in the Life database and synchronize it across that user's desktop, web, iPhone and
+iPad clients. Define account-level visibility for custom names before implementing the schema.
+Keep existing titles, memberships, drafts and notification routes intact during migration.
+Include old and mixed-version clients in the acceptance checks. This work follows the iPhone
+Remote Desktop rollout.
+
+## Queued — iOS browser content blocking
+
+Evaluate native WebKit content rules for ads and trackers in Proteus browser tabs, with
+per-site exceptions and a compatible rule import format. 1Blocker's Safari rules are
+scoped to Safari. Its optional in-app filter already works at the network level on iOS.
+Confirm whether 1Blocker offers a supported integration before proposing shared rules.
+
+## Dec 6 — iPhone browser follow-up
+
+The Dec 2 mobile build carries forward the palette, workspace folders, stable menus, photo paste,
+and compact Live Browser controls. The browser fixes make scroll and page-load work cheaper, start
+new tabs at 100%, and make button and edge navigation fall back to the live WebKit list if the
+tab's saved history has no available step. The fallback keeps live visits local. Validate against
+both the saved stack and a live stack without a matching saved step. Physical scrolling and
+frame timing on the reported site require a separate device observation.
+
+Carry forward project Tab Overview previews for iPhone and iPad. A paired desktop can provide
+its cached browser screenshots when the device opens a project. Verify an unopened tab's preview
+and a locally captured preview after unloading, plus the owner's per-device sharing permission.
+
+## Dec 2 — 0.2.51 closed
+
+Dec 2 had a partial rollout. [Closeout](releases/2026-12-02/closeout.md) · [Rollout by target](releases/2026-12-02/rollout.md#final-disposition) · [Combined implementation audit](releases/2026-12-02/implementation.md#combined-plan-audit)
+
+The entries below preserve the original release scope. Outstanding cases are tracked in Dec 7.
+
+Qualify the next Build Mac update with the window restoration and per-boot diagnostics fixes. The corrective package rolled back during navigation preservation. Verify the production-signed owner, tab and draft preservation, Life and paired computers after the next install. [Dec 2 rollout](releases/2026-12-02/rollout.md)
+
+End terminals that block an update, fix Finder attachments in chats, restore the Computer Connections page, improve browser context-menu spacing and icon contrast, and align cards on the Providers page. [Dec 2 release plan](2026-12-02-release-plan.md)
+
+Restore the project tab bar’s scroll position when returning to a workspace and reveal the active tab with the smallest necessary adjustment. [Active tab visibility](2026-12-02-release-plan.md#d02-06--keep-the-active-project-tab-visible-when-returning-to-a-workspace)
+
+Preselect the most recently used project when a system link opens the destination picker. [Incoming link default](2026-12-02-release-plan.md#d02-07--preselect-the-last-project-the-user-worked-in-for-incoming-links)
+
+Drag a top-nav tab into the visible project tab bar as a shortcut to **Move to**. [Drag a tab into a project](2026-12-02-release-plan.md#d02-08--drag-a-top-nav-tab-into-a-project)
+
+Guide Claude setup-token sign-in, distinguish missing credentials from Keychain access errors, and show the active sign-in method. Verify the selected mode and the presence of the exact login Keychain item across app updates. [Claude setup token](2026-12-02-release-plan.md#d02-09--guide-claude-setup-token-sign-in-from-the-provider-card)
+
+Expand or collapse the Other Computers list and each remote computer’s workspaces by clicking anywhere on the corresponding row. [Dec 2 implementation](releases/2026-12-02/implementation.md)
+
+Fix startup audio from embedded pages that lost their visible tab when windows restore or close. Preserve independently saved tabs and verify audio, tab close and restart in native windows. [Browser audio](browser.md#r14--website-notifications-and-tab-audio)
+
+Report malformed legacy log entries across supported SQLite runtimes and keep the migration retryable. Verify rollback, source preservation and shutdown on Linux. [Log migration](logs.md)
+
+Require an authorized Life account on the private internet relay while preserving local pairing and the independent Life toggle. Deployment depends on verifying compatible desktop, web and iOS clients, the site's approved account list, and any separate Life Ask client sharing the relay. [Relay account access](web-remote.md#life-account-admission)
+
+Bundle the blank Website account and Life sign-in fields on fresh iPhone and iPad installations with the Remote Desktop fixes. Verify existing sign-ins preserve their saved issuer. Track the equivalent desktop setup defaults and pairing-link origin separately. [Relay account access](web-remote.md#life-account-admission)
+
+Show the owning computer's live agent sharing state in paired terminal views. [Paired terminals](terminals.md#paired-desktop-terminals)
+
+Open Search Proteus over the live browser. Use native overlays for new menus that overlap the browser. Create requested shell tabs in the chat’s project, workspace or chat and report the verified placement. [Browser overlays](browser.md#october-20--background-control-menus-scale-and-overview) · [Terminal tools](terminals.md)
+
+Keep Claude chats usable when a selected MCP is unavailable and offer browser sign-in for the affected server. [Claude MCP availability and sign-in](2026-12-02-release-plan.md#d02-10--keep-claude-chats-usable-when-a-selected-mcp-needs-sign-in)
+
+Diagnose the Nov 30 Windows packaged acceptance timeout after debugger attachment. [Windows launch acceptance](2026-12-02-release-plan.md#d02-11--diagnose-the-windows-packaged-launch-acceptance-timeout)
+
+Report Claude allowance for the active sign-in and refresh it when the account or sign-in method changes. [Claude allowance](2026-12-02-release-plan.md#d02-12--report-claude-allowance-for-the-active-sign-in)
+
+Verify the Dec 1 Windows source-test corrections against the seven failures retained from the original build. [Windows source tests](2026-12-02-release-plan.md#d02-13--verify-the-dec-1-windows-source-test-corrections)
+
+Document the Windows owner workflow for releasing build workspace grants and verifying both private update directories before staging. [Windows update storage](2026-12-02-release-plan.md#d02-14--release-windows-build-workspace-grants-and-diagnose-blocked-update-storage)
+
+Register the macOS screenshot Share extension on install and update, and verify screenshot delivery on Work Mac. [Send to Proteus](2026-12-02-release-plan.md#d02-15--register-send-to-proteus-for-macos-screenshots-after-install-and-update)
+
+Bring the Instant Messages conversation list, timeline, threads and composer in line with the reviewed design preview. [Instant Messages layout](2026-12-02-release-plan.md#d02-16--bring-instant-messages-in-line-with-the-design-preview)
+
+Complete the Nov 28 global screenshot shortcut and verify selected-area capture directly into the floating tray in packaged desktop builds. [Screenshot shortcut carryover](2026-12-02-release-plan.md#d02-17--capture-a-screen-selection-directly-into-the-screenshots-tray)
+
+Show Instant Messages on the visible New Tab screen, fix the remaining gaps found in 0.2.50, and run the original desktop, web and mobile messaging acceptance cases. [Messaging requirements audit](2026-12-02-release-plan.md#d02-18--show-instant-messages-on-new-tab-and-finish-the-original-messaging-requirements)
+
+Open an existing browser tab’s current URL in a chosen profile from its tab header. [Open tab in profile](2026-12-02-release-plan.md#d02-19--open-the-current-browser-tab-in-a-chosen-profile)
+
+Right-click a page element to preview hiding it, hide it once, or save the rule for the current site and browser profile. Offer Undo and manage saved rules in Content Filtering. [Block this element](2026-12-02-release-plan.md#d02-25--block-a-page-element-with-a-preview)
+
+Capture a preview of an agent-loaded browser tab before the user selects it, and retain it if the page unloads. [Inactive thumbnails](2026-12-02-release-plan.md#d02-26--capture-thumbnails-for-loaded-inactive-agent-tabs)
+
+Remote Desktop can open from New Tab on desktop and mobile. A physical iPhone displayed and
+clicked the Mac desktop, and the updated Proteus toolbar displayed the live stream. The next
+mobile build adds direct typing and a trackpad mode. Hardware acceptance remains open for these
+controls, iPad touch and mouse input, iPad trackpad pinch and scrolling, and switching displays
+on an enrolled multi-monitor host. [Remote Desktop acceptance](2026-12-02-release-plan.md#d02-20--ship-meshcentral-remote-desktop)
+
+The mobile viewer separates two-finger vertical scrolling from three-finger viewport panning
+while zoomed. Cursor following is available in Trackpad mode. Remote horizontal scrolling needs
+a second scroll axis in the viewer and agent protocol. [Remote Desktop controls](remote-desktop-connection.md)
+
+The current macOS MeshAgent captures the main display. A future Mac agent needs to enumerate
+displays, advertise the available choices to MeshCentral, switch capture, and map pointer input
+to the selected display. Verify mixed display scaling and placement on a real multi-monitor Mac.
+The live Mac stream currently uses a temporary GUI-session helper. Integrate that helper with
+the sharing lifecycle and recover from an abruptly disconnected viewer.
+
+The Remote Desktop session endpoint has a separate allowance of 60 attempts per minute. The
+mobile Connect button shows a countdown when the server asks it to wait. Confirm this behavior
+on the deployed Life service. [Remote Desktop acceptance](2026-12-02-release-plan.md#d02-20--ship-meshcentral-remote-desktop)
+
+FedEx sign-in permits the first-party security script observed during page load. Signed-in
+acceptance remains open. [Browser filtering](browser.md#fedex-sign-in)
+
+Require explicit owner approval for an agent to read browser history. Let agents open a Life-authorized Remote Desktop viewer in the initiating chat's project. [History approval](2026-12-02-release-plan.md#d02-27--require-approval-to-read-browsing-history) · [Remote Desktop from a chat](2026-12-02-release-plan.md#d02-28--open-a-shared-remote-desktop-from-a-chat)
+
+Authorize one pinned managed-desktop rollout on Build Mac. Script preservation and recovery, qualify compressed backups, and keep AI update coordinators as the fallback. [Managed updates](2026-12-02-release-plan.md#d02-29--authorize-managed-desktop-updates-once-from-build-mac)
+
+Show the adjacent tab immediately on **Open Link in New Tab** and let the website load there. [Linked-tab loading](2026-12-02-release-plan.md#d02-30--show-a-newly-opened-link-while-its-page-loads)
+
+## Dec 1 — 0.2.50 closed
+
+- **D01-02** adds **Open in project** to a browser link's context menu and reuses the incoming-link workspace/project picker. [Project picker](2026-12-01-release-plan.md#d01-02--open-a-browser-link-in-a-chosen-project)
+- **D01-03** prefixes the hover URL with where the link opens. **Shift+click** opens it in an adjacent foreground tab in the same browser profile. [Link status and shortcut](2026-12-01-release-plan.md#d01-03--show-where-a-link-opens-and-support-shiftclick)
+- **D01-04** captures folder and command approvals at schedule scope, reuses them when the effective access is the same and shows what changed when a run asks again. [Recurring schedule approvals](2026-12-01-release-plan.md#d01-04--remember-schedule-folders-and-command-variations-across-runs)
+
+## Nov 30 — 0.2.49 closed
 
 The desktop performance follow-up covers the recurring tab synchronization pause with 220 dormant project tabs. The acceptance run measures the app renderer, the embedded page and Electron’s main process separately.
 
@@ -19,7 +145,7 @@ The Nov 30 release carries forward N28-01 through N28-08 with their original acc
 - **N30-11** matches iPad and iPhone chat controls to the theme. On iPhone, New Chat opens at Provider and advances through the applicable model options, skipping a configured Level and hiding unsupported Context and Speed details.
 - **N30-12** adds a one-button Claude Code login and fixes the collapsing optional setup-token controls in a source follow-up to the packaged build. Recurring session loss still needs a live check over the affected interval.
 - **N30-13** brings Workspace files to the same workspace, project and other resource menus on iPhone and iPad as on desktop.
-- **N30-14** verifies a physical controller-to-builder source transfer and native package return without GitHub. Build and upgrade chats reuse the owner’s private release storage and saved permission for routine file operations. [Storage instructions and acceptance](2026-11-30-release-plan.md#n30-14--complete-a-controller-to-builder-release-exchange-without-github)
+- **N30-14** remains open for a physical controller-to-builder source transfer and native package return without GitHub. The 0.2.49 owner stages package bytes privately. Routine ticket preparation still needs a path-based helper, and the Windows build encountered a folder prompt. [Storage instructions and acceptance](2026-11-30-release-plan.md#n30-14--complete-a-controller-to-builder-release-exchange-without-github)
 - **N30-15** covers one controller approval for a routine desktop upgrade and controller-side decisions for a hung chat, shell command or tab-history conflict.
 - **N30-16** gives authorized chat agents access to every Proteus setting, resource and action. It includes asking the sharing owner to turn individual features on or off for a named connected computer and reading back the outcome. [Coverage and acceptance](2026-11-30-release-plan.md#n30-16--give-chat-agents-access-to-every-proteus-setting-and-action)
 - **N30-17** restores the last project and selected tab when returning to an open iPad workspace tab. [Reproduction and acceptance](2026-11-30-release-plan.md#n30-17--restore-the-last-project-and-tab-when-returning-to-an-ipad-workspace-tab)
@@ -142,7 +268,7 @@ The operator also approved a trial of a separate Claude setup token on the ownin
 - **N22-53** keeps iPad tab strips still on direct selection and reveals opened tabs at the nearest edge.
 - **N22-54** aligns iPhone and iPad browser tab menus with desktop actions supported by the native browser.
 
-## Nov 17 — 0.2.46 open
+## Nov 17 — 0.2.46 closed
 
 The operator authorized implementation of the [Nov 17 release plan](2026-11-17-release-plan.md)
 after Nov 15 closed at 0.2.45, with packaging after source acceptance and rollout limited to
@@ -426,7 +552,7 @@ attachment reads. N11-37 adds per-tab Incognito sessions with read-only shared-h
 no saved session/site data or tab sync, and disposal on close/exit. Source implementation includes
 local-only menu/overview behavior and relay exclusions; physical installed acceptance is pending.
 
-## Nov 11 / 0.2.45 — open release (renamed from Nov 10)
+## Nov 11 — historical intake for 0.2.45
 
 N11-48 is the active Markdown workbench review: CodeMirror 6 live/source editing, independent
 Scratch views, shared file navigation, contextual workspace/project selectors and richer indexed

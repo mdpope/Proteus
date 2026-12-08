@@ -115,33 +115,54 @@ private struct LifeNewCaptureView: View {
 struct LifeAccountView:View{
     @EnvironmentObject var life:LifeStore
     @Environment(\.dismiss) private var dismiss
-    @State private var origin="https://proteus.example"
+    @State private var origin=""
+    @State private var messagingBusy=false
+    @State private var messagingError:String?
+    @State private var messagingInvitations:[JSON]=[]
+    @State private var messagingGroupInvitations:[JSON]=[]
+    @AppStorage("lifeEnabled") private var lifeEnabled=false
     var body:some View{
         NativeForm {
             Section{
                 Label("Your records, together",systemImage:"heart.text.square").font(.title2.bold())
-                Text("Nutrition, vehicles and evidence connect directly to your website account, even while your computers sleep.").foregroundStyle(.secondary)
+                Text("Nutrition, vehicles and evidence connect directly to your website account, even while your computers sleep.").foregroundStyle(NativeTheme.muted)
             }
-            if life.signedIn{
+            if let website=life.website{
                 Section("Signed in"){
                     Text(life.profile["displayName"].string.isEmpty ? "Life account" : life.profile["displayName"].string)
-                    Text(life.website).font(.caption).foregroundStyle(.secondary)
+                    Text(website).font(.caption).foregroundStyle(NativeTheme.muted)
+                    if life.credential?.relayOnly == true {
+                        Button("Authorize Life records") { Task { await life.signIn(website: website) } }.disabled(life.busy)
+                    }
                     Button("Refresh account"){Task{await life.restore()}}.disabled(life.busy)
                     Button("Sign out",role:.destructive){Task{await life.signOut()}}.disabled(life.busy).accessibilityIdentifier("life-sign-out")
+                }
+                Section("Instant Messages") {
+                    ForEach(messagingInvitations,id:\.self) { invitation in HStack { Text(invitation["displayName"].string);Spacer();Button("Enable and accept") { Task { await acceptInvitation(invitation) } }.disabled(messagingBusy || !life.instantMessagesSettings["available"].bool) } }
+                    ForEach(messagingGroupInvitations,id:\.self) { invitation in HStack { Text(invitation["title"].string+" · "+invitation["creatorName"].string);Spacer();Button("Enable and accept") { Task { await acceptGroupInvitation(invitation) } }.disabled(messagingBusy || !life.instantMessagesSettings["available"].bool) } }
+                    if life.instantMessagesSettings["available"].bool {
+                        Toggle("Enable Instant Messages", isOn: Binding(get:{life.instantMessagesSettings["enabled"].bool},set:{enabled in Task { messagingBusy=true;defer { messagingBusy=false };do { try await life.setInstantMessagesEnabled(enabled);if enabled { lifeEnabled=true } } catch { messagingError=life.display(error) } }})).disabled(messagingBusy)
+                    } else {
+                        Text(life.hasSharedAppAccess ? "Instant Messages is unavailable on this Life service." : "Authorize shared app access in Account & Security to use Instant Messages.").foregroundStyle(NativeTheme.muted)
+                    }
+                    if let messagingError { Text(messagingError).foregroundStyle(.orange) }
                 }
             }else{
                 Section("Website"){
                     TextField("HTTPS website",text:$origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("life-origin")
-                    Button("Sign in securely"){Task{await life.signIn(website:origin)}}.disabled(life.busy).accessibilityIdentifier("life-sign-in")
-                    Text("Complete the website’s passkey or authenticator verification in the system sign-in browser. Proteus never asks for database credentials.").font(.footnote).foregroundStyle(.secondary)
+                    Button("Sign in securely"){Task{await life.signIn(website:origin)}}.disabled(life.busy || origin.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty).accessibilityIdentifier("life-sign-in")
+                    Text("Complete the website’s passkey or authenticator verification in the system sign-in browser. Proteus never asks for database credentials.").font(.footnote).foregroundStyle(NativeTheme.muted)
                 }
             }
             if life.busy{ProgressView("Connecting…")}
             if let error=life.error{Text(error).foregroundStyle(.orange)}
-            if let notice=life.notice{Text(notice).foregroundStyle(.secondary)}
-            Section{Text("Records and drafts stay in memory on this device. Sign-out clears them. Website credentials are saved in this device’s Keychain, independently of computer pairings.").font(.footnote).foregroundStyle(.secondary)}
-        }.background(NativeTheme.background).nativeEditorSurface().navigationTitle("Life account").toolbar{if life.signedIn{ToolbarItem(placement:.cancellationAction){Button("Done"){dismiss()}}}}
+            if let notice=life.notice{Text(notice).foregroundStyle(NativeTheme.muted)}
+            Section{Text("Records and drafts stay in memory on this device. Sign-out clears them. Website credentials are saved in this device’s Keychain, independently of computer pairings.").font(.footnote).foregroundStyle(NativeTheme.muted)}
+        }.background(NativeTheme.background).nativeEditorSurface().navigationTitle("Life account").toolbar{if life.signedIn{ToolbarItem(placement:.cancellationAction){Button("Done"){dismiss()}}}}.onChange(of:life.website){_,website in if website == nil{origin=""}}.task(id:life.accountIdentity){await life.refreshInstantMessagesSettings();await loadInvitations()}
     }
+    private func loadInvitations() async { let account=life.accountIdentity;guard life.signedIn,life.hasSharedAppAccess else{messagingInvitations=[];messagingGroupInvitations=[];return};do { let value=try await life.appRequest("/im/invitations");if account==life.accountIdentity { messagingInvitations=value["items"].array;messagingGroupInvitations=value["groups"].array } } catch { if account==life.accountIdentity { messagingError=life.display(error) } } }
+    private func acceptInvitation(_ invitation:JSON) async { let id=invitation["id"].string;guard !id.isEmpty,id.allSatisfy(\.isNumber) else{return};messagingBusy=true;defer{messagingBusy=false};do { _=try await life.appRequest("/im/friends/"+id+"/accept",method:"POST",body:.object(["enable":.bool(true)]));lifeEnabled=true;await life.refreshInstantMessagesSettings();await loadInvitations() } catch { messagingError=life.display(error) } }
+    private func acceptGroupInvitation(_ invitation:JSON) async { messagingBusy=true;defer{messagingBusy=false};do { let applied=try await life.instantMessageMembership("accept",conversationID:invitation["id"].string,inviteID:invitation["inviteId"].string,enable:true);if applied { lifeEnabled=true };await life.refreshInstantMessagesSettings();await loadInvitations();if !applied { messagingError="The previous action was confirmed. Review the current invitation before trying again." } } catch { messagingError=life.display(error) } }
 }
 private struct LifeActionSheet:Identifiable{let id=UUID();let action:String;var input:[String:JSON]=[:]}
 private struct LifeEvidence:Identifiable{let id:String;let name:String}
@@ -179,7 +200,7 @@ private struct LifePage:View{
             LazyVStack(alignment:.leading,spacing:18){
                 if busy && value == .null { ProgressView().frame(maxWidth: .infinity) }
                 if let failure{LifeCard("Could not refresh"){Text(failure).foregroundStyle(.orange);Button("Retry"){Task{await load()}}}}
-                if value == .null && !busy{Text("Pull down to refresh your records.").foregroundStyle(.secondary)}
+                if value == .null && !busy{Text("Pull down to refresh your records.").foregroundStyle(NativeTheme.muted)}
                 switch section{
                 case .ask,.home,.reminders,.capture:EmptyView()
                 case .overview:overview
@@ -190,7 +211,7 @@ private struct LifePage:View{
                 case .security:security
                 case .connections:connections
                 }
-                if value["readOnly"].bool{Text("This account connection is read-only. Changes are unavailable.").font(.footnote).foregroundStyle(.secondary)}
+                if value["readOnly"].bool{Text("This account connection is read-only. Changes are unavailable.").font(.footnote).foregroundStyle(NativeTheme.muted)}
             }.padding().frame(maxWidth:1100,alignment:.leading).frame(maxWidth:.infinity)
         }.background(NativeTheme.background)
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -207,8 +228,8 @@ private struct LifePage:View{
             .refreshable { await load() }
             .task(id:refreshKey){await load()}
             .onChange(of:section){_,_ in value = .null;query=[:];vehicleID="";captureID="";page=1}
-            .sheet(item:$form){sheet in NavigationStack{LifeForm(action:sheet.action,initial:sheet.input,choices:value){await load()}}}
-            .sheet(item:$evidence){item in NavigationStack{LifeEvidenceView(item:item)}}
+            .nativeSheet(item:$form){sheet in NavigationStack{LifeForm(action:sheet.action,initial:sheet.input,choices:value){await load()}}}
+            .nativeSheet(item:$evidence){item in NavigationStack{LifeEvidenceView(item:item)}}
             .fileImporter(isPresented:$importing,allowedContentTypes:[.data]){result in
                 Task{do{let url=try result.get();guard url.startAccessingSecurityScopedResource() else{throw RemoteError(message:"This file could not be opened.")};defer{url.stopAccessingSecurityScopedResource()}
                     let size=(try url.resourceValues(forKeys:[.fileSizeKey])).fileSize ?? 0;guard size<=20*1024*1024 else{throw RemoteError(message:"Choose a file no larger than 20 MB.")}
@@ -239,7 +260,7 @@ private struct LifePage:View{
         Group{
             LazyVGrid(columns:[GridItem(.adaptive(minimum:130))],spacing:12){ForEach([("vehicles","Vehicles"),("review","To review"),("foods","Foods"),("meals","Meals")],id:\.0){key,label in LifeMetric(label,value:lifeNumber(value["counts"][key]))}}
             LifeCard("Today’s nutrition"){
-                if value["nutrition"] == .null{Text("No meals logged today.").foregroundStyle(.secondary)}else{LifeMacros(value:value["nutrition"])}
+                if value["nutrition"] == .null{Text("No meals logged today.").foregroundStyle(NativeTheme.muted)}else{LifeMacros(value:value["nutrition"])}
             }
             LifeCard("Upcoming maintenance"){taskRows(value["tasks"].array)}
             LifeCard("Recent activity"){auditRows(value["recentAudit"].array)}
@@ -273,35 +294,35 @@ private struct LifePage:View{
                 HStack{writeButton("Log meal","meal.log","nutrition.add",input:["date":.string(Self.day(date))]);writeButton("Add food","food.save","nutrition.add")}
             }
             if nutritionTab=="overview"{
-                LifeCard("Today"){if today["nutrition"] == .null{Text("No meals logged today.").foregroundStyle(.secondary)}else{LifeMacros(value:today["nutrition"])}}
+                LifeCard("Today"){if today["nutrition"] == .null{Text("No meals logged today.").foregroundStyle(NativeTheme.muted)}else{LifeMacros(value:today["nutrition"])}}
                 ForEach(value["periodSummaries"].array,id:\.self){period in LifeCard(period["label"].string){
                     LifeMacros(value:period)
-                    Text("Daily average · \(period["completeDays"].int) complete days").font(.caption).foregroundStyle(.secondary)
+                    Text("Daily average · \(period["completeDays"].int) complete days").font(.caption).foregroundStyle(NativeTheme.muted)
                 }}
             }else if nutritionTab=="averages"{
                 ForEach(value["periodSummaries"].array,id:\.self){period in LifeCard(period["label"].string){
                     LifeMacros(value:period)
-                    Text("Daily average · \(period["completeDays"].int) complete days").font(.caption).foregroundStyle(.secondary)
-                    Text("\(period["loggedDays"].int) logged · \(period["partialDays"].int) partial" + (period["unloggedDays"] == .null ? "" : " · \(period["unloggedDays"].int) unlogged")).font(.caption2).foregroundStyle(.secondary)
-                    if !period["from"].string.isEmpty{Text(period["from"].string+" – "+period["through"].string).font(.caption2).foregroundStyle(.secondary)}
+                    Text("Daily average · \(period["completeDays"].int) complete days").font(.caption).foregroundStyle(NativeTheme.muted)
+                    Text("\(period["loggedDays"].int) logged · \(period["partialDays"].int) partial" + (period["unloggedDays"] == .null ? "" : " · \(period["unloggedDays"].int) unlogged")).font(.caption2).foregroundStyle(NativeTheme.muted)
+                    if !period["from"].string.isEmpty{Text(period["from"].string+" – "+period["through"].string).font(.caption2).foregroundStyle(NativeTheme.muted)}
                 }.accessibilityIdentifier("life-period-"+period["id"].string)}
-                LifeCard("Filtered daily average"){LifeMacros(value:value["averages"]);Text("Averages use complete days in the selected range. Partial and unlogged days are not counted as zero.").font(.caption).foregroundStyle(.secondary)}
-                LifeCard("Monthly history"){ForEach(value["monthly"].array,id:\.self){month in VStack(alignment:.leading){Text(month["month"].string).font(.headline);LifeMacros(value:month);Text("\(month["completeDays"].int) complete days · \(month["entryCount"].int) entries").font(.caption).foregroundStyle(.secondary)};Divider()}}
+                LifeCard("Filtered daily average"){LifeMacros(value:value["averages"]);Text("Averages use complete days in the selected range. Partial and unlogged days are not counted as zero.").font(.caption).foregroundStyle(NativeTheme.muted)}
+                LifeCard("Monthly history"){ForEach(value["monthly"].array,id:\.self){month in VStack(alignment:.leading){Text(month["month"].string).font(.headline);LifeMacros(value:month);Text("\(month["completeDays"].int) complete days · \(month["entryCount"].int) entries").font(.caption).foregroundStyle(NativeTheme.muted)};Divider()}}
             }else if nutritionTab=="days"{
-                ForEach(value["days"].array,id:\.self){day in LifeCard(day["date"].string){LifeMacros(value:day);Text(day["complete"].bool ? "Complete day" : "Partial day").font(.caption).foregroundStyle(.secondary);Text(day["foodNames"].array.map(\.string).joined(separator:", ")).font(.caption);Button("View day"){if let parsed=Self.parseDay(day["date"].string){date=parsed};nutritionTab="day";Task{await load()}}}}
+                ForEach(value["days"].array,id:\.self){day in LifeCard(day["date"].string){LifeMacros(value:day);Text(day["complete"].bool ? "Complete day" : "Partial day").font(.caption).foregroundStyle(NativeTheme.muted);Text(day["foodNames"].array.map(\.string).joined(separator:", ")).font(.caption);Button("View day"){if let parsed=Self.parseDay(day["date"].string){date=parsed};nutritionTab="day";Task{await load()}}}}
             }else if nutritionTab=="day"{
                 ForEach(value["entries"].array,id:\.self){entry in LifeCard(entry["food_name"].string){Text(entry["meal"].string.capitalized+" · "+lifeNumber(entry["qty"])+" "+entry["unit"].string).font(.subheadline);LifeMacros(value:entry,multiplier:lifeDouble(entry["qty"]) ?? 1);if !entry["note"].string.isEmpty{Text(entry["note"].string)};HStack{writeButton("Edit","meal.update","nutrition.edit",input:entry.object);writeButton("Delete","meal.delete","nutrition.edit",input:entry.object)}}}
-                if value["entries"].array.isEmpty{Text("No meals logged for this day.").foregroundStyle(.secondary)}
+                if value["entries"].array.isEmpty{Text("No meals logged for this day.").foregroundStyle(NativeTheme.muted)}
             }else if nutritionTab=="foods"{
-                ForEach(value["foods"].array,id:\.self){food in LifeCard(food["name"].string){Text(food["serving"].string).font(.caption).foregroundStyle(.secondary);LifeMacros(value:food);source(food);writeButton("New version","food.save","nutrition.edit",input:food.object.merging(["food_id":food["id"]]){$1})}}
+                ForEach(value["foods"].array,id:\.self){food in LifeCard(food["name"].string){Text(food["serving"].string).font(.caption).foregroundStyle(NativeTheme.muted);LifeMacros(value:food);source(food);writeButton("New version","food.save","nutrition.edit",input:food.object.merging(["food_id":food["id"]]){$1})}}
             }else{
-                ForEach(value["versions"].array,id:\.self){version in LifeCard("Version "+lifeID(version["id"])){LifeMacros(value:version);source(version);Text(version["created_at"].string).font(.caption).foregroundStyle(.secondary)}}
+                ForEach(value["versions"].array,id:\.self){version in LifeCard("Version "+lifeID(version["id"])){LifeMacros(value:version);source(version);Text(version["created_at"].string).font(.caption).foregroundStyle(NativeTheme.muted)}}
             }
             if nutritionTab != "overview"{HStack{Button("Previous"){page=max(1,page-1);Task{await load()}}.disabled(page==1);Spacer();Text("Page \(page)");Spacer();Button("Next"){page += 1;Task{await load()}}.disabled(!value["hasMore"].bool)}}
         }
     }
     static func parseDay(_ value:String)->Date?{let f=DateFormatter();f.locale=Locale(identifier:"en_US_POSIX");f.dateFormat="yyyy-MM-dd";return f.date(from:value)}
-    @ViewBuilder private func source(_ item:JSON)->some View{Text(lifeBool(item["is_estimate"]) ? "Estimated nutrition" : item["source_type"].string).font(.caption).foregroundStyle(.secondary);if !item["source_note"].string.isEmpty{Text(item["source_note"].string).font(.caption)}}
+    @ViewBuilder private func source(_ item:JSON)->some View{Text(lifeBool(item["is_estimate"]) ? "Estimated nutrition" : item["source_type"].string).font(.caption).foregroundStyle(NativeTheme.muted);if !item["source_note"].string.isEmpty{Text(item["source_note"].string).font(.caption)}}
     private var vehiclePicker:some View{Picker("Vehicle",selection:$vehicleID){Text("All vehicles").tag("");ForEach(value["vehicles"].array,id:\.self){vehicle in Text(vehicle["name"].string).tag(lifeID(vehicle["id"]))}}.onChange(of:vehicleID){_,_ in Task{await load()}}}
     private var garagePages:some View{
         Group{
@@ -318,7 +339,7 @@ private struct LifePage:View{
         var fuelCards:[String:JSON]=[:];for card in fuelValue["vehicleCards"].array{fuelCards[lifeID(card["vehicle"]["id"])]=card}
         return Group{
             LifeCard("Mileage scorecard"){
-                if value["vehicleCards"].array.isEmpty{Text("No vehicles recorded yet.").foregroundStyle(.secondary)}
+                if value["vehicleCards"].array.isEmpty{Text("No vehicles recorded yet.").foregroundStyle(NativeTheme.muted)}
                 ForEach(value["vehicleCards"].array,id:\.self){card in
                     let id=lifeID(card["vehicle"]["id"]),fuel=fuelCards[id]
                     VStack(alignment:.leading,spacing:8){
@@ -349,23 +370,23 @@ private struct LifePage:View{
     }
     @ViewBuilder private func vehicleCard(_ card:JSON)->some View{
         let vehicle=card["vehicle"]
-        Text([lifeNumber(vehicle["year"],missing:""),vehicle["kind"].string,vehicle["fuel_type"].string].filter{!$0.isEmpty}.joined(separator:" · ")).font(.subheadline).foregroundStyle(.secondary)
+        Text([lifeNumber(vehicle["year"],missing:""),vehicle["kind"].string,vehicle["fuel_type"].string].filter{!$0.isEmpty}.joined(separator:" · ")).font(.subheadline).foregroundStyle(NativeTheme.muted)
         HStack{LifeMetric("Services",value:lifeNumber(card["historyCount"]));LifeMetric("Open tasks",value:lifeNumber(card["openTaskCount"]));LifeMetric("MPG",value:lifeNumber(card["report"]["weightedMpg"]))}
-        if card["latestObservation"] != .null{Text("Last odometer: "+lifeNumber(card["latestObservation"]["miles"])+" miles · "+card["latestObservation"]["date"].string).font(.caption).foregroundStyle(.secondary)}
+        if card["latestObservation"] != .null{Text("Last odometer: "+lifeNumber(card["latestObservation"]["miles"])+" miles · "+card["latestObservation"]["date"].string).font(.caption).foregroundStyle(NativeTheme.muted)}
     }
     @ViewBuilder private func taskRows(_ tasks:[JSON])->some View{
-        if tasks.isEmpty{Text("No maintenance tasks.").foregroundStyle(.secondary)}
-        ForEach(tasks,id:\.self){task in HStack{VStack(alignment:.leading){Text(task["title"].string).font(.headline);Text(task["notes"].string).font(.caption);Text([task["due_on"].string,task["due_odometer"] == .null ? "" : lifeNumber(task["due_odometer"])+" miles",task["status"].string].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)};Spacer();if !["completed","done"].contains(task["status"].string){writeButton("Complete","task.complete","garage.edit",input:["id":task["id"]])}}}
+        if tasks.isEmpty{Text("No maintenance tasks.").foregroundStyle(NativeTheme.muted)}
+        ForEach(tasks,id:\.self){task in HStack{VStack(alignment:.leading){Text(task["title"].string).font(.headline);Text(task["notes"].string).font(.caption);Text([task["due_on"].string,task["due_odometer"] == .null ? "" : lifeNumber(task["due_odometer"])+" miles",task["status"].string].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(NativeTheme.muted)};Spacer();if !["completed","done"].contains(task["status"].string){writeButton("Complete","task.complete","garage.edit",input:["id":task["id"]])}}}
     }
     private var fuel:some View{
         Group{
             LifeCard("Fuel & mileage"){vehiclePicker;writeButton("Add fuel receipt","capture.save","garage.add",input:["kind":.string("fuel"),"vehicle_id":.string(vehicleID)])}
             LifeCard("Fuel economy"){
                 HStack{LifeMetric("Weighted MPG",value:lifeNumber(value["report"]["weightedMpg"]));LifeMetric("Eligible miles",value:lifeNumber(value["report"]["eligibleMiles"]));LifeMetric("Eligible gallons",value:lifeNumber(value["report"]["eligibleGallons"]))}
-                Text("Full-tank intervals only. Partial or missing fills remain pending.").font(.caption).foregroundStyle(.secondary)
+                Text("Full-tank intervals only. Partial or missing fills remain pending.").font(.caption).foregroundStyle(NativeTheme.muted)
             }
             LifeCard("Mileage estimates"){
-                Text("Estimated from odometer observations; not exact monthly driving totals.").font(.caption).foregroundStyle(.secondary)
+                Text("Estimated from odometer observations; not exact monthly driving totals.").font(.caption).foregroundStyle(NativeTheme.muted)
                 ForEach(value["report"]["monthlyEstimates"].array,id:\.self){item in LabeledContent(item["month"].string,value:lifeNumber(item["miles"])+" miles")}
                 ForEach(value["report"]["yearlyEstimates"].array,id:\.self){item in LabeledContent(lifeNumber(item["year"]),value:lifeNumber(item["miles"])+" miles")}
             }
@@ -387,7 +408,7 @@ private struct LifePage:View{
                     ForEach(capture["uncertainties"].array,id:\.self){Text($0.string).foregroundStyle(.orange)}
                     HStack{if capture["status"].string != "saved" || capture["kind"].string == "oil_analysis"{writeButton("Edit","capture.save","garage.edit",input:capture.object)};if capture["status"].string != "saved"{writeButton("Accept reviewed record","capture.accept","garage.edit",input:["id":capture["id"],"vehicle_id":capture["vehicle_id"]])}}
                 }
-                if capture["status"].string == "saved" && capture["kind"].string != "oil_analysis"{Text("Accepted records are locked. Add new evidence to record a correction.").font(.caption).foregroundStyle(.secondary)}
+                if capture["status"].string == "saved" && capture["kind"].string != "oil_analysis"{Text("Accepted records are locked. Add new evidence to record a correction.").font(.caption).foregroundStyle(NativeTheme.muted)}
                 LifeCard("Attachments"){
                     attachmentRows(value["attachments"].array)
                     Button(uploading ? "Uploading…" : "Attach original file"){importing=true}.disabled(!allowed("garage.add") || uploading)
@@ -398,14 +419,14 @@ private struct LifePage:View{
             }
         }
     }
-    @ViewBuilder private func attachmentRows(_ items:[JSON])->some View{if items.isEmpty{Text("No attached evidence.").foregroundStyle(.secondary)};ForEach(items,id:\.self){item in Button{evidence=LifeEvidence(id:lifeID(item["id"]),name:item["original_name"].string.isEmpty ? item["name"].string : item["original_name"].string)}label:{Label(item["original_name"].string.isEmpty ? item["name"].string : item["original_name"].string,systemImage:"doc")}}}
+    @ViewBuilder private func attachmentRows(_ items:[JSON])->some View{if items.isEmpty{Text("No attached evidence.").foregroundStyle(NativeTheme.muted)};ForEach(items,id:\.self){item in Button{evidence=LifeEvidence(id:lifeID(item["id"]),name:item["original_name"].string.isEmpty ? item["name"].string : item["original_name"].string)}label:{Label(item["original_name"].string.isEmpty ? item["name"].string : item["original_name"].string,systemImage:"doc")}}}
     @ViewBuilder private func oilCard(_ capture:JSON)->some View{
         let payload=capture["payload"]
         Text(capture["title"].string).font(.headline)
         Text(payload["analysis_status"].string.replacingOccurrences(of:"_",with:" ").capitalized).font(.subheadline)
-        Text([payload["lab"].string,payload["sample_date"].string,payload["report_number"].string].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
+        Text([payload["lab"].string,payload["sample_date"].string,payload["report_number"].string].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(NativeTheme.muted)
         Text(payload["collection_notes"].string);Text(payload["lab_comments"].string)
-        ForEach(payload["measurements"].array,id:\.self){measurement in VStack(alignment:.leading){LabeledContent(measurement["name"].string,value:lifeNumber(measurement["value"])+" "+measurement["unit"].string);Text("Reference: "+lifeNumber(measurement["reference"])+" · Unit avg: "+lifeNumber(measurement["unit_average"])+" · Universal avg: "+lifeNumber(measurement["universal_average"])).font(.caption2).foregroundStyle(.secondary)}}
+        ForEach(payload["measurements"].array,id:\.self){measurement in VStack(alignment:.leading){LabeledContent(measurement["name"].string,value:lifeNumber(measurement["value"])+" "+measurement["unit"].string);Text("Reference: "+lifeNumber(measurement["reference"])+" · Unit avg: "+lifeNumber(measurement["unit_average"])+" · Universal avg: "+lifeNumber(measurement["universal_average"])).font(.caption2).foregroundStyle(NativeTheme.muted)}}
         attachmentRows(capture["attachments"].array)
     }
     @ViewBuilder private func payloadRows(_ payload:JSON)->some View{ForEach(payload.object.keys.sorted(),id:\.self){key in let item=payload[key];if case .array = item{EmptyView()}else if case .object = item{EmptyView()}else{LabeledContent(key.replacingOccurrences(of:"_",with:" ").capitalized,value:lifeNumber(item))}}}
@@ -414,25 +435,25 @@ private struct LifePage:View{
             LifeCard("Account"){
                 Text(value["user"]["name"].string).font(.headline);Text(value["user"]["email"].string)
                 Text(value["user"]["twoFactorEnabled"].bool ? "Authenticator enabled" : "Authenticator not reported enabled").font(.caption)
-                Link("Manage sign-in and recovery on website",destination:URL(string:life.website+"/security")!)
+                if let security=life.websiteURL(path:"/security"){Link("Manage sign-in and recovery on website",destination:security)}
             }
             LifeCard("Members"){ForEach(value["members"].array,id:\.self){member in LabeledContent(member["name"].string,value:member["role"].string)}}
-            LifeCard("Passkeys"){ForEach(value["passkeys"].array,id:\.self){key in VStack(alignment:.leading){Text(key["name"].string);Text("Last used: "+key["last_used_at"].string).font(.caption).foregroundStyle(.secondary)}}}
+            LifeCard("Passkeys"){ForEach(value["passkeys"].array,id:\.self){key in VStack(alignment:.leading){Text(key["name"].string);Text("Last used: "+key["last_used_at"].string).font(.caption).foregroundStyle(NativeTheme.muted)}}}
             LifeCard("Audit history"){auditRows(value["audit"].array)}
         }
     }
     private var connections:some View{
         Group{
             LifeCard("Connections"){
-                Text("These integrations belong to your website account. Desktop AI providers and pairings remain separate.").foregroundStyle(.secondary)
-                Link("Manage connections on website",destination:URL(string:life.website+"/connections")!)
+                Text("These integrations belong to your website account. Desktop AI providers and pairings remain separate.").foregroundStyle(NativeTheme.muted)
+                if let connections=life.websiteURL(path:"/connections"){Link("Manage connections on website",destination:connections)}
             }
-            LifeCard("Access tokens"){ForEach(value["tokens"].array,id:\.self){token in VStack(alignment:.leading,spacing:4){Text(token["name"].string).font(.headline);Text(token["scopes"].array.map(\.string).joined(separator:", ")).font(.caption);Text(lifeBool(token["revoked"]) ? "Revoked" : "Expires "+token["expires_at"].string).font(.caption).foregroundStyle(.secondary)}}}
+            LifeCard("Access tokens"){ForEach(value["tokens"].array,id:\.self){token in VStack(alignment:.leading,spacing:4){Text(token["name"].string).font(.headline);Text(token["scopes"].array.map(\.string).joined(separator:", ")).font(.caption);Text(lifeBool(token["revoked"]) ? "Revoked" : "Expires "+token["expires_at"].string).font(.caption).foregroundStyle(NativeTheme.muted)}}}
             LifeCard("Connected clients"){ForEach(value["clients"].array,id:\.self){client in LabeledContent(client["name"].string,value:lifeBool(client["revoked"]) ? "Revoked" : "Authorized")}}
-            Text("Security-sensitive revocation requires verification on the website.").font(.footnote).foregroundStyle(.secondary)
+            Text("Security-sensitive revocation requires verification on the website.").font(.footnote).foregroundStyle(NativeTheme.muted)
         }
     }
-    @ViewBuilder private func auditRows(_ rows:[JSON])->some View{if rows.isEmpty{Text("No recent activity.").foregroundStyle(.secondary)};ForEach(rows,id:\.self){row in VStack(alignment:.leading){Text(row["action"].string.replacingOccurrences(of:"_",with:" "));Text(row["created_at"].string).font(.caption).foregroundStyle(.secondary)}}}
+    @ViewBuilder private func auditRows(_ rows:[JSON])->some View{if rows.isEmpty{Text("No recent activity.").foregroundStyle(NativeTheme.muted)};ForEach(rows,id:\.self){row in VStack(alignment:.leading){Text(row["action"].string.replacingOccurrences(of:"_",with:" "));Text(row["created_at"].string).font(.caption).foregroundStyle(NativeTheme.muted)}}}
 }
 
 struct LifeCard<Content:View>:View{
@@ -440,7 +461,7 @@ struct LifeCard<Content:View>:View{
     init(_ title:String,@ViewBuilder content:@escaping()->Content){self.title=title;self.content=content}
     var body:some View{VStack(alignment:.leading,spacing:12){if !title.isEmpty{Text(title).font(.headline)};content()}.frame(maxWidth:.infinity,alignment:.leading).padding(18).background(NativeTheme.surface,in:RoundedRectangle(cornerRadius:20))}
 }
-struct LifeMetric:View{let title:String;let value:String;init(_ title:String,value:String){self.title=title;self.value=value};var body:some View{VStack(alignment:.leading,spacing:4){Text(value).font(.title2.bold()).monospacedDigit();Text(title).font(.caption).foregroundStyle(.secondary)}.frame(maxWidth:.infinity,alignment:.leading).padding(10)}}
+struct LifeMetric:View{let title:String;let value:String;init(_ title:String,value:String){self.title=title;self.value=value};var body:some View{VStack(alignment:.leading,spacing:4){Text(value).font(.title2.bold()).monospacedDigit();Text(title).font(.caption).foregroundStyle(NativeTheme.muted)}.frame(maxWidth:.infinity,alignment:.leading).padding(10)}}
 struct LifeMacros:View{let value:JSON;var multiplier:Double=1;var body:some View{LazyVGrid(columns:[GridItem(.adaptive(minimum:130))],alignment:.leading){ForEach([("calories","Calories"),("protein","Protein, g"),("carbs","Carbs, g"),("fat","Fat, g")],id:\.0){key,label in LifeMetric(label,value:lifeDouble(value[key]).map{($0*multiplier).formatted(.number.precision(.fractionLength(0...1)))} ?? "—")}}}}
 func lifeBool(_ value:JSON)->Bool{value.bool || value == .number(1) || value == .string("1")}
 func lifeDouble(_ value:JSON)->Double?{if case .number(let n)=value,n.isFinite{return n};if let n=Double(value.string),n.isFinite{return n};return nil}
@@ -463,7 +484,7 @@ private struct LifeEvidenceView:View{
             else if let data{
                 if Self.raster(data),let image=UIImage(data:data){BackdropImagePreview(image:image,imageLabel:"Evidence image preview"){dismiss()}}
                 else if data.starts(with:Data("%PDF-".utf8)){LifePDF(data:data)}
-                else{ContentUnavailableView("Preview unavailable",systemImage:"doc",description:Text("This file type can be downloaded from the website. HTML and executable previews are disabled."));Link("Open evidence on website",destination:URL(string:life.website+"/attachments/"+item.id)!)}
+                else{ContentUnavailableView("Preview unavailable",systemImage:"doc",description:Text("This file type can be downloaded from the website. HTML and executable previews are disabled."));if let attachment=life.websiteURL(path:"/attachments/"+item.id){Link("Open evidence on website",destination:attachment)}}
             }else{ProgressView("Loading evidence…")}
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(NativeTheme.background).nativeEditorSurface().navigationTitle(item.name).navigationBarTitleDisplayMode(.inline).toolbar{ToolbarItem(placement:.cancellationAction){Button("Done"){dismiss()}}}
             .task{do{let result=try await life.evidence(item.id);data=result.0;mime=result.1}catch{failure=life.display(error)}}

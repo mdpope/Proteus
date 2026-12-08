@@ -155,7 +155,8 @@ try {
     let targets=0;
     const bind=value=>{
       if(!value||typeof value!=='object')return;
-      if(value.TestBundlePath){targets++;value.EnvironmentVariables={...value.EnvironmentVariables,PROTEUS_TEST_HTTP_ORIGIN:env.TEST_RUNNER_PROTEUS_TEST_HTTP_ORIGIN,PROTEUS_TEST_RELAY_ORIGIN:env.TEST_RUNNER_PROTEUS_TEST_RELAY_ORIGIN};}
+      if(value.TestBundlePath){targets++;value.EnvironmentVariables={...value.EnvironmentVariables,PROTEUS_TEST_HTTP_ORIGIN:env.TEST_RUNNER_PROTEUS_TEST_HTTP_ORIGIN,PROTEUS_TEST_RELAY_ORIGIN:env.TEST_RUNNER_PROTEUS_TEST_RELAY_ORIGIN};
+        for(const name of ['PROTEUS_LIVE_SIMULATOR_BUNDLE','PROTEUS_LIVE_REMOTE_DESKTOP_NAME'])if(env[name])value.EnvironmentVariables[name]=env[name];}
       for(const item of Object.values(value))if(item&&typeof item==='object')bind(item);
     };
     bind(configuration);if(!targets)throw Error('No native test targets were found.');

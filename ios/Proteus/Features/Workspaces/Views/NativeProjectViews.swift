@@ -104,13 +104,13 @@ struct NativeProjectsView: View {
         NativeList {
             Section {
                 HStack { Text("Projects").font(.title2.bold()); Spacer(); Button("New project", systemImage: "plus") { edit(.null) }.labelStyle(.iconOnly).accessibilityIdentifier("new-project") }
-                Text("Projects organize chats and tabs in this workspace.").font(.caption).foregroundStyle(.secondary)
+                Text("Projects organize chats and tabs in this workspace.").font(.caption).foregroundStyle(NativeTheme.muted)
                 if !store.connected { Text("Offline · cached projects").font(.caption).foregroundStyle(.orange) }
                 if !failure.isEmpty { Text(failure).foregroundStyle(.orange) }
             }
             ForEach(rows, id: \.self) { project in
                 HStack {
-                    Button { onOpen(project["id"].string) } label: { Label { VStack(alignment: .leading, spacing: 5) { Text(project["name"].string).font(.headline); if project["id"].string == defaultID { Text("Default project").font(.caption).foregroundStyle(.secondary) } } } icon: { Image(systemName: "folder").foregroundStyle(NativeTheme.accent) } }.buttonStyle(.plain).accessibilityIdentifier("project-open-" + project["id"].string)
+                    Button { onOpen(project["id"].string) } label: { Label { VStack(alignment: .leading, spacing: 5) { Text(project["name"].string).font(.headline); if project["id"].string == defaultID { Text("Default project").font(.caption).foregroundStyle(NativeTheme.muted) } } } icon: { Image(systemName: "folder").foregroundStyle(NativeTheme.accent) } }.buttonStyle(.plain).accessibilityIdentifier("project-open-" + project["id"].string)
                     Spacer()
                     Menu {
                         Button("Rename", systemImage: "pencil") { edit(project) }
@@ -123,7 +123,7 @@ struct NativeProjectsView: View {
                 }.padding(.vertical, 8)
             }
         }.disabled(busy)
-            .sheet(isPresented: $showEditor) {
+            .nativeSheet(isPresented: $showEditor) {
                 NavigationStack {
                     NativeForm {
                         TextField("Project name", text: $name)
@@ -183,6 +183,49 @@ struct NativeProjectsView: View {
     }
 }
 
+/// The folders registered in a computer's source library. iOS adds folders to workspaces and chats only from these,
+/// matching the desktop rule: registration happens on the computer, and each workspace or chat then chooses its own access.
+@MainActor enum NativeLibraryFolders {
+    static func registered(_ store: RemoteStore) -> [String] {
+        store.stateValue("workspaceProjects")["sourceLibrary"].array
+            .filter { $0["removedAt"].string.isEmpty }
+            .map { $0["path"].string }.filter { !$0.isEmpty }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+    /// A registered folder or an absolute path inside one. Relative or dot components never qualify.
+    static func permits(_ path: String, in library: [String]) -> Bool {
+        let value = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.hasPrefix("/"), !value.split(separator: "/", omittingEmptySubsequences: true).contains(where: { $0 == ".." || $0 == "." }) else { return false }
+        let trimmed = value.count > 1 && value.hasSuffix("/") ? String(value.dropLast()) : value
+        return library.contains { root in
+            let base = root.count > 1 && root.hasSuffix("/") ? String(root.dropLast()) : root
+            return trimmed == base || trimmed.hasPrefix(base + "/")
+        }
+    }
+}
+/// Choose a registered source-library folder, or type a folder inside one. Never accepts a path outside the library.
+struct NativeLibraryFolderField: View {
+    @Environment(RemoteStore.self) private var store
+    @Binding var path: String
+    var excluding: [String] = []
+    var body: some View {
+        let library = NativeLibraryFolders.registered(store)
+        if library.isEmpty {
+            Text("No folders are registered in \(store.displayName)’s source library yet. Register a folder under Engine Room → Source library first.").font(.caption).foregroundStyle(NativeTheme.muted)
+        } else {
+            NativeStableMenu(key: library.joined(separator: "|") + "#" + excluding.joined(separator: "|")) {
+                ForEach(library.filter { !excluding.contains($0) }, id: \.self) { folder in Button(folder, systemImage: "folder") { path = folder } }
+            } label: { Label("Choose from source library", systemImage: "books.vertical") }
+                .accessibilityIdentifier("library-folder-menu")
+            TextField("Folder path on \(store.displayName)", text: $path).font(.caption.monospaced()).autocorrectionDisabled().textInputAutocapitalization(.never)
+                .accessibilityIdentifier("library-folder-path")
+            if !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !NativeLibraryFolders.permits(path, in: library) {
+                Text("This folder is not in the source library. Choose a registered folder, or a folder inside one.").font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+    var isAllowed: Bool { NativeLibraryFolders.permits(path, in: NativeLibraryFolders.registered(store)) }
+}
 struct NativeSourceLibraryView: View {
     @Environment(RemoteStore.self) var store
     @State private var path = ""
@@ -192,7 +235,7 @@ struct NativeSourceLibraryView: View {
     var body: some View {
         NativeList {
             Section("Source library · " + store.displayName) {
-                Text("Register folders on this computer, then choose how their sources load in each workspace’s Configuration. Registration grants no folder access.").font(.caption).foregroundStyle(.secondary)
+                Text("Register folders on this computer, then choose how their sources load in each workspace’s Configuration. Registration grants no folder access.").font(.caption).foregroundStyle(NativeTheme.muted)
                 if !store.connected { Text("Offline · cached sources").foregroundStyle(.orange) }
                 if !failure.isEmpty { Text(failure).foregroundStyle(.orange) }
                 if store.stateValue("capabilities").array.contains(.string("source-library.v1")) {
@@ -203,8 +246,8 @@ struct NativeSourceLibraryView: View {
             ForEach(sources, id: \.self) { source in
                 Section {
                     Label(source["path"].string, systemImage: "folder").font(.callout).textSelection(.enabled)
-                    Text("\(source["entryIds"].array.count) sources" + (source["available"].bool ? "" : " · unavailable")).font(.caption).foregroundStyle(.secondary)
-                    if !source["scan"]["status"].string.isEmpty { Text(source["scan"]["status"].string.capitalized + " · \(source["scan"]["scannedFolders"].int) folders scanned").font(.caption).foregroundStyle(.secondary) }
+                    Text("\(source["entryIds"].array.count) sources" + (source["available"].bool ? "" : " · unavailable")).font(.caption).foregroundStyle(NativeTheme.muted)
+                    if !source["scan"]["status"].string.isEmpty { Text(source["scan"]["status"].string.capitalized + " · \(source["scan"]["scannedFolders"].int) folders scanned").font(.caption).foregroundStyle(NativeTheme.muted) }
                     ForEach(source["scan"]["errors"].array, id: \.self) { issue in Text(issue["message"].string).font(.caption).foregroundStyle(.orange) }
                     HStack { Button("Rescan", systemImage: "arrow.clockwise") { mutate(["action": .string("refresh"), "id": source["id"]]) }; Spacer(); Button("Unregister", role: .destructive) { mutate(["action": .string("remove"), "id": source["id"]]) } }.disabled(!store.connected || busy)
                 }
@@ -229,7 +272,7 @@ struct NativeWorkspaceTree: View {
         VStack(spacing: 8) {
             HStack {
                 if let onBrowse { Button(action: onBrowse) { Label("Workspaces", systemImage: "square.grid.2x2").frame(minHeight: 44) } }
-                else { Text("Workspaces").font(.caption).foregroundStyle(.secondary) }
+                else { Text("Workspaces").font(.caption).foregroundStyle(NativeTheme.muted) }
                 Spacer()
                 Button { shared.sidebarWorkspaces.removeAll(); shared.sidebarProjects.removeAll(); limits.removeAll(); shared.sidebarOtherComputers = false } label: { NativeSidebarIcon(kind: "collapse").frame(width: 44, height: 44) }.accessibilityLabel("Collapse all workspaces")
             }.padding(.horizontal, 8)
@@ -240,7 +283,7 @@ struct NativeWorkspaceTree: View {
                 Button { shared.sidebarOtherComputers.toggle() } label: { HStack { Text("Other Computers"); Spacer(); Image(systemName: shared.sidebarOtherComputers ? "chevron.down" : "chevron.right") }.font(.subheadline).padding(8) }.accessibilityIdentifier("other-computers-expander")
                 if shared.sidebarOtherComputers {
                     ForEach(destinations.destinations.filter { $0.id != destinations.selectedID }) { computer in
-                        Text(computer.label).font(.caption).foregroundStyle(.secondary)
+                        Text(computer.label).font(.caption).foregroundStyle(NativeTheme.muted)
                         ForEach(workspaces.filter { $0.hostID == computer.id }) { workspace in workspaceRow(workspace) }
                     }
                 }
@@ -256,8 +299,8 @@ struct NativeWorkspaceTree: View {
                             NativeSidebarIcon(kind: "workspace")
                             Text(workspace.profile["name"].string).font(.system(size: 14, weight: .medium)).lineLimit(2)
                             Spacer(minLength: 2)
-                            if !remote.connected { Text("Offline").font(.caption2).foregroundStyle(.secondary) }
-                            else { Text(String(remote.projectCatalog.projects(in: workspace.workspaceID).count)).font(.caption2).foregroundStyle(.secondary) }
+                            if !remote.connected { Text("Offline").font(.caption2).foregroundStyle(NativeTheme.muted) }
+                            else { Text(String(remote.projectCatalog.projects(in: workspace.workspaceID).count)).font(.caption2).foregroundStyle(NativeTheme.muted) }
                         }.frame(minHeight: 40).contentShape(Rectangle())
                     }.accessibilityIdentifier("workspace-tree-open-" + workspace.id)
                     Button { if !shared.sidebarWorkspaces.insert(workspace.id).inserted { shared.sidebarWorkspaces.remove(workspace.id) } } label: {
@@ -304,7 +347,7 @@ struct NativeWorkspaceTree: View {
                         HStack(alignment: .top, spacing: 7) { resourceIcon(item, selected: picked).frame(width: 16); Text(item["title"].string + (item["hidden"].bool ? " · Hidden" : "")).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading); TimelineView(.periodic(from: .now, by: 60)) { timeline in Text(age(item, now: timeline.date)).foregroundStyle(picked ? NativeSidebarStyle.selectedInk : NativeSidebarStyle.muted).font(.system(size: 10)).fixedSize() } }.font(.caption).padding(.leading, NativeDesignPreview.enabled ? 18 : 10).padding(.trailing, 10).padding(.vertical, 8).foregroundStyle(picked ? NativeSidebarStyle.selectedInk : NativeSidebarStyle.ink).background(picked ? NativeSidebarStyle.selected : .clear, in: RoundedRectangle(cornerRadius: 7)).overlay(alignment: .leading) { if picked { Capsule().fill(NativeTheme.accent).frame(width: 3).padding(.vertical, 5) } }
                     }.disabled(item["hidden"].bool && !remote.connected).accessibilityIdentifier("project-recent-" + item["id"].string).accessibilityValue(picked ? "Active" : "Inactive").accessibilityAddTraits(picked ? .isSelected : [])
                 }
-                if items.isEmpty { Text(remote.connected ? "No recent items" : "Offline · no cached items").font(.caption).foregroundStyle(.secondary).padding(8) }
+                if items.isEmpty { Text(remote.connected ? "No recent items" : "Offline · no cached items").font(.caption).foregroundStyle(NativeTheme.muted).padding(8) }
                 if items.count > (limits[key] ?? 7) { Button("More") { limits[key] = (limits[key] ?? 7) + 4 }.font(.caption).padding(8) }
             }
         }.background(selected && shared.sidebarProjects.contains(key) ? NativeSidebarStyle.button : .clear, in: RoundedRectangle(cornerRadius: 10))

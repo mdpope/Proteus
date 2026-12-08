@@ -158,12 +158,14 @@ function updateOverlay(action='update'){
 export function attentionItems(){return [...ui.chats().map(chat=>({id:'chat:'+chat.hostId+':'+(chat.chatId||chat.id),kind:'chat',title:chat.title,at:chat.updatedAt,chat})),...(ui.state.data?.attention||[])].sort((a,b)=>Date.parse(b.at||0)-Date.parse(a.at||0));}
 async function act(item,action){
  if(item.kind==='notification'){
+  if(action==='open'&&item.destination?.kind==='instant-message'&&item.destination.accountId!==ui.state.data.life?.identity?.accountId)throw Error('Sign in to the Life account that received this message.');
   if(item.shared)await ui.api('/api/app',{path:'/notifications/'+item.accountRecordId,method:'PATCH',body:{read:true},identity:item.identity});
   else await ui.api('/api/notifications',{action:'read',id:item.notificationId});
   if(!item.shared)await ui.refresh(true);
   if(action==='open'){
    if(item.destination?.kind==='chat'&&item.destination.accountId!==ui.state.data.life?.identity?.accountId)throw Error('Sign in to the Life account that received this notification.');
-   if(item.destination&&item.destination.kind!=='chat')await ui.openLifeDestination(item.destination);
+   if(item.destination?.kind==='instant-message')window.dispatchEvent(new CustomEvent('proteus-im-open',{detail:item.destination}));
+   else if(item.destination&&item.destination.kind!=='chat')await ui.openLifeDestination(item.destination);
    else {
     const chatId=item.destination?.chatId||item.chatId,hostId=item.destination?.hostId||item.hostId;
     if(chatId)await ui.openChat({local:!hostId||hostId===ui.state.data.hostId,hostId,id:chatId,chatId,title:item.title});

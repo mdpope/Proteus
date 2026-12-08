@@ -236,7 +236,7 @@ export class WorkspaceProjects {
     }).map(({id,name})=>({id,name}))}));
     return {...value,enabled:true,label:this.marker?.label||'',sourceLibrary,sourceEntries:this.sourceEntries(value),workspaces:config.workspaces.map(workspace=>({...workspace,defaultProjectId:value.defaultProjectIds[workspace.id]})),memberships:Object.fromEntries((engine?.listRuns()||[]).map(run=>[run.id,this.membership(run,value)]))};
   }
-  projects(value,engine){
+  projects(value,engine,{preview=false,agentReceipt}={}){
     // A retry after a lost renderer acknowledgement resumes the same committed
     // reassignment. A different stale review still fails the normal revision check.
     if(value.action==='move-project'){const moves=this.read().projectMoves?.[value.projectId]||[];if(moves.some(move=>move.expectedRevision===value.expectedRevision&&move.to===value.workspaceId)){this.reconcileProjectMoves(engine);return this.get(engine);}}
@@ -295,6 +295,12 @@ export class WorkspaceProjects {
         catalog.projects=catalog.projects.filter(item=>item!==project);
       }
       else throw new Error('Unknown project action.');
+    }
+    if(preview)return catalog;
+    if(agentReceipt){
+      catalog.agentProjectChanges??={};
+      const {key,signature}=agentReceipt;
+      catalog.agentProjectChanges[key]={signature};
     }
     this.write(catalog);this.reconcileProjectMoves(engine);return this.get(engine);
   }

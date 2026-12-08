@@ -12,6 +12,12 @@ Possible follow-ups include serializing sessions that share one Claude Code logi
 
 ## Desktop
 
+- **Remote Desktop video is choppy.** Reported Dec 7 across the operator's tested devices, including a successful authenticated desktop preview session to Windows. Profile time to first frame, update cadence and input latency on the same workload across hosts. Check how capture, relay and viewer rendering contribute before choosing changes for a future update.
+- **Linux chat header duplicates Agents after a host disconnect.** Reported Dec 7 on Proteus
+  0.2.51 while viewing a remote chat. When the connection to the chat's owning computer drops,
+  repeated **Agents 1** buttons fill the header and overlap the chat-size controls. Reproduce
+  with a remote chat that has an agent, then verify that repeated disconnects and reconnects
+  preserve a single Agents control and leave the other header controls usable.
 - **Event-stream fallback capacity.** N11-68 schedules and implements a same-origin SharedWorker
   stream for ordinary windows; signed Mac six-window acceptance passes. Unsupported/failed workers
   still fall back to direct streams, which can hit the per-origin connection limit. Further fallback

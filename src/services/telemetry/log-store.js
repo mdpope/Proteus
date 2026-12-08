@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export const logLimits = Object.freeze({ entries: 2000, bytes: 64 * 1024 * 1024, entryBytes: 256 * 1024 });
+const legacyFields = ['id', 'createdAt', 'level', 'event'];
 // This store is used only by log-worker.js. Deleted pages are reused; periodic
 // incremental vacuum/checkpoint also releases unused pages and bounds the WAL.
 export class LogStore {
@@ -32,7 +33,13 @@ export class LogStore {
           catch (error) { if (error.code !== 'EEXIST') throw error; }
         }
         this.transaction(() => {
-          for (const item of items.slice(-logLimits.entries)) this.insert({ ...item, summary: String(item.message || item.event || '').split('\n')[0].slice(0,240), legacy: true });
+          const firstRetained = Math.max(0, items.length - logLimits.entries);
+          for (const [index, item] of items.entries()) {
+            if (!legacyFields.every(field => typeof item?.[field] === 'string' && item[field].length > 0))
+              throw new Error(`Saved activity log entry ${index + 1} is invalid. The original file was preserved.`);
+            if (index >= firstRetained)
+              this.insert({ ...item, summary: String(item.message || item.event).split('\n')[0].slice(0,240), legacy: true });
+          }
           this.rotate();
           this.db.prepare("INSERT INTO metadata VALUES('legacy-import','1')").run();
         });
@@ -50,7 +57,7 @@ export class LogStore {
     const payload = JSON.stringify(item);
     if (Buffer.byteLength(payload) > logLimits.entryBytes) throw new Error('Log entry exceeds its diagnostic limit.');
     const context = JSON.stringify(Object.fromEntries(['hostId','chatId','scheduleId','source','truncated','legacy'].filter(key => item[key] !== undefined).map(key => [key,item[key]])));
-    this.db.prepare('INSERT OR IGNORE INTO logs(id,created_at,level,event,summary,context,payload,bytes) VALUES(?,?,?,?,?,?,?,?)')
+    this.db.prepare('INSERT INTO logs(id,created_at,level,event,summary,context,payload,bytes) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
       .run(item.id,item.createdAt,item.level,item.event,item.summary || item.event,context,payload,Buffer.byteLength(payload));
   }
   rotate() {

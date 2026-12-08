@@ -71,3 +71,31 @@ test('combined resources attribute private process usage once, retain unloaded t
  const rows=resourceRows({tabs:[{id:'a',title:'Alpha',loaded:true,pid:2},{id:'b',title:'Beta',loaded:true,pid:3,sharedProcess:true},{id:'c',title:'Gamma',loaded:true,pid:3},{id:'d',title:'Delta',loaded:false}],processes:[{pid:1,name:'App',cpuPercent:3,memoryBytes:10},{pid:2,name:'Renderer',cpuPercent:5,memoryBytes:20},{pid:3,name:'Shared renderer',cpuPercent:7,memoryBytes:30}]});
  assert.deepEqual(rows.map(r=>r.kind),['system','system','loaded','loaded','loaded','unloaded']);assert.equal(rows.filter(r=>r.cpuPercent===5).length,1);assert.equal(rows.filter(r=>r.cpuPercent===7).length,1);assert.equal(rows.find(r=>r.id==='b').sharedMetric,true);assert.equal(filterResourceRows(rows,{system:false,loaded:false,query:'delt'}).length,1);
 });
+test('an enabled chat continues once allowance is back even when no wait was ever armed (Dec 4 regression)',async t=>{
+ // The failure arrived while the usage read was unavailable, so no wait was armed. After
+ // the reset the recheck loop must continue the chat instead of waiting for a blocked window.
+ const f=fixture(t);f.quota({available:false});await f.command({action:'allowance-auto',enabled:true});
+ assert.equal(f.run.allowanceContinuation.pending.source,'fallback','no evidence at all still schedules an hourly retry');
+ f.advance(60000);f.quota({available:true,windows:[{id:'five_hour',remainingPercent:100}]});
+ await f.engine.allowance.tick();await Promise.all(f.engine.allowance.inflight.values());assert.equal(f.run.allowanceContinuation.pending.source,'fallback','fallback rechecks are spaced five minutes apart');
+ f.advance(240000);await f.engine.allowance.tick();await Promise.all(f.engine.allowance.inflight.values());
+ assert.equal(f.run.allowanceContinuation.pending.source,'available','returned allowance is noticed well before the hourly retry');
+ await f.engine.allowance.tick();
+ assert.equal(f.run.status,'queued');assert.equal(f.run.events.filter(e=>e.data?.delivery?.id===f.run.allowanceContinuation.pending.id).length,1);
+});
+test('the reset reported with the failure schedules continuation when the usage read is unavailable',async t=>{
+ const f=fixture(t),reset=new Date(start+3600000).toISOString();
+ f.run.events.at(-1).data.failure.resetAt=reset;f.quota({available:false});
+ await f.command({action:'allowance-auto',enabled:true});
+ const pending=f.run.allowanceContinuation.pending;assert.equal(pending.source,'failure');assert.equal(pending.resetAt,reset);
+ f.advance(1800000);await f.engine.allowance.tick();assert.equal(f.run.status,'failed','never before the provider reset');
+ f.advance(1806000);await f.engine.allowance.tick();assert.equal(f.run.status,'queued','the continued turn is the allowance check when usage stays unavailable');
+});
+test('a rejected window counts as exhausted even when its utilization is below 100%',()=>{
+ const run={schedule:{provider:'claude',model:'opus'}};
+ const quota={available:true,windows:[{id:'five_hour',remainingPercent:3,status:'rejected',resetAt:new Date(start+60000).toISOString()}]};
+ assert.equal(allowanceReset(run,quota,start).resetAt,quota.windows[0].resetAt);
+});
+test('a one-shot request never guesses an hourly retry',async t=>{
+ const f=fixture(t);f.quota({available:false});await assert.rejects(f.command({action:'allowance-arm'}),/unavailable/);assert.equal(f.run.allowanceContinuation.pending,undefined);
+});

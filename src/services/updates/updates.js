@@ -13,6 +13,7 @@ import {createRequire} from 'node:module';
 import {spawn} from 'node:child_process';
 import {atomicJSON} from '../../shared/files.js';
 import {packageOperation} from './update-package-worker.js';
+import {ManagedUpdates} from './managed-updates.js';
 const require=createRequire(import.meta.url);
 const {inspectPackage,compatible,spaceBudget,readJob,writeJob,digest,recoveryPolicy}=require('../../../desktop/updates/update-package.cjs');
 const {helperEnvironment}=require('../../../desktop/updates/helper-environment.cjs');
@@ -42,12 +43,13 @@ export function pendingUpdate(home,installation){
 }
 const processAlive=pid=>{if(!Number.isSafeInteger(pid)||pid<1)return false;try{process.kill(pid,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}};
 export class Updates {
- constructor(service,{installation,browserHome,packaged=false,freshHome=false,quit=()=>{},blockers=()=>[],inspect=inspectPackage,test,launchHelper,platform=process.platform}={}){
-  Object.assign(this,{service,installation,browserHome,packaged,quit,blockers,inspect,test,launchHelper,platform});
+ constructor(service,{installation,browserHome,packaged=false,freshHome=false,quit=()=>{},blockers=()=>[],endTerminals,inspect=inspectPackage,test,launchHelper,platform=process.platform}={}){
+  Object.assign(this,{service,installation,browserHome,packaged,quit,blockers,endTerminals,inspect,test,launchHelper,platform});
   this.releaseClient=service.releaseClient||new DesktopReleaseFeed();
   this.ownerHome=fs.realpathSync(service.home);if(installation)this.installation=fs.realpathSync(installation);if(browserHome&&fs.existsSync(browserHome))this.browserHome=fs.realpathSync(browserHome);
   this.root=path.join(path.dirname(this.ownerHome),'Proteus Updates',digest(this.ownerHome+'\0'+(this.installation||'source')).slice(0,24));this.pointer=path.join(this.root,'current.json');this.policyFile=path.join(this.root,'recovery-policy.json');
   this.sessionId=randomUUID();this.busy=false;
+  if(packaged)this.managed=new ManagedUpdates(this);
   if(freshHome&&packaged&&platform==='win32')try{
    require('../../../desktop/updates/windows-installation.cjs').verifyRegistration(this.installation,this.inspect(this.installation).version);
    initializeFreshRecovery(this.policyFile,{home:this.ownerHome,installation:this.installation});
@@ -111,14 +113,21 @@ export class Updates {
  status(){
   let job,resolution,recoveryCleanup;try{job=this.job();if(job?.phase==='attention')resolution=require('../../../desktop/updates/attention-reconciliation.cjs').readAttentionResolution(job);if(job)recoveryCleanup=require('../../../desktop/updates/update-retirement.cjs').status(job);}catch(error){this.error=error.message;}
   const idle=job&&['prepared','waiting-for-idle'].includes(job.phase)?this.idleStatus(job):null;
-  return {identity:this.identity(),navigationVerification:this.navigationStatus(job),operation:{busy:!!(this.busy||this.downloading||this.packagePending),inspection:this.packageOperation||null,queuedInspections:Math.max(0,(this.packagePending||0)-(this.packageOperation?1:0)),maintenance:this.maintenanceOperation||null,helperReadiness:this.helperReadiness||null},browserActivity:this.service.browserUpdateActivity?.()||[],error:this.error||null,download:this.download||null,job:job?{id:job.id,revision:job.revision,phase:job.phase,verificationProgress:job.verificationProgress||null,runId:job.runId,version:job.candidate?.version,buildRevision:job.candidate?.buildRevision,outcome:job.outcome||null,error:job.error||job.preInstallFailure?.error||job.failureHistory?.at(-1)?.error||null,failureHistory:job.failureHistory||[],blocker:['complete','cancelled'].includes(job.phase)||resolution?null:job.phase==='waiting-for-idle'?(idle.blockers.map(updateBlockerText).join('; ')||'Waiting for the final idle check.'):job.blocker||null,idle,health:job.health?{verified:true,at:job.health.at}:null,recoveryCleanup:recoveryCleanup||null,ordinaryWorkResumedAt:job.ordinaryWorkResumedAt||null,attentionResolution:resolution?{at:resolution.at,receiptHash:resolution.receiptHash,originalError:resolution.originalError,continuationReplayed:false}:null,continuation:job.continuation||null,freeSpaceChange:job.freeSpaceAfter===undefined?null:job.freeSpaceAfter-job.freeSpaceBefore}:null};
+  return {identity:this.identity(),navigationVerification:this.navigationStatus(job),operation:{busy:!!(this.busy||this.downloading||this.packagePending),inspection:this.packageOperation||null,queuedInspections:Math.max(0,(this.packagePending||0)-(this.packageOperation?1:0)),maintenance:this.maintenanceOperation||null,helperReadiness:this.helperReadiness||null},browserActivity:this.service.browserUpdateActivity?.()||[],error:this.error||null,download:this.download||null,job:job?{id:job.id,revision:job.revision,phase:job.phase,handoffReady:job.phase==='prepared'&&(!job.runId||!!job.checkpoint),verificationProgress:job.verificationProgress||null,runId:job.runId,version:job.candidate?.version,buildRevision:job.candidate?.buildRevision,outcome:job.outcome||null,error:job.error||job.preInstallFailure?.error||job.failureHistory?.at(-1)?.error||null,failureHistory:job.failureHistory||[],blocker:['complete','cancelled'].includes(job.phase)||resolution?null:job.phase==='waiting-for-idle'?(idle.blockers.map(updateBlockerText).join('; ')||'Waiting for the final idle check.'):job.blocker||null,idle,health:job.health?{verified:true,at:job.health.at}:null,recoveryCleanup:recoveryCleanup||null,ordinaryWorkResumedAt:job.ordinaryWorkResumedAt||null,attentionResolution:resolution?{at:resolution.at,receiptHash:resolution.receiptHash,originalError:resolution.originalError,continuationReplayed:false}:null,continuation:job.continuation||null,freeSpaceChange:job.freeSpaceAfter===undefined?null:job.freeSpaceAfter-job.freeSpaceBefore}:null};
  }
  readRecoveryPolicy(){try{return recoveryPolicy(this.policyFile,{home:this.ownerHome,installation:this.installation});}catch(error){if(error.code==='ENOENT')throw Error('The installer must inventory this installation’s existing recovery generations before supervised restart. See the Updates recovery setup instructions.');throw error;}}
  context(run){return digest(JSON.stringify({provider:run.schedule.provider,providerSessionId:run.providerSessionId,workspace:run.schedule.workspace,context:run.schedule.context,permissions:run.schedule.permissions,chatPermissionRevision:run.chatPermissionRevision,model:run.schedule.model,effort:run.schedule.reasoningEffort}));}
+ claudeAuthentication(){
+  const status=this.service.claudeSetupToken?.status();
+  return status?.supported?{mode:status.mode}:undefined;
+ }
+ verifyClaudeAuthentication(saved){
+  if(saved&&this.claudeAuthentication()?.mode!==saved.mode)throw Error('The saved Claude authentication mode changed during restart.');
+ }
  preservation(){
   const runs=this.service.engine.listRuns().map(run=>{const events=run.events;return {id:run.id,eventCount:events.length,eventHash:hashEvents(events),contextHash:this.context(run)};});
   const navigation=captureNavigation(this.service);
-  const receipt={schemaVersion:1,at:new Date().toISOString(),runs,...(navigation?{navigation}:{})},file=path.join(path.dirname(this.file),'preservation.json');
+  const receipt={schemaVersion:1,at:new Date().toISOString(),runs,claudeAuthentication:this.claudeAuthentication(),...(navigation?{navigation}:{})},file=path.join(path.dirname(this.file),'preservation.json');
   atomicJSON(file,receipt);return digest(fs.readFileSync(file));
  }
  preservationReceipt(job){
@@ -133,9 +142,15 @@ export class Updates {
  preservedNavigation(job,receipt){
   const found=receipt.navigation?captureNavigation(this.service):null;
   if(receipt.navigation){
-   const comparison=navigationComparison(receipt.navigation,found),identity=digest(JSON.stringify([job.id,receipt.navigation,found]));
+   const boot=job.outcome==='rollback'?'rollback':'candidate';
+   const comparison=navigationComparison(receipt.navigation,found),identity=digest(JSON.stringify([job.id,boot,receipt.navigation,found]));
    if(this.navigationVerificationHash!==identity){
-    atomicJSON(path.join(path.dirname(job.file),'navigation-verification.json'),{schemaVersion:1,at:new Date().toISOString(),jobId:job.id,preservationHash:job.preservationHash,comparison,expectedInventory:receipt.navigation,foundInventory:found});
+    const directory=path.dirname(job.file);
+    const snapshot={schemaVersion:1,at:new Date().toISOString(),jobId:job.id,boot,sessionId:this.sessionId,preservationHash:job.preservationHash,comparison,expectedInventory:receipt.navigation,foundInventory:found};
+    // The fallback boots against the same home. Keep the candidate's evidence
+    // available even after the fallback writes its own comparison.
+    atomicJSON(path.join(directory,`navigation-verification-${boot}.json`),snapshot);
+    atomicJSON(path.join(directory,'navigation-verification.json'),snapshot);
     this.navigationVerificationHash=identity;
    }
    this.navigationVerification=comparison;this.navigationVerificationJobId=job.id;
@@ -144,6 +159,7 @@ export class Updates {
  }
  verifyPreservation(job){
   const receipt=this.preservationReceipt(job);
+  this.verifyClaudeAuthentication(receipt.claudeAuthentication);
   for(const row of receipt.runs){const events=this.preservedRun(row);if(hashEvents(events,row.eventCount)!==row.eventHash)throw Error('A pre-restart chat, event history or effective configuration changed. Preserve the recovery data for inspection.');}
   return this.preservedNavigation(job,receipt);
  }
@@ -154,6 +170,12 @@ export class Updates {
  // helper requests join one in-flight check; every new request still rehashes.
  async verifyPreservationAsync(job){
   const receipt=this.preservationReceipt(job),key=job.id+'\0'+job.preservationHash;
+  const claudeAuthentication=receipt.claudeAuthentication;
+  this.verifyClaudeAuthentication(claudeAuthentication);
+  if(claudeAuthentication?.credentialPresent){
+   const {credentialState}=await this.service.claudeSetupToken.credentialStatus();
+   if(credentialState==='missing')throw Error('The saved Claude setup token item is missing from the login Keychain after restart.');
+  }
   this.preservedNavigation(job,receipt);
   if(this.preservedHistoryCheck?.key!==key){
    const promise=(async()=>{for(const row of receipt.runs){await yieldToEventLoop();const events=this.preservedRun(row);if(await hashEventsAsync(events,row.eventCount)!==row.eventHash)throw Error('A pre-restart chat, event history or effective configuration changed. Preserve the recovery data for inspection.');}})();
@@ -168,19 +190,34 @@ export class Updates {
  async preservationAsync(){
   const runs=[];
   for(const run of this.service.engine.listRuns()){await yieldToEventLoop();const events=run.events;runs.push({id:run.id,eventCount:events.length,eventHash:await hashEventsAsync(events),contextHash:this.context(run)});}
+  const claudeAuthentication=this.claudeAuthentication();
+  if(claudeAuthentication?.mode==='setup-token'){
+   const {credentialState}=await this.service.claudeSetupToken.credentialStatus();
+   if(credentialState==='present')claudeAuthentication.credentialPresent=true;
+  }
   const navigation=captureNavigation(this.service);
-  const receipt={schemaVersion:1,at:new Date().toISOString(),runs,...(navigation?{navigation}:{})},file=path.join(path.dirname(this.file),'preservation.json');
+  const receipt={schemaVersion:1,at:new Date().toISOString(),runs,claudeAuthentication,...(navigation?{navigation}:{})},file=path.join(path.dirname(this.file),'preservation.json');
   atomicJSON(file,receipt);return digest(fs.readFileSync(file));
  }
  async handle(value={},runId){
+  if(value.action?.startsWith('rollout-')){
+   if(!this.managed)throw Error('Managed updates require an installed desktop.');
+   return this.managed.controller(value,runId);
+  }
   if(value.action==='status'||value.action==='identity'||!value.action)return this.status();
-  if(['review-navigation','decide-navigation'].includes(value.action)){
+  if(['review-navigation','retry-navigation','decide-navigation'].includes(value.action)){
    if(value.hostId&&value.hostId!==this.service.remote?.identity().hostId)return controllerNavigationReview(this.service,value,runId);
    return updateNavigationReview(this,value,runId);
   }
   if(this.navigationBusy&&['cancel','handoff'].includes(value.action))throw Error('Wait for the current navigation decision before changing the staged update.');
   if(value.action==='maintenance-status')return this.maintenanceReceipt(value.id);
   if(value.action==='maintenance'&&value.operationId)return this.startMaintenance(value.operationId);
+  if(value.action==='transfer-prepare-receive'){
+   const remote=this.service.remote;
+   if(!this.packaged||!remote?.releaseTransfers||!Array.isArray(remote.config?.devices))throw Error('Prepare receive tickets on the installed owning desktop.');
+   const {prepareOwnerReceive}=await import('./release-transfer.js');
+   return prepareOwnerReceive(remote.releaseTransfers(),remote.config.devices,value);
+  }
   if(['transfer-start','transfer-status'].includes(value.action)){
    if(!this.service.peers||!this.service.remote?.releaseTransfers)throw Error('Use the controlling desktop with a prepared release ticket.');
    return this.service.remote.releaseTransfers().coordinate(this.service.peers,value);
@@ -194,6 +231,27 @@ export class Updates {
    return require('../../../desktop/updates/windows-builder.cjs').startBuild(this.root,value);
   }
   if(value.action==='storage')return this.packageWork('inventoryStorage',this.root,{home:this.ownerHome,installation:this.installation});
+  if(value.action==='restore-recovery-copy'){
+   if(!this.packaged||this.busy||this.downloading)throw Error('Restore a recovery copy from an idle installed owner.');
+   if(!/^[0-9a-f-]{36}$/i.test(value.operationId||''))throw Error('Use a stable recovery copy operation ID.');
+   const row=this.readRecoveryPolicy().generations.find(generation=>generation.id===value.id);
+   if(!row)throw Error('Choose an exact verified recovery generation from maintenance.');
+   const root=path.join(this.root,'restored-recoveries');
+   ensurePrivateHome(root);
+   const destination=path.join(root,value.operationId),receiptFile=destination+'.json';
+   if(fs.existsSync(receiptFile)){
+    const receipt=JSON.parse(fs.readFileSync(receiptFile,'utf8'));
+    if(receipt.recoveryId!==row.id)throw Error('This restoration operation belongs to another generation.');
+    return receipt;
+   }
+   this.busy=true;
+   try{
+    const result=await this.packageWork('extractVerifiedRecovery',row,destination,{home:this.ownerHome,installation:this.installation,browserHome:this.browserHome,platform:this.platform,updates:this.root});
+    const receipt={operationId:value.operationId,recoveryId:row.id,...result};
+    atomicJSON(receiptFile,receipt);
+    return receipt;
+   }finally{this.busy=false;}
+  }
   if(value.action==='reconciliation'||value.action==='reconcile'){
    if(!this.packaged||this.busy||this.downloading)throw Error('Reconciliation requires an idle installed updater.');
    if(!/^[-a-f0-9]{36}$/.test(value.id||''))throw Error('Choose one exact attention job.');
@@ -217,6 +275,12 @@ export class Updates {
   if(value.action==='stage-release'||value.action==='import-release')return this.stageRelease(value,runId);
   if(value.action==='prepare')return this.prepare(value,runId);
   const job=this.job();if(!job||job.id!==value.id||job.revision!==value.expectedRevision)throw Error('The update changed. Refresh its status before continuing.');
+  if(value.action==='end-blocking-terminals'){
+   if(runId||!this.endTerminals||!['prepared','waiting-for-idle'].includes(job.phase))throw Error('Review and end blocking shells from the local Updates screen or update chat.');
+   const ended=await this.endTerminals(value.terminalIds);
+   this.service.notify?.();
+   return {ended,status:this.status()};
+  }
   if(runId&&job.runId&&job.runId!==runId)throw Error('This update belongs to its original chat.');
   if(value.action==='resume-work'){
    if(runId||job.phase!=='attention')throw Error('Resume ordinary work from the desktop Updates recovery screen.');
@@ -233,9 +297,10 @@ export class Updates {
   if(value.action!=='handoff'||job.phase!=='prepared')throw Error('Prepare and test a candidate before handing off.');
   const id=runId||value.runId||job.runId,run=id?this.service.engine.getRun(id):null;
   if(run&&(run.archivedAt||run.trigger!=='chat'||run.schedule.provider==='local-process'))throw Error('Choose an existing unarchived provider chat.');
-  if(run&&(typeof value.checkpoint!=='string'||!value.checkpoint.trim()||value.checkpoint.length>12000))throw Error('Record completed work and remaining verification before restarting.');
+  const checkpoint=value.checkpoint??(!runId?job.checkpoint:undefined);
+  if(run&&(typeof checkpoint!=='string'||!checkpoint.trim()||checkpoint.length>12000))throw Error('Record completed work and remaining verification before restarting.');
   if(value.checkpoint!==undefined&&(typeof value.checkpoint!=='string'||value.checkpoint.length>12000))throw Error('The update checkpoint is too long or invalid.');
-  writeJob(this.file,{phase:'waiting-for-idle',checkpointReviewRequired:false,runId:run?.id||null,provider:run?.schedule.provider||null,providerSessionId:run?.providerSessionId||null,contextHash:run?this.context(run):null,eventCount:run?.events.length||0,checkpoint:value.checkpoint?.trim()||'Operator-triggered Engine Room update.',authorization:{source:runId?'authorized updating chat':'desktop Updates handoff',at:new Date().toISOString()},blocker:'Waiting for all active work to finish.'});
+  writeJob(this.file,{phase:'waiting-for-idle',checkpointReviewRequired:false,runId:run?.id||null,provider:run?.schedule.provider||null,providerSessionId:run?.providerSessionId||null,contextHash:run?this.context(run):null,eventCount:run?.events.length||0,checkpoint:checkpoint?.trim()||'Operator-triggered Engine Room update.',authorization:{source:runId?'authorized updating chat':'desktop Updates handoff',at:new Date().toISOString()},blocker:'Waiting for all active work to finish.'});
   this.service.notify?.();return this.status();
  }
  releaseDirectories(){
@@ -261,14 +326,21 @@ export class Updates {
   if(matches.length>1)throw Error('More than one release matches. Select an exact source fingerprint or release ID.');
   return {resolution:matches.length?'published':'build-required',platform:this.platform,arch:process.arch,requested:{version:value.version,sourceFingerprint:value.sourceFingerprint||null,sourceCommit:value.sourceCommit||null},release:matches[0]||null,note:matches.length?'Reuse the signed published release.':'Only the designated builder for this OS/architecture builds a missing release. Consumer machines wait for its signed publication on downloads.proteus.example. A failed catalog request is never treated as a missing release.'};
  }
- async stageRelease(value,runId){
+ async stageRelease(value,runId,managed){
+  const session=runId&&this.service.engine.getRun(runId).schedule.updateSession;
+  if(session?.managedOperationId){
+   const receipt=this.managed?.request(session.managedOperationId);
+   if(!receipt||receipt.pin.releaseId!==value.releaseId||receipt.pin.manifestDigest!==value.manifestDigest)throw Error('This recovery chat is bound to its original signed release.');
+   this.managed.grant(receipt.peerId);
+   managed={operationId:receipt.operationId,peerId:receipt.peerId,approvalDigest:receipt.approvalDigest};
+  }
   if(this.busy||this.downloading)throw Error('Another update check is running.');
   if(!this.packaged)throw Error('Install the desktop app before staging a published release.');
   if(this.job()&&!terminal.has(this.job().phase))throw Error('Finish or cancel the current update first.');
   this.downloading=true;let directory,prepared;
   try{
    const release=await this.selectedRelease(value);this.releaseDirectories();
-   spaceBudget([{directory:this.root,bytes:release.artifact.bytes+release.artifact.unpackedBytes*2}]);
+   spaceBudget([{directory:this.root,bytes:release.artifact.bytes+release.artifact.unpackedBytes}]);
    directory=path.join(this.root,'downloads',randomUUID());fs.mkdirSync(directory,{mode:0o700});
    const archive=path.join(directory,'release.tar.gz');this.download={phase:'downloading',version:release.version,buildRevision:release.buildRevision};this.service.notify?.();
    if(value.action==='import-release')fs.copyFileSync(path.join(path.dirname(value.manifest),release.artifact.filename),archive,fs.constants.COPYFILE_EXCL);
@@ -276,7 +348,7 @@ export class Updates {
    this.download={...this.download,phase:'verifying'};this.service.notify?.();
    const candidate=await extractRelease(archive,path.join(directory,'application'),release);
    this.downloading=false;this.download={...this.download,phase:'testing'};
-   prepared=await this.prepare({candidate:candidate.bundle,sourceFingerprint:release.sourceFingerprint},runId,release);
+   prepared=await this.prepare({candidate:candidate.bundle,sourceFingerprint:release.sourceFingerprint},runId,release,managed,directory);
    return prepared;
   }catch(error){this.error=error.message;throw error;}
   finally{this.downloading=false;this.download=null;if(directory)fs.rmSync(directory,{recursive:true,force:true});this.service.notify?.();}
@@ -295,7 +367,7 @@ export class Updates {
   }
   return verifyRelease(envelope,{channel,platform:this.platform});
  }
- async prepare(value,runId,release=null){
+ async prepare(value,runId,release=null,managed=null,downloadDirectory=null){
   if(this.busy||this.downloading)throw Error('Another update check is running.');
   if(!this.packaged||!['darwin','linux','win32'].includes(this.platform))throw Error('Supervised updates require a packaged desktop installation. Source checkouts keep their normal build workflow.');
   const previousJob=this.job();if(previousJob&&!terminal.has(previousJob.phase))throw Error('Finish or cancel the current update before preparing another.');
@@ -307,12 +379,17 @@ export class Updates {
    if(this.platform==='win32'){if(!release||!previous.installer||!candidate.installer)throw Error('Choose a signed Windows release with its registered installer.');require('../../../desktop/updates/windows-installation.cjs').verifyRegistration(this.installation,previous.version);}
    if(candidate.bundle===previous.bundle||candidate.bundle.startsWith(previous.bundle+path.sep))throw Error('Stage the candidate outside the running installation.');
    if(this.platform==='win32'){ensurePrivateHome(path.dirname(this.root));ensurePrivateHome(this.root);}
-   spaceBudget([{directory:this.root,bytes:candidate.bytes}]);
+   if(!downloadDirectory)spaceBudget([{directory:this.root,bytes:candidate.bytes}]);
    const id=randomUUID(),directory=path.join(this.root,'jobs',id),staged=path.join(directory,'candidate',path.basename(candidate.bundle));fs.mkdirSync(directory,{recursive:true,mode:0o700});preparing=directory;
-   await this.packageWork('copyTree',candidate.bundle,staged);const copy=await this.inspectAsync(staged);if(copy.hash!==candidate.hash||this.platform==='win32'&&copy.installationHash!==candidate.installationHash)throw Error('The private candidate copy changed.');
+   if(downloadDirectory){
+    if(path.dirname(downloadDirectory)!==path.join(this.root,'downloads')||!candidate.bundle.startsWith(downloadDirectory+path.sep))throw Error('The signed application escaped its download directory.');
+    fs.mkdirSync(path.dirname(staged),{mode:0o700});fs.renameSync(candidate.bundle,staged);
+   }else await this.packageWork('copyTree',candidate.bundle,staged);
+   const copy=await this.inspectAsync(staged);if(copy.hash!==candidate.hash||this.platform==='win32'&&copy.installationHash!==candidate.installationHash)throw Error('The private candidate copy changed.');
    const acceptance=await (this.test?this.test(copy):require('../../../desktop/updates/update-helper.cjs').smoke(copy));
    if(acceptance.passed!==true||acceptance.hash!==copy.hash)throw Error('The exact candidate has no passing isolated acceptance receipt.');
    const file=path.join(directory,'job.json'),job={schemaVersion:1,platform:this.platform,id,file,revision:1,phase:'prepared',createdAt:new Date().toISOString(),home:fs.realpathSync(this.service.home),browserHome:this.browserHome,installation:previous.bundle,previous,candidate:copy,acceptance,release,runId:runId||null,secret:randomBytes(32).toString('hex'),continuationId:'update_'+id.replaceAll('-',''),recoveryRoot:path.join(this.root,'recoveries'),recoveryPolicy:this.policyFile,recoveryCachePolicy:1};
+   if(managed)job.managed=managed;
    atomicJSON(file,job);atomicJSON(this.pointer,{schemaVersion:1,file});this.file=file;persisted=true;this.error=null;this.service.notify?.();return this.status();
   }finally{if(preparing&&!persisted)await fs.promises.rm(preparing,{recursive:true,force:true});this.busy=false;}
  }
@@ -323,7 +400,10 @@ export class Updates {
   // Its work still blocks idle through waiting(); input into the updating chat
   // itself continues to require a fresh checkpoint, regardless of provenance.
   if(source===taskFeedbackDelivery&&runId&&runId!==job.runId)return;
-  if(job.phase==='waiting-for-idle'){writeJob(this.file,{phase:'prepared',checkpointReviewRequired:true,blocker:'New user input arrived. Review the checkpoint and hand off again.'});this.service.engine.updateBarrier=false;return;}
+  if(job.phase==='waiting-for-idle'){
+   if(job.managed&&!job.runId)return;
+   writeJob(this.file,{phase:'prepared',checkpointReviewRequired:true,blocker:'New user input arrived. Review the checkpoint and hand off again.'});this.service.engine.updateBarrier=false;return;
+  }
   // During verified restart, Engine persists queued input behind the barrier.
   // Recovery appends its single continuation after those messages.
  }
@@ -341,9 +421,34 @@ export class Updates {
  waiting(job){return this.idleBlockers(job).map(updateBlockerText);}
  async advance(){
   if(this.busy||!this.file)return;const job=this.job();
-  if(['complete','cancelled'].includes(job.phase)){if(job.phase==='complete'&&job.recovery&&!job.failedBeforeReplacement)require('../../../desktop/updates/update-helper.cjs').retainGeneration(job);if(this.retiredStagingId!==job.id){this.busy=true;try{const result=await this.packageWork('retireStaging',job.file);if(result.eligible)this.retiredStagingId=job.id;}finally{this.busy=false;}}return;}
+  if(job.managed&&!job.runId&&!job.managedHandoff&&job.phase==='prepared'){
+   try{
+    this.managed.grant(job.managed.peerId);
+    await this.handle({action:'handoff',id:job.id,expectedRevision:job.revision,checkpoint:'Owner-managed signed update. Verify runtime, saved navigation and chat history before releasing the desktop.'});
+   }catch(error){writeJob(this.file,{managedHandoff:'attention',blocker:error.message});this.service.notify?.();}
+   return;
+  }
+  if(['complete','cancelled'].includes(job.phase)){
+   if(job.phase==='complete'&&job.recovery&&!job.failedBeforeReplacement)require('../../../desktop/updates/update-helper.cjs').retainGeneration(job);
+   if(this.retiredStagingId!==job.id){
+    this.busy=true;try{const result=await this.packageWork('retireStaging',job.file);if(result.eligible)this.retiredStagingId=job.id;}finally{this.busy=false;}
+   }
+   if(job.managed&&job.phase==='complete'&&job.outcome==='updated'&&job.health?.verified&&!job.recoveryCompression){
+    this.busy=true;
+    try{
+     const result=await this.packageWork('compressPreviousRecovery',this.job());
+     writeJob(this.file,{recoveryCompression:result});
+    }catch(error){writeJob(this.file,{recoveryCompression:{state:'attention',reason:error.message}});}
+    finally{this.busy=false;this.service.notify?.();}
+   }
+   return;
+  }
   if(['backing-up','installing','verifying','recovering','awaiting-chat-resume'].includes(job.phase)){if(!processAlive(job.helperPid)&&!this.restartedHelper){this.busy=true;try{await this.inspectAsync(job.candidate.bundle);this.restartedHelper=true;this.spawnHelper(job);}finally{this.busy=false;}}return;}
   if(job.phase!=='waiting-for-idle')return;
+  if(job.managed&&!job.runId){
+   try{this.managed.grant(job.managed.peerId);}
+   catch(error){writeJob(this.file,{phase:'prepared',managedHandoff:'attention',blocker:error.message});this.service.notify?.();return;}
+  }
   const blockers=this.waiting(job);if(blockers.length){const blocker=blockers.join('; ');if(job.blocker!==blocker)writeJob(this.file,{blocker});return;}
   const run=job.runId?this.service.engine.getRun(job.runId):null;if(run?.events.slice(job.eventCount).some(event=>event.role==='user'))return this.newInput();
   if(run&&(run.archivedAt||this.context(run)!==job.contextHash)){writeJob(this.file,{phase:'prepared',blocker:'The chat session or effective configuration changed. Review and hand off again.'});return;}
@@ -367,9 +472,10 @@ export class Updates {
    // Never quit unless the armed helper is still waiting to install; otherwise the
    // application would close with nothing to replace or relaunch it.
    const armedHelper=this.job().helperPid;
+   if(job.managed&&!job.runId)this.managed.grant(job.managed.peerId);
    if(armedHelper!==undefined&&!processAlive(armedHelper)){writeJob(this.file,{phase:'prepared',blocker:'The update helper stopped before shutdown. The installation is unchanged; hand off again.'});this.service.engine.updateBarrier=false;return;}
    writeJob(this.file,{phase:'stopping',ownerPid:process.pid,checkpointContext:run?this.context(run):null,stoppedEventCount:run?.events.length||0,preservationHash});this.quit();
-  }catch(error){writeJob(this.file,{phase:'prepared',blocker:error.message});this.service.engine.updateBarrier=false;throw error;}
+  }catch(error){writeJob(this.file,{phase:'prepared',...(job.managed&&!job.runId?{managedHandoff:'attention'}:{}),blocker:error.message});this.service.engine.updateBarrier=false;throw error;}
   finally{this.busy=false;}
  }
  spawnHelper(job,arm=false){
@@ -397,7 +503,7 @@ export class Updates {
    // never log the recovery secret, owner response or preservation inventory.
    const started=Date.now(),mark=phase=>console.info('Proteus update recovery '+phase+' '+(Date.now()-started)+'ms');
    mark('identity-start');await this.refreshIdentity();const identity=this.identity();mark('identity-ready');
-   if((this.service.windowCount?.()||0)<1||this.service.updateUIHealth&&!await this.service.updateUIHealth())throw Error('The restored app window is not ready.');
+   if((this.service.windowCount?.()||0)<1||this.service.updateUIHealth&&!await this.service.updateUIHealth({requireSavedWindows:true}))throw Error('The restored app window is not ready.');
    mark('windows-ready');if(!identity.barrier)throw Error('Recovery dispatch is not behind its idle barrier.');
    const preservation=await this.verifyPreservationAsync(job);mark('preservation-ready');
    return {identity,preservation,at:new Date().toISOString(),windows:this.service.windowCount?.()||0};
@@ -406,7 +512,7 @@ export class Updates {
   if(value.action!=='resume')throw Error('Unknown update recovery action.');
   if(!job.runId){
    const identity=this.identity(),expected=value.outcome==='rollback'?job.previous:job.candidate;
-   if(identity.sourceFingerprint!==expected.sourceFingerprint||(this.service.windowCount?.()||0)<1||this.service.updateUIHealth&&!await this.service.updateUIHealth())throw Error('The installed desktop update has not passed runtime/UI identity verification.');
+   if(identity.sourceFingerprint!==expected.sourceFingerprint||(this.service.windowCount?.()||0)<1||this.service.updateUIHealth&&!await this.service.updateUIHealth({requireSavedWindows:true}))throw Error('The installed desktop update has not passed runtime/UI identity verification.');
    await this.verifyPreservationAsync(job);this.service.engine.updateBarrier=false;void this.service.engine.drain();
    return {accepted:true,delivery:{id:job.continuationId,state:'accepted',kind:'desktop'}};
   }
@@ -421,6 +527,6 @@ export class Updates {
   try{const resumed=await this.service.engine.send(run.id,prompt,'queue',job.continuationId);this.service.engine.updateBarrier=false;void this.service.engine.drain();this.service.onUpdateResumed?.(run.id);return {accepted:true,delivery:resumed.events.find(event=>event.data?.delivery?.id===job.continuationId)?.data.delivery};}
   finally{this.delivering=false;}
  }
- close(){this.closed=true;clearInterval(this.timer);return Promise.allSettled([this.packageQueue,this.maintenanceTask]);}
+ close(){this.closed=true;this.managed?.close();clearInterval(this.timer);return Promise.allSettled([this.packageQueue,this.maintenanceTask]);}
 }
-export function updateTools(controller,runId){return controller?[{name:'proteus_update',defer:'auto',description:'Inspect this running Proteus installation or supervise its own authorized update. Use maintenance with a stable operationId for a pollable inspection, then maintenance-status with its id; status names active/queued inspections. A returned running receipt is not completion. Maintenance inspects bound application/backup folders and full recovery receipts, then maintain with its unchanged planDigest to reconcile missing records and retire eligible staging/backups. Use transfer-start with an owner-prepared transferId and paired hostId for release artifacts, then transfer-status to verify the receiver hash. Both ends need matching pins and the receiver of the connection must enable release access for this device. No arbitrary paths or elevated shell. Resolve the exact requested version through resolve-release before building; reuse matching signed releases. List published releases, then stage the selected release ID and manifest digest, or import an offline signed release manifest. The owner verifies publisher signature, target, archive hashes and isolated UI startup. Local developer candidates retain their explicit source-fingerprint flow on Mac/Linux. Handoff records completed/remaining work and returns before shutdown: finish this turn so the idle barrier can start the independent helper. It never cancels unrelated work. Compatible restart/rollback automatically continues this same chat with one durable delivery ID. Use review-navigation on the prepared job to recheck all owning windows. Submit one exact choice with decide-navigation and a stable operationId, then recheck convergence and hand off the same job. The operator can approve the choice in the paired update chat. Refresh status/revision before handoff/cancel; source mode is reported honestly.',parameters:{type:'object',properties:{action:{type:'string',enum:['status','identity','reconciliation','reconcile','build-release','build-connection','build-status','cancel-build','transfer-start','transfer-status','storage','maintenance','maintenance-status','maintain','releases','resolve-release','stage-release','import-release','prepare','review-navigation','decide-navigation','handoff','cancel']},channel:{type:'string',enum:['stable','preview']},operationId:{type:'string'},buildRequestHash:{type:'string'},hostId:{type:'string'},transferId:{type:'string'},version:{type:'string'},sourceCommit:{type:'string'},planDigest:{type:'string'},releaseId:{type:'string'},manifestDigest:{type:'string'},manifest:{type:'string'},candidate:{type:'string'},sourceFingerprint:{type:'string'},checkpoint:{type:'string'},windowId:{type:'string'},scope:{type:'string'},scopeId:{type:'string'},scopeRevision:{type:'integer'},reviewDigest:{type:'string'},decision:{type:'string',enum:['preserve-both','keep-saved','defer']},id:{type:'string'},expectedRevision:{type:'integer'}},required:['action'],additionalProperties:false},handler:async args=>JSON.stringify(await controller.handle(args,runId))}]:[];}
+export function updateTools(controller,runId){return controller?[{name:'proteus_update',defer:'auto',description:'Inspect this running Proteus installation or supervise its own authorized update. Use restore-recovery-copy with an exact verified compressed generation ID and a stable operationId to verify and extract a private recovery copy for inspection. The live profile stays in use. Use maintenance with a stable operationId for a pollable inspection, then maintenance-status with its id; status names active/queued inspections. A returned running receipt is not completion. Maintenance inspects bound application/backup folders and full recovery receipts, then maintain with its unchanged planDigest to reconcile missing records and retire eligible staging/backups. Use transfer-prepare-receive with the pinned artifact and exact paired device name or ID to prepare an incoming ticket in managed storage. Use transfer-start with an owner-prepared transferId and paired hostId for release artifacts, then transfer-status to verify the receiver hash. Both ends need matching pins and the receiver of the connection must enable release access for this device. No arbitrary paths or elevated shell. Resolve the exact requested version through resolve-release before building; reuse matching signed releases. List published releases, then stage the selected release ID and manifest digest, or import an offline signed release manifest. The owner verifies publisher signature, target, archive hashes and isolated UI startup. Local developer candidates retain their explicit source-fingerprint flow on Mac/Linux. Handoff records completed/remaining work and returns before shutdown: finish this turn so the idle barrier can start the independent helper. It never cancels unrelated work. Compatible restart/rollback automatically continues this same chat with one durable delivery ID. Use review-navigation on the prepared job to recheck all owning windows. Submit one exact choice with decide-navigation and a stable operationId, then recheck convergence and hand off the same job. The operator can approve the choice in the paired update chat. Refresh status/revision before handoff/cancel; source mode is reported honestly.',parameters:{type:'object',properties:{action:{type:'string',enum:['status','identity','reconciliation','reconcile','build-release','build-connection','build-status','cancel-build','transfer-prepare-receive','transfer-start','transfer-status','storage','restore-recovery-copy','maintenance','maintenance-status','maintain','releases','resolve-release','stage-release','import-release','prepare','review-navigation','retry-navigation','decide-navigation','handoff','cancel']},channel:{type:'string',enum:['stable','preview']},operationId:{type:'string'},buildRequestHash:{type:'string'},hostId:{type:'string'},peerId:{type:'string'},peerName:{type:'string'},pin:{type:'object',properties:{transferId:{type:'string'},version:{type:'string'},sourceCommit:{type:'string'},kind:{type:'string'},bytes:{type:'integer'},sha256:{type:'string'}},required:['transferId','version','sourceCommit','kind','bytes','sha256'],additionalProperties:false},transferId:{type:'string'},version:{type:'string'},sourceCommit:{type:'string'},planDigest:{type:'string'},releaseId:{type:'string'},manifestDigest:{type:'string'},manifest:{type:'string'},candidate:{type:'string'},sourceFingerprint:{type:'string'},checkpoint:{type:'string'},windowId:{type:'string'},scope:{type:'string'},scopeId:{type:'string'},scopeRevision:{type:'integer'},reviewDigest:{type:'string'},decision:{type:'string',enum:['preserve-both','keep-saved','defer']},id:{type:'string'},expectedRevision:{type:'integer'}},required:['action'],additionalProperties:false},handler:async args=>JSON.stringify(await controller.handle(args,runId))}]:[];}

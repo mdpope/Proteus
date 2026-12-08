@@ -4,6 +4,7 @@ import {fileIcon} from './file-icons.js';
 import {bindDocumentZoom,imageZoomView} from '../../shared/ui/content-zoom.js';
 import {fileDatesText} from '../../shared/ui/file-dates.js';
 import {fileTransfer,parseFileTransfer,fileTransferType,getFileClipboard,setFileClipboard,copyFileClipboard} from './file-transfer.js';
+import {showContextMenu,dismissContextMenu} from './context-menu.js';
 const size=v=>v==null?'—':v<1024?v+' B':v<1048576?(v/1024).toFixed(1)+' KB':(v/1048576).toFixed(1)+' MB';
 const date=v=>v?new Date(v).toLocaleString():'—';
 // Editors are lazy chunks: a file list never pays for them, and each language
@@ -183,12 +184,10 @@ export function mountFileDocument(container,{value,request,open,onLocation,pdfUR
  return api;
 }
 // View-owned data only. Expanded folders are fetched on demand and released on exit.
-export function mountFileBrowser(container,{workspaceId,request,escape:e,open,onLocation,onFolderChanged,state={},remote=false,ownerId=remote?null:'local',compact=false,selectOpens=false,associationDrop,breadcrumbLabel=value=>value}){
+export function mountFileBrowser(container,{workspaceId,request,escape:e,open,onLocation,onFolderChanged,state={},remote=false,ownerId=remote?null:'local',compact=false,selectOpens=false,associationDrop,contextActions,onRestore,breadcrumbLabel=value=>value}){
  let disposed=false,version=0,previewVersion=0,controller,previewController,documentView,timer,rootId=state.rootId||'',directory=state.directory||'',query=state.initialFilter||'',sort='name',direction='asc',rows=[],roots=[],chosen=new Set(),anchor=0,expanded=new Map(),expandedPages=new Map(),expansionRequests=new Map(),menu,canWrite=false,restoring=false,dragFrame=0,dragSpeed=0;
  const $=s=>container.querySelector(s),status=t=>{$('[data-status]').textContent=t;};
- const closeMenu=()=>{menu?.remove();menu=null;};
- const dismissMenu=event=>{if(menu&&!menu.contains(event.target))closeMenu();};
- document.addEventListener('pointerdown',dismissMenu,true);
+ const closeMenu=()=>{if(menu)dismissContextMenu();menu=null;};
  const changes=ownerId&&typeof BroadcastChannel!=='undefined'?new BroadcastChannel('proteus.workspace-files.changed'):null;
  if(changes)changes.onmessage=({data})=>{if(!disposed&&!documentView?.dirty()&&data?.ownerId===ownerId&&data.workspaceId===workspaceId&&data.rootId===rootId)void load();};
  container.classList.add('workspace-file-browser');
@@ -209,7 +208,7 @@ export function mountFileBrowser(container,{workspaceId,request,escape:e,open,on
  // Unsaved edits are never discarded silently; the reader decides.
  const discardOK=()=>!documentView?.dirty()||confirm('Discard unsaved changes to this file?');
  async function read(entry){return call('preview',{file:entry.path});}
- async function openEntry(entry){if(disposed)return;if(entry.kind==='folder'){navigate(entry.path);return;}const generation=++previewVersion;try{const value=await read(entry);if(!disposed&&generation===previewVersion)await open(value);}catch(error){if(!disposed&&generation===previewVersion)status(error.message);}}
+ async function openEntry(entry){if(disposed)return;if(entry.kind==='folder'){navigate(entry.path);return;}if(entry.trash&&onRestore){await onRestore(entry);return;}const generation=++previewVersion;try{const value=await read(entry);if(!disposed&&generation===previewVersion)await open(value);}catch(error){if(!disposed&&generation===previewVersion)status(error.message);}}
  async function preview(entry,{restore=false}={}){
   const wasDirty=documentView?.dirty();
   if(!restore&&!discardOK()){chosen.clear();if(state.selectedFile)chosen.add(state.selectedFile);container.querySelectorAll('[data-row]').forEach((tr,i)=>tr.setAttribute('aria-selected',chosen.has(rows[i]?.path)));return;}
@@ -229,15 +228,15 @@ export function mountFileBrowser(container,{workspaceId,request,escape:e,open,on
 
  let associationSource=null;
  function draw(){const flat=[];function add(entries,depth=0){for(const entry of entries){flat.push({...entry,depth});if(expanded.has(entry.path))add(expanded.get(entry.path),depth+1);}}add(rows.filter(r=>r.depth===undefined));rows=flat;
- $('tbody').innerHTML=rows.map((r,i)=>'<tr tabindex="-1" draggable="true" data-row="'+i+'" aria-selected="'+chosen.has(r.path)+'"><td><span class="file-indent" style="--depth:'+r.depth+'"></span>'+(r.kind==='folder'?'<button data-expand="'+i+'" aria-label="'+(expanded.has(r.path)?'Collapse':'Expand')+' '+e(r.name)+'" aria-expanded="'+expanded.has(r.path)+'">'+(expanded.has(r.path)?'⌄':'›')+'</button>':'<span class="file-expander-space"></span>')+fileIcon(r.kind,expanded.has(r.path))+'<span>'+e(r.name)+'</span>'+(expandedPages.has(r.path)?'<button data-expand-more="'+i+'" aria-label="More in '+e(r.name)+'">More…</button>':'')+'</td><td>'+e(r.type)+'</td><td>'+size(r.size)+'</td><td>'+e(date(r.fileCreatedAt))+'</td><td>'+e(date(r.fileModifiedAt))+'</td></tr>').join('');
- container.querySelectorAll('[data-row]').forEach(tr=>{const index=+tr.dataset.row,entry=rows[index];tr.querySelector('.file-indent').style.width=(entry.depth*18)+'px';tr.onclick=event=>{if(event.target.closest('[data-expand],[data-expand-more]'))return;select(index,event);};tr.ondblclick=()=>void openEntry(entry);tr.oncontextmenu=event=>{event.preventDefault();if(!chosen.has(entry.path))select(index,{});context(event,entry);};
+ $('tbody').innerHTML=rows.map((r,i)=>'<tr tabindex="-1" draggable="true" data-row="'+i+'" aria-selected="'+chosen.has(r.path)+'"><td><span class="file-indent" style="--depth:'+r.depth+'"></span>'+(r.kind==='folder'?'<button data-expand="'+i+'" aria-label="'+(expanded.has(r.path)?'Collapse':'Expand')+' '+e(r.name)+'" aria-expanded="'+expanded.has(r.path)+'">'+(expanded.has(r.path)?'⌄':'›')+'</button>':'<span class="file-expander-space"></span>')+fileIcon(r.trash&&r.kind==='folder'?'trash':r.kind,expanded.has(r.path))+'<span class="file-entry-name" title="'+e(r.originalPath||'')+'">'+e(r.name)+(r.trash&&r.scratchId?'<small>'+e(r.originalPath||'Original location unknown')+'</small>':'')+'</span>'+(r.trash&&r.scratchId&&onRestore?'<button data-restore="'+i+'" aria-label="Restore '+e(r.name)+'">Restore</button>':'')+(expandedPages.has(r.path)?'<button data-expand-more="'+i+'" aria-label="More in '+e(r.name)+'">More…</button>':'')+'</td><td>'+e(r.type)+'</td><td>'+size(r.size)+'</td><td>'+e(date(r.fileCreatedAt))+'</td><td>'+e(date(r.fileModifiedAt))+'</td></tr>').join('');
+ container.querySelectorAll('[data-row]').forEach(tr=>{const index=+tr.dataset.row,entry=rows[index];tr.querySelector('.file-indent').style.width=(entry.depth*18)+'px';tr.onclick=event=>{if(event.target.closest('[data-expand],[data-expand-more],[data-restore]'))return;select(index,event);};tr.ondblclick=()=>void openEntry(entry);tr.oncontextmenu=event=>{event.preventDefault();if(!chosen.has(entry.path))select(index,{suppressOpen:true});void context(event,entry);};tr.onkeydown=event=>{if(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey){event.preventDefault();if(!chosen.has(entry.path))select(index,{suppressOpen:true});void context(event,entry);}};
  tr.draggable=!!ownerId&&canWrite;
  tr.ondragstart=event=>{if(!ownerId||!canWrite)return event.preventDefault();if(!chosen.has(entry.path))select(index,{});event.dataTransfer.effectAllowed='move';event.dataTransfer.setData(fileTransferType,JSON.stringify(transfer('move')));};
  tr.ondragover=event=>{if(entry.kind==='folder'&&canWrite&&event.dataTransfer.types.includes(fileTransferType)){event.preventDefault();event.dataTransfer.dropEffect='move';tr.classList.add('file-drop');}};
  tr.ondragleave=()=>tr.classList.remove('file-drop');tr.ondrop=event=>{tr.classList.remove('file-drop');if(entry.kind==='folder'&&canWrite&&event.dataTransfer.types.includes(fileTransferType)){event.preventDefault();event.stopPropagation();const record=parseFileTransfer(event.dataTransfer.getData(fileTransferType));if(record)void paste(record,entry.path);}};
  if(associationDrop){
-  tr.draggable=!!entry.scratchId;
-  tr.ondragstart=event=>{if(!entry.scratchId)return event.preventDefault();associationSource=entry;event.dataTransfer.setData('application/x-proteus-scratch','scratch');event.dataTransfer.effectAllowed='move';};
+  tr.draggable=!!entry.scratchId&&!entry.trash;
+  tr.ondragstart=event=>{if(!entry.scratchId||entry.trash)return event.preventDefault();associationSource=entry;event.dataTransfer.setData('application/x-proteus-scratch','scratch');event.dataTransfer.effectAllowed='move';};
   tr.ondragend=()=>{associationSource=null;tr.classList.remove('file-drop');};
   tr.ondragover=event=>{if(associationSource&&entry.association&&event.dataTransfer.types.includes('application/x-proteus-scratch')){event.preventDefault();event.dataTransfer.dropEffect='move';tr.classList.add('file-drop');}};
   tr.ondrop=event=>{
@@ -249,6 +248,7 @@ export function mountFileBrowser(container,{workspaceId,request,escape:e,open,on
  });
  container.querySelectorAll('[data-expand]').forEach(button=>button.onclick=()=>{const entry=rows[+button.dataset.expand];if(expanded.has(entry.path)){expanded.delete(entry.path);expandedPages.delete(entry.path);expansionRequests.delete(entry.path);redraw();}else{expanded.set(entry.path,[]);void expand(entry);}});
  container.querySelectorAll('[data-expand-more]').forEach(button=>{const entry=rows[+button.dataset.expandMore];button.disabled=expansionRequests.has(entry.path);button.onclick=()=>void expand(entry,expandedPages.get(entry.path));});
+ container.querySelectorAll('[data-restore]').forEach(button=>button.onclick=()=>void onRestore(rows[+button.dataset.restore]));
 
  }
  function redraw(){rows=rows.filter(row=>row.depth===0).map(({depth,...row})=>row);draw();updateTools();if(!restoring)state.expanded=[...expanded.keys()];}
@@ -258,7 +258,7 @@ export function mountFileBrowser(container,{workspaceId,request,escape:e,open,on
    expanded.set(entry.path,(offset?expanded.get(entry.path):[]).concat(result.entries));if(result.nextOffset!==null)expandedPages.set(entry.path,result.nextOffset);else expandedPages.delete(entry.path);if(result.scanLimited)status('Listing limit reached. Open or filter a narrower folder.');
   }catch(error){if(!disposed&&generation===version)status(error.message);}finally{if(expansionRequests.get(entry.path)===token){expansionRequests.delete(entry.path);if(!disposed&&generation===version)redraw();}}
  }
- function select(index,event){if(!event.ctrlKey&&!event.metaKey&&!event.shiftKey)chosen.clear();if(event.shiftKey){for(let i=Math.min(anchor,index);i<=Math.max(anchor,index);i++)chosen.add(rows[i].path);}else{if((event.ctrlKey||event.metaKey)&&chosen.has(rows[index].path))chosen.delete(rows[index].path);else chosen.add(rows[index].path);anchor=index;}container.querySelectorAll('[data-row]').forEach((tr,i)=>tr.setAttribute('aria-selected',chosen.has(rows[i].path)));updateTools();const tr=$('[data-row="'+index+'"]');tr?.focus({preventScroll:true});tr?.scrollIntoView({block:'nearest'});if(rows[index].kind!=='folder'){if(!selectOpens&&!event.shiftKey&&!event.ctrlKey&&!event.metaKey&&state.selectedFile!==rows[index].path)delete state.doc;if(selectOpens)void openEntry(rows[index]);else void preview(rows[index]);}}
+ function select(index,event){if(!event.ctrlKey&&!event.metaKey&&!event.shiftKey)chosen.clear();if(event.shiftKey){for(let i=Math.min(anchor,index);i<=Math.max(anchor,index);i++)chosen.add(rows[i].path);}else{if((event.ctrlKey||event.metaKey)&&chosen.has(rows[index].path))chosen.delete(rows[index].path);else chosen.add(rows[index].path);anchor=index;}container.querySelectorAll('[data-row]').forEach((tr,i)=>tr.setAttribute('aria-selected',chosen.has(rows[i].path)));updateTools();const tr=$('[data-row="'+index+'"]');tr?.focus({preventScroll:true});tr?.scrollIntoView({block:'nearest'});if(rows[index].kind!=='folder'&&!rows[index].trash&&!event.suppressOpen){if(!selectOpens&&!event.shiftKey&&!event.ctrlKey&&!event.metaKey&&state.selectedFile!==rows[index].path)delete state.doc;if(selectOpens)void openEntry(rows[index]);else void preview(rows[index]);}}
  async function mutate(action,extra={}){if(!canWrite){status('Edit files must be allowed in this device’s connection.');return;}try{const result=await call('mutate',{action,items:selected().map(r=>({path:r.path,identity:r.identity})),directory,...extra});await load();const failed=result.results.filter(r=>!r.ok);status(failed.length?failed.map(r=>r.error).join('; '):'Completed '+result.results.length+' item(s).');return result;}catch(error){status(error.message);}}
  async function paste(record,target=directory,fromClipboard=false){
   if(record.ownerId!==ownerId){status('Open the destination on the same computer as the copied files.');return;}
@@ -279,25 +279,18 @@ export function mountFileBrowser(container,{workspaceId,request,escape:e,open,on
    else{void copyFileClipboard(record).catch(()=>{});status('Copied. Paste into a folder or use Paste workspace reference in chat.');}
   }catch(error){status(error.message);}
  }
- async function act(action){menu?.remove();if(!canWrite&&!['copy','name'].includes(action)){status('Edit files must be allowed in this device’s connection.');return;}if(action==='copy'||action==='name'){try{const text=selected().map(r=>action==='name'?r.name:roots.find(r=>r.id===rootId).path+'/'+r.path).join('\n');await navigator.clipboard.writeText(text);status('Copied.');}catch(error){status(error.message);}return;}if(action==='move'){folderDialog();return;}if(action==='trash'){if(selected().length&&confirm('Move '+selected().length+' selected item(s) to the system trash?'))await mutate(action);return;}const initial=action==='rename'?selected()[0]?.name:action==='duplicate'?'Copy of '+(selected()[0]?.name||''):action==='mkdir'?'New folder':'Untitled.md',name=prompt(action==='rename'?'New name':action==='duplicate'?'Duplicate name':action==='mkdir'?'Folder name':'File name',initial);if(name)await mutate(action,{name});}
+ async function act(action){closeMenu();if(!canWrite&&!['copy','name'].includes(action)){status('Edit files must be allowed in this device’s connection.');return;}if(action==='copy'||action==='name'){try{const text=selected().map(r=>action==='name'?r.name:roots.find(r=>r.id===rootId).path+'/'+r.path).join('\n');await navigator.clipboard.writeText(text);status('Copied.');}catch(error){status(error.message);}return;}if(action==='move'){folderDialog();return;}if(action==='trash'){if(selected().length&&confirm('Move '+selected().length+' selected item(s) to the system trash?'))await mutate(action);return;}const initial=action==='rename'?selected()[0]?.name:action==='duplicate'?'Copy of '+(selected()[0]?.name||''):action==='mkdir'?'New folder':'Untitled.md',name=prompt(action==='rename'?'New name':action==='duplicate'?'Duplicate name':action==='mkdir'?'Folder name':'File name',initial);if(name)await mutate(action,{name});}
  $('.file-tools').onclick=event=>{const b=event.target.closest('[data-action]');if(b&&b.dataset.action!=='open')void act(b.dataset.action);};
- function context(event,entry){
+ async function context(event,entry){
   closeMenu();const clipboard=ownerId?getFileClipboard():null,canPaste=canWrite&&clipboard?.ownerId===ownerId&&(!entry||entry.kind==='folder');
-  const commands=entry?[['open','Open in new tab'],...(ownerId?[['copy-items','Copy'],['cut-items','Cut']]:[]),['copy','Copy path'],['name','Copy file name'],['rename','Rename'],['duplicate','Duplicate'],['move','Move…'],['trash','Move to trash']]:[];
-  if(canPaste)commands.splice(entry?3:0,0,['paste-items','Paste into folder']);
+  const custom=entry&&contextActions?.(entry),mac=/Mac|iPhone|iPad/.test(navigator.platform||''),shortcut=key=>({shortcut:(mac?'⌘':'Ctrl+')+key,keyshortcuts:(mac?'Meta+':'Control+')+key});
+  const commands=custom|| (entry?[{id:'open',label:'Open in new tab'},{separator:true},...(ownerId?[{id:'copy-items',label:'Copy',...shortcut('C')},{id:'cut-items',label:'Cut',...shortcut('X')}]:[]),{id:'copy',label:'Copy path'},{id:'name',label:'Copy file name'},{separator:true},{id:'rename',label:'Rename'},{id:'duplicate',label:'Duplicate'},{id:'move',label:'Move…'},{id:'trash',label:'Move to trash',danger:true}]:[]);
+  if(!custom&&canPaste)commands.splice(entry?3:0,0,{id:'paste-items',label:'Paste into folder',...shortcut('V')});
   if(!commands.length)return;
-  menu=element('div','file-context');menu.setAttribute('role','menu');
-  for(const [action,label] of commands){
-   const button=element('button','',label);button.type='button';button.setAttribute('role','menuitem');button.dataset.menuAction=action;
-   if(action==='open')button.dataset.menuOpen='';
-   button.disabled=!canWrite&&!['open','copy-items','copy','name'].includes(action);
-   button.onclick=()=>{closeMenu();if(action==='open'){for(const row of selected())void openEntry(row);}else if(action==='copy-items'||action==='cut-items')copyItems(action==='cut-items'?'move':'copy');else if(action==='paste-items')void paste(clipboard,entry?.path||directory,true);else void act(action);};
-   menu.append(button);
-  }
-  container.append(menu);menu.style.left=Math.max(8,Math.min(event.clientX,innerWidth-menu.offsetWidth-8))+'px';menu.style.top=Math.max(8,Math.min(event.clientY,innerHeight-menu.offsetHeight-8))+'px';
-  const returnFocus=event.target.closest('[data-row]')||$('.file-browser-list');
-  menu.onkeydown=key=>{if(key.key==='Escape'){key.stopPropagation();closeMenu();returnFocus?.focus();}};
-  menu.querySelector('button:not(:disabled)')?.focus();
+  if(!custom)for(const item of commands)if(!item.separator)item.enabled=canWrite||['open','copy-items','copy','name'].includes(item.id);
+  menu=true;const action=await showContextMenu(event,commands,message=>status(message),{renderer:true,anchor:event.target.closest('[data-row]')||$('.file-browser-list')});menu=null;
+  if(!action||disposed)return;if(custom){const item=commands.find(item=>item.id===action);await item?.run?.();return;}
+  if(action==='open'){for(const row of selected())void openEntry(row);}else if(action==='copy-items'||action==='cut-items')copyItems(action==='cut-items'?'move':'copy');else if(action==='paste-items')void paste(clipboard,entry?.path||directory,true);else void act(action);
  }
  function folderDialog(){
   const dialog=document.createElement('dialog');dialog.className='file-move-dialog';
@@ -376,5 +369,5 @@ export function mountFileBrowser(container,{workspaceId,request,escape:e,open,on
  rootPicker.onchange=event=>{rootId=event.target.value;describeRoot();navigate('');};$('[data-filter]').oninput=event=>{query=event.target.value;clearTimeout(timer);timer=setTimeout(()=>void load(),250);};$('[data-refresh]').onclick=()=>void load();
  const visibility=()=>{if(document.hidden||!container.isConnected||container.closest('[hidden]')){stopDragScroll();controller?.abort();cleanPreview();}else void load();};document.addEventListener('visibilitychange',visibility);
  void request('roots',{workspaceId}).then(value=>{if(disposed)return;canWrite=remote?value.canWrite===true:true;updateTools();roots=value.roots;rootId=roots.some(r=>r.id===rootId&&r.available)?rootId:roots.find(r=>r.available)?.id||'';rootPicker.innerHTML=roots.map(r=>'<option value="'+e(r.id)+'" '+(r.id===rootId?'selected':'')+' '+(r.available?'':'disabled')+'>'+e(r.name)+' · '+e(r.path)+'</option>').join('');describeRoot();if(rootId)void load();else status('No available workspace folders.');}).catch(error=>status(error.message));
- const dispose=()=>{stopDragScroll();disposed=true;version++;controller?.abort();cleanPreview();closeMenu();changes?.close();clearTimeout(timer);document.removeEventListener('pointerdown',dismissMenu,true);document.removeEventListener('visibilitychange',visibility);container.replaceChildren();container.classList.remove('workspace-file-browser');};dispose.reveal=path=>{state.selectedFile=path;directory='';return load();};return dispose;
+ const dispose=()=>{stopDragScroll();disposed=true;version++;controller?.abort();cleanPreview();closeMenu();changes?.close();clearTimeout(timer);document.removeEventListener('visibilitychange',visibility);container.replaceChildren();container.classList.remove('workspace-file-browser');};dispose.reveal=path=>{state.selectedFile=path;directory='';return load();};return dispose;
 }

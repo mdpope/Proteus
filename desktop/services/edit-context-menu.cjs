@@ -12,4 +12,43 @@ function editContextItems(contents, params) {
   }
   return [...items, {role: 'undo'}, {role: 'redo'}, {type: 'separator'}, {role: 'cut'}, {role: 'copy'}, {role: 'paste'}, {role: 'selectAll'}];
 }
-module.exports = {editContextItems};
+
+function applicationEditMenu({BrowserWindow, Menu, webContents, windows, browser}) {
+  if (process.platform !== 'darwin') return {role: 'editMenu'};
+  function paste() {
+    const nativePaste = () => Menu.sendActionToFirstResponder('paste:');
+    const window = BrowserWindow.getFocusedWindow();
+    const owner = [...windows.contexts.values()].find(context => context.window === window);
+    if (!owner) return nativePaste();
+    return windows.run(owner.id, async () => {
+      const shell = window.webContents;
+      const tab = browser.tabs.get(browser.active);
+      const view = tab?.view;
+      const page = view?.webContents;
+      if (!view?.getVisible() || !page || page.isDestroyed() || tab.remoteDesktopOrigin) return nativePaste();
+      const focused = webContents.getFocusedWebContents();
+      if (focused === page) return page.paste();
+      if (focused !== shell) return nativePaste();
+      // AppKit can report the shell as responder when a visible WebContentsView has the editor.
+      // The shell reports only whether it has an editor, and Chromium delivers Paste itself.
+      const shellEditor = await shell.executeJavaScript(`(() => {
+        let input = document.activeElement;
+        while (input?.shadowRoot?.activeElement) input = input.shadowRoot.activeElement;
+        return Boolean(input?.isContentEditable || input instanceof HTMLTextAreaElement ||
+          input instanceof HTMLInputElement && ['text','password','search','email','url','tel','number'].includes(input.type));
+      })()`).catch(() => null);
+      if (window.isDestroyed() || !window.isFocused() || browser.tabs.get(browser.active) !== tab ||
+          tab.view !== view || page.isDestroyed() || !view.getVisible() || webContents.getFocusedWebContents() !== focused) return;
+      if (shellEditor === true) return shell.paste();
+      if (shellEditor === false) return page.paste();
+      nativePaste();
+    });
+  }
+  return {role: 'editMenu', submenu: [
+    {role: 'undo'}, {role: 'redo'}, {type: 'separator'}, {role: 'cut'}, {role: 'copy'},
+    {id: 'focused-paste', label: 'Paste', accelerator: 'CommandOrControl+V', click: paste},
+    {role: 'pasteAndMatchStyle'}, {role: 'delete'}, {role: 'selectAll'}, {type: 'separator'},
+    {role: 'speech'},
+  ]};
+}
+module.exports = {editContextItems, applicationEditMenu};

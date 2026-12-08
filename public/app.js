@@ -1,6 +1,7 @@
 import {renderRetainedPage} from './features/browser/retained-page-view.js';
 import {lifeSectionIcon} from './features/tools/life-icons.js';
 import {createUniversalSearch} from './shared/navigation/universal-search.js';
+import {openDesktopOverlay} from './shared/navigation/desktop-overlay.js';
 import {confirmScheduleDeletion,requestScheduleStart} from './shared/ui/schedule-actions.js';
 import {rebaseSchedule} from './shared/ui/schedule-conflicts.js';
 import {tabCloseIcon} from './shared/navigation/feature-workspace-tabs.js';
@@ -22,6 +23,7 @@ import {refreshMountedWorkspaceTabs} from './features/workspaces/workspace-tabs.
 import {workingMessage} from './features/chats/chat-working.js';
 import {lastChatMessageAt} from './features/chats/chat-heading.js';
 import {mountQuestionAttachments} from './features/chats/question-attachments.js';
+import {mountRemoteDesktopPicker} from './features/remote-desktop/picker.js';
 import {browserLabel} from './features/browser/browser-label.js';
 import {syncPalette} from './shared/ui/palette.js';
 import {createChatSetupTabs} from './features/chats/chat-setup-tabs.js';
@@ -39,6 +41,7 @@ import {previewRelativeAge,previewChatActivity} from './shared/navigation/previe
 import {previewApprovalChoices,previewPermissionNames} from './shared/navigation/preview-permissions.js';
 import {downloadsChanged} from './features/browser/browser-downloads.js';
 import {normalizeContentTabHistory,contentTabMetadata,acknowledgesBrowserNavigation,contentTabOrder,contentTabViews,indexContentTabViews,documentSessionMetadata,documentAssociationMetadata} from './models/content-tab-descriptor.js';
+import {restoreTeamBrowsers} from './models/team-browser-restore.js';
 import {chatLink,parseChatLink} from './features/chats/chat-links.js';
 import {computerName} from './services/remote/computer-identity.js';
 import {initWorkspaces,renderWorkspaces,renderWorkspace,reconcileWorkspaceLabels,openWorkspace,openWorkspaceChat,openRemoteProject,workspaceOwners,refreshWorkspaceOwners,loadWorkspaceOwnerTabs,recentWorkspaces,sendChatToWorkspace,moveChatToWorkspace,createWorkspace,deleteWorkspace} from './features/workspaces/desktop-workspaces.js';
@@ -63,7 +66,7 @@ import { createTabSynchronizer, syncableTabURL, shouldRemoveCapturedTab } from '
 import { createProjectFollower, acceptsProjectPresentation, sharedScrollPosition, restoreSharedScroll } from './features/workspaces/project-follow.js';
 import { browserTabIcon, browserAudioIcon, browserNavigationIcon } from './features/browser/browser-icons.js';
 import { setMessageActionsContext, stopMessageSpeech } from './features/chats/message-actions.js';
-import { tabAddIcon, tabOverviewIcon, chatIconPaths, addTabMenuEntries, addTabMenuItems, setBrowserProfiles, browserProfileMenu } from './shared/navigation/add-tab-menu.js';
+import { tabAddIcon, tabOverviewIcon, chatIconPaths, remoteDesktopIcon, addTabMenuEntries, addTabMenuItems, setBrowserProfiles, setInstantMessagesAvailable, browserProfileMenu } from './shared/navigation/add-tab-menu.js';
 import { loadPeers, openWorkspaceChatDialog, initRemoteDesktops, attachChatDestinations, mountMachineHistory, renderRemoteRun, renderRemoteDocument, remoteDocumentPositionVersion, restoreRemoteDocumentPosition, forgetRemoteDocument, forgetRemoteConversation, openRemoteChat, renameRemoteChat, mountRemoteSchedules, peerTerminalRequest, peerTerminalLabel } from './services/remote/remote-desktops.js';
 import { initChatsIndex, renderChatsIndex, recentChats, runningChats, attentionChats, reconcileIndexedChat, openIndexedChat, loadChatsIndex } from './features/chats/chats-index.js';
 import { initEngineRoom, engineNavigation, engineSections, renderEngineRoom } from './features/settings/engine-room.js';
@@ -71,7 +74,7 @@ import { initTeamTools, renderTeamTools, canPreserveTeamBrowser, teamState, rest
 import {tabOverviewGroups} from './shared/navigation/tab-overview-model.js';
 import {showBrowserCertificate} from './features/browser/browser-address-menu.js';
 import { initBrowserOverview, showBrowserOverview, isBrowserOverviewOpen } from './features/browser/browser-overview.js';
-import { browserTarget, renderBrowserHome } from './features/browser/browser-home.js';
+import { browserTarget, refreshBrowserHomeActions, renderBrowserHome } from './features/browser/browser-home.js';
 import {openContentScopes} from './features/workspaces/content-scopes.js';
 import {beginNewTabInput,chooseNewTabProfile,newTabBrowserProfile,newTabProfileChanging,withNewTabInput} from './features/browser/new-tab-input.js';
 import {emptyProviderPicker,inferenceProviderChoices,modelsForInferenceChoice,pickerProviderName,providerPickerShows} from './features/chats/provider-choices.js';
@@ -107,6 +110,8 @@ import {installTabHints} from './shared/navigation/tab-interactions.js';
 installTabHints({nativeHint:window.desktop?.browser?value=>window.desktop.browser({action:'tab-hint',...value}):undefined});
 import {createFeatureContentWorkspaces} from './shared/navigation/feature-content-workspaces.js';
 import {mountReminders,mountReminderWorkbench,reminderIcon} from './features/tools/life-reminders.js';
+import {mountInstantMessages,instantMessagesIcon} from './features/instant-messages/instant-messages.js';
+import {openMessageSourcePicker} from './features/instant-messages/source-picker.js';
 import { initMarkdownPicker, openMarkdownPicker } from './shared/ui/markdown-picker.js';
 import { initFeatures, renderContext, renderStandup, renderCredentials, fillBrowserLogin, contextPicker, contextSelection, bindContextPicker, modelPicker, modelControls, modelSelection, contextSize, refreshModels, updateModelChoices, sessionDetails, bindSessionDetails, bindPaths } from './shared/ui/features.js';
 const browserFindRevisions=new Map();
@@ -147,6 +152,7 @@ const featurePage=feature=>feature?.startsWith('life-')?'life':feature;
 function enterFeatureMaster(feature){state.tab='overview';state.page=featurePage(feature);if(feature?.startsWith('life-'))selectLifeSection(feature.slice(5));}
 const sidebarStorageKey = 'proteus.sidebar.minimized.' + desktopWindowId;
 let previousFeature='', tabScrollLeft=0, cleanupMainEdges, cleanupChatEdges;
+const childTabScroll=new Map();
 let sidebarChangedByUser = false;
 let sidebarMinimized = (localStorage.getItem(sidebarStorageKey) ?? localStorage.getItem('proteus.sidebar.minimized')) === 'true';
 document.body.classList.toggle('sidebar-minimized',sidebarMinimized);
@@ -182,7 +188,7 @@ function saveWorkspace() {
   reconcilePreviewProjects();
   projectFollower.changed(true);
   const team=teamState();
-  const session={schemaVersion:1,windowId:desktopWindowId,sidebarMinimized,active:state.tab,page:state.page,engineSection:state.engineSection,chatDrafts:state.chatDrafts||{},selectedChildren:Object.fromEntries(selectedChildren),team:retainedTeamSession||{...team,tabs:team.tabs.filter(tab=>!tab.incognito).map(tab=>({id:tab.id,type:tab.type||'browser',...(tab.type==='unavailable'?{unavailableDescriptor:tab.unavailableDescriptor,unavailableReason:tab.unavailableReason}:{}),contentTabId:tab.contentTabId,customTitle:tab.customTitle,pendingOpen:tab.pendingOpen===true,...contentTabMetadata(tab),...(tab.browserId?{browserId:tab.browserId,profileId:tab.profileId||'default',url:tab.url||'',history:tab.history,navigationPending:tab.navigationPending===true,title:tab.title||'',favicon:tab.favicon,lastTouchedAt:tab.lastTouchedAt,lastActivityAt:tab.lastActivityAt,openedAt:tab.openedAt,persist:tab.persist===true,audioMuted:tab.audioMuted===true}:{}),...(tab.type==='reminder'?{reminderId:tab.reminderId,reminderListId:tab.reminderListId,lifeBinding:tab.lifeBinding,label:tab.label}:{}),...(tab.type==='scratch'?{scratchHostId:tab.scratchHostId||'local',scratchId:tab.scratchId,label:tab.label}:{}),...(tab.type==='files'?{workspaceId:tab.workspaceId,label:tab.label}:{}),...(tab.type==='terminal'?{label:tab.label,terminal:tab.terminal,hostId:tab.hostId,clientTerminalView:tab.clientTerminalView}:{}),...(tab.type==='markdown'?{label:tab.label,...documentSessionMetadata(tab)}:{}),...(['agent-terminal','remote-document'].includes(tab.type)?{runId:tab.runId,hostId:tab.hostId,documentId:tab.documentId,workspaceId:tab.workspaceId,projectId:tab.projectId,mediaType:tab.mediaType,preview:tab.preview}:{})}))},tabs:state.tabs.filter(tab=>!tab.incognito&&!tab.info?.incognito).map(tab=>({id:tab.id,type:tab.type,label:tab.label,contentTabId:tab.contentTabId,customTitle:tab.customTitle,hidden:tab.hidden,navigationClosed:tab.navigationClosed,openedAt:tab.openedAt,lastTouchedAt:tab.lastTouchedAt,lastActivityAt:tab.lastActivityAt,...(tab.parentId?{parentId:tab.parentId}:{}),...(tab.type==='browser'?{associationChatId:tab.info?.associationChatId||tab.associationChatId,remotePreviewURL:tab.remotePreviewURL,profileId:tab.info?.profileId||tab.profileId||'default',url:tab.info?.url||'',history:tab.info?.history,navigationPending:tab.info?.navigationPending===true,unloaded:tab.info?.loaded===false,favicon:tab.info?.favicon,lastTouchedAt:tab.info?.lastTouchedAt,lastActivityAt:tab.info?.lastActivityAt||tab.lastActivityAt,openedAt:tab.info?.openedAt,persist:tab.info?.persist===true,audioMuted:tab.info?.audioMuted===true,pendingOpen:tab.pendingOpen===true,newChatDraft:tab.newChatDraft}:{}),...(tab.type==='reminder'?{reminderId:tab.reminderId,reminderListId:tab.reminderListId,lifeBinding:tab.lifeBinding}:{}),...(tab.type==='scratch'?{scratchHostId:tab.scratchHostId||'local',scratchId:tab.scratchId}:{}),...(tab.type==='files'?{workspaceId:tab.workspaceId}:{}),...(tab.type==='markdown'?documentSessionMetadata(tab):{}),...(tab.type==='unavailable'?{unavailableDescriptor:tab.unavailableDescriptor,unavailableReason:tab.unavailableReason}:{}),...(tab.type==='terminal'?{terminal:tab.terminal,hostId:tab.hostId,clientTerminalView:tab.clientTerminalView}:{}),...(['run','agent-terminal'].includes(tab.type)&&tab.runId?{runId:tab.runId}:{}),...(tab.type==='workspace'?{workspaceId:tab.workspaceId,hostId:tab.hostId,hostName:tab.hostName,workspacePage:tab.workspacePage,projectId:tab.projectId,workspaceName:tab.workspaceName,hidden:tab.hidden}:{}),...(['remote-run','remote-document'].includes(tab.type)?{hostId:tab.hostId,runId:tab.runId}:{}),...(tab.type==='remote-document'?{documentId:tab.documentId,workspaceId:tab.workspaceId,projectId:tab.projectId,mediaType:tab.mediaType,preview:tab.preview===true,previewTabId:tab.previewTabId}:{})}))};
+  const session={schemaVersion:1,windowId:desktopWindowId,sidebarMinimized,active:state.tab,page:state.page,engineSection:state.engineSection,chatDrafts:state.chatDrafts||{},selectedChildren:Object.fromEntries(selectedChildren),team:retainedTeamSession||{...team,tabs:team.tabs.filter(tab=>!tab.incognito).map(tab=>({id:tab.id,type:tab.type||'browser',...(tab.type==='unavailable'?{unavailableDescriptor:tab.unavailableDescriptor,unavailableReason:tab.unavailableReason}:{}),contentTabId:tab.contentTabId,customTitle:tab.customTitle,pendingOpen:tab.pendingOpen===true,...contentTabMetadata(tab),...(tab.browserId?{browserId:tab.browserId,profileId:tab.profileId||'default',url:tab.url||'',history:tab.history,navigationPending:tab.navigationPending===true,title:tab.title||'',favicon:tab.favicon,lastTouchedAt:tab.lastTouchedAt,lastActivityAt:tab.lastActivityAt,openedAt:tab.openedAt,persist:tab.persist===true,audioMuted:tab.audioMuted===true}:{}),...(tab.type==='reminder'?{reminderId:tab.reminderId,reminderListId:tab.reminderListId,lifeBinding:tab.lifeBinding,label:tab.label}:{}),...(tab.type==='instant-message'?{conversationId:tab.conversationId,conversationType:tab.conversationType,lifeBinding:tab.lifeBinding,label:tab.label}:{}),...(tab.type==='scratch'?{scratchHostId:tab.scratchHostId||'local',scratchId:tab.scratchId,label:tab.label}:{}),...(tab.type==='files'?{workspaceId:tab.workspaceId,label:tab.label}:{}),...(tab.type==='terminal'?{label:tab.label,terminal:tab.terminal,hostId:tab.hostId,clientTerminalView:tab.clientTerminalView}:{}),...(tab.type==='markdown'?{label:tab.label,...documentSessionMetadata(tab)}:{}),...(['agent-terminal','remote-document'].includes(tab.type)?{runId:tab.runId,hostId:tab.hostId,documentId:tab.documentId,workspaceId:tab.workspaceId,projectId:tab.projectId,mediaType:tab.mediaType,preview:tab.preview}:{})}))},tabs:state.tabs.filter(tab=>!tab.incognito&&!tab.info?.incognito).map(tab=>({id:tab.id,type:tab.type,label:tab.label,contentTabId:tab.contentTabId,customTitle:tab.customTitle,hidden:tab.hidden,navigationClosed:tab.navigationClosed,openedAt:tab.openedAt,lastTouchedAt:tab.lastTouchedAt,lastActivityAt:tab.lastActivityAt,...(tab.parentId?{parentId:tab.parentId}:{}),...(tab.type==='browser'?{associationChatId:tab.info?.associationChatId||tab.associationChatId,remotePreviewURL:tab.remotePreviewURL,profileId:tab.info?.profileId||tab.profileId||'default',url:tab.info?.url||'',history:tab.info?.history,navigationPending:tab.info?.navigationPending===true,unloaded:tab.info?.loaded===false,favicon:tab.info?.favicon,lastTouchedAt:tab.info?.lastTouchedAt,lastActivityAt:tab.info?.lastActivityAt||tab.lastActivityAt,openedAt:tab.info?.openedAt,persist:tab.info?.persist===true,audioMuted:tab.info?.audioMuted===true,pendingOpen:tab.pendingOpen===true,newChatDraft:tab.newChatDraft}:{}),...(tab.type==='reminder'?{reminderId:tab.reminderId,reminderListId:tab.reminderListId,lifeBinding:tab.lifeBinding}:{}),...(tab.type==='instant-message'?{conversationId:tab.conversationId,conversationType:tab.conversationType,lifeBinding:tab.lifeBinding}:{}),...(tab.type==='scratch'?{scratchHostId:tab.scratchHostId||'local',scratchId:tab.scratchId}:{}),...(tab.type==='files'?{workspaceId:tab.workspaceId}:{}),...(tab.type==='markdown'?documentSessionMetadata(tab):{}),...(tab.type==='unavailable'?{unavailableDescriptor:tab.unavailableDescriptor,unavailableReason:tab.unavailableReason}:{}),...(tab.type==='terminal'?{terminal:tab.terminal,hostId:tab.hostId,clientTerminalView:tab.clientTerminalView}:{}),...(['run','agent-terminal'].includes(tab.type)&&tab.runId?{runId:tab.runId}:{}),...(tab.type==='workspace'?{workspaceId:tab.workspaceId,hostId:tab.hostId,hostName:tab.hostName,workspacePage:tab.workspacePage,projectId:tab.projectId,workspaceName:tab.workspaceName,hidden:tab.hidden}:{}),...(['remote-run','remote-document'].includes(tab.type)?{hostId:tab.hostId,runId:tab.runId}:{}),...(tab.type==='remote-document'?{documentId:tab.documentId,workspaceId:tab.workspaceId,projectId:tab.projectId,mediaType:tab.mediaType,preview:tab.preview===true,previewTabId:tab.previewTabId}:{})}))};
   const json=JSON.stringify(session);
   if(json!==lastWorkspace){
     // Sidebar/state repaint can save the same snapshot after owner hydration.
@@ -273,7 +279,14 @@ async function restoreWorkspace() {
     state.chatDrafts={...saved.chatDrafts,...state.chatDrafts};selectedChildren.clear();for(const [parent,child] of Object.entries(saved.selectedChildren||{}))selectedChildren.set(parent,restoredBrowserIds.get(child)||child);
     const restored=tabs.length?tabs.filter(tab=>!tab.parentId||tabs.some(parent=>parent.id===tab.parentId&&['run','remote-run','workspace'].includes(parent.type))):state.tabs;
     state.tabs=mergeOpenedTabs(restored,state.tabs);state.page=interim?state.page:saved.page||'home';state.engineSection=saved.engineSection||'resources';
-    try{restoreTeamState(saved.team,existingBrowser);retainedTeamSession=null;}catch(error){retainedTeamSession=saved.team||null;reportWindowRestore({outcome:'failed',stage:'team',attempts:1});toast('Team tools could not be restored. They are retained and unchanged.');}
+    try{
+      const team=await restoreTeamBrowsers(saved.team,existingBrowser,async tab=>{
+        const pending=window.desktop.browser({action:'create',group:'team',restore:true,deferLoad:true,unloaded:true,contentTabId:tab.contentTabId||tab.browserId,profileId:tab.profileId||'default',url:tab.url||'',history:tab.history,navigationPending:tab.navigationPending===true,title:tab.title,hidden:!!tab.hidden,favicon:tab.favicon,openedAt:tab.openedAt,lastTouchedAt:tab.lastTouchedAt,lastActivityAt:tab.lastActivityAt,persist:tab.persist===true,audioMuted:tab.audioMuted===true});
+        try{return await restoreStep('team-child',()=>pending);}
+        catch(error){pending.then(info=>{const current=teamState().tabs.find(item=>item.id===tab.id&&item.restoreFailed&&item.browserId===tab.browserId);if(current){current.browserId=info.id;delete current.restoreFailed;saveWorkspace();renderTeamTools();}else void window.desktop.browser({action:'close',presentationOnly:true,id:info.id}).catch(()=>{});},()=>{});throw error;}
+      });
+      restoreTeamState(team,existingBrowser);retainedTeamSession=null;
+    }catch(error){retainedTeamSession=saved.team||null;reportWindowRestore({outcome:'failed',stage:'team',attempts:1});toast('Team tools could not be restored. They are retained and unchanged.');}
     state.tab=interim==='overview'?'overview':interim&&state.tabs.some(tab=>tab.id===interim)?interim:state.tabs.some(tab=>tab.id===saved.active)?saved.active:'overview';
     if(!saved.rendererRecovery)for(const info of existingBrowser.filter(item=>item.loaded!==false&&!item.persist&&item.id!==state.tab))try{await window.desktop.browser({action:'unload',id:info.id});info.loaded=false;}catch{/* Protected audible, agent-owned or downloading views retain their work. */}
     state.recoveryGeneration=saved.recoveryGeneration||0;
@@ -481,6 +494,14 @@ function keepFilePlacement(document,sourceId){
   for(const tab of state.tabs)if(tab!==document&&tab.filePlacementAnchor===sourceId)delete tab.filePlacementAnchor;
   document.filePlacementAnchor=sourceId;
 }
+// D02-09: open the owner's private setup shell beside the current tab and wait for it to finish.
+async function runClaudeSetupShell(){
+  const session=await window.desktop.terminal({action:'claude-setup'});
+  const current=state.tabs.find(item=>item.id===state.tab);
+  openTab({...terminalTabFor(session),privateSession:true,...(current?.parentId?{parentId:current.parentId}:{})},current?.id||null);
+  render();
+  return window.desktop.terminal({action:'private-exit',id:session.id});
+}
 function openTab(tab, afterId=null) {
   const linkedInsertion = tab.type === 'browser' && !!afterId;
   if (linkedInsertion) tab.linkedInsertion = true;
@@ -608,7 +629,7 @@ function navigate(page, section) {
   document.querySelectorAll('.tab-add-menu[open],.chat-tab-add[open],.team-tab-add[open]').forEach(menu=>menu.open=false);
   const previous=state.tabs.find(tab=>tab.id===state.tab);
   if(previous?.type==='team' && page!=='team')void leaveTeamTools().catch(error=>toast(error.message));
-  if(['reminders','scratchpad'].includes(page)&&featureContentTabs){featureContentTabs.activate(page);return;}
+  if(['reminders','instant-messages','scratchpad'].includes(page)&&featureContentTabs){featureContentTabs.activate(page);return;}
   if(['omi','life','team'].includes(page)) { openFeatureTab(page); return; }
   if(page==='engine')state.engineSection=section||'resources';
   if(page==='life-section') { openFeatureTab('life'); return; }
@@ -728,10 +749,81 @@ function renderRemindersPage(container=$('#main')){
  if(standaloneReminders?.key!==key){standaloneReminders?.view.destroy();const host=document.createElement('section');standaloneReminders={key,host};container.replaceChildren(host);standaloneReminders.view=mountReminders(host,{scopes:reminderScopes,linkFor:reminderLink,onOpenRecord:(id,listId)=>newReminderTab(null,null,{id,listId,feature:'reminders'}),contentTabs:featureContentTabs?.adapter('reminders'),isCurrent:()=>JSON.stringify(state.data.life?.identity)===key,read:reminderRead,write:(action,input,idempotencyKey)=>reminderWrite(action,input,idempotencyKey,identity)});featureContentTabs?.register('reminders',standaloneReminders.view);}
  else container.replaceChildren(standaloneReminders.host);
 }
-window.addEventListener('pagehide',()=>{document.querySelectorAll('form[data-api-key-provider]').forEach(clearProviderAPIKeyDraft);for(const view of scratchViews.values()){view.persist();void view.leave();}});
+let instantMessagesStatus={key:'',enabled:false,available:false,checked:false},instantMessagesView,instantMessagesDelivery,instantMessagesDeliveryKey='';
+let instantMessagesStatusRequest=null,instantMessagesRetry=null,instantMessagesRetryCount=0;
+const instantMessagesSettingsChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('proteus-im-settings'):null;
+function stopInstantMessagesDelivery(){instantMessagesDeliveryKey='';instantMessagesDelivery?.stop();instantMessagesDelivery=null;}
+function updateInstantMessagesStatus(value,identity,{saved=false}={}){
+ const key=JSON.stringify(identity);
+ if(JSON.stringify(state.data.life?.identity)!==key)return;
+ instantMessagesStatusRequest=null;
+ clearTimeout(instantMessagesRetry);
+ instantMessagesRetry=null;
+ instantMessagesRetryCount=0;
+ instantMessagesStatus={key,enabled:value.enabled===true,available:value.available===true,checked:true};
+ const enabled=instantMessagesStatus.enabled&&instantMessagesStatus.available;
+ setInstantMessagesAvailable(enabled);
+ refreshBrowserHomeActions();
+ if(saved)instantMessagesSettingsChannel?.postMessage({accountId:identity.accountId});
+ if(!enabled)stopInstantMessagesDelivery();
+ else if(window.desktop&&instantMessagesDeliveryKey!==key){
+  stopInstantMessagesDelivery();
+  const captured=structuredClone(identity);
+  instantMessagesDeliveryKey=key;
+  void import('./features/instant-messages/desktop-delivery.js').then(({startDesktopInstantMessageDelivery})=>{
+   if(instantMessagesDeliveryKey!==key||JSON.stringify(state.data.life?.identity)!==key)return;
+   instantMessagesDelivery=startDesktopInstantMessageDelivery({accountId:captured.accountId,isCurrent:()=>instantMessagesDeliveryKey===key&&JSON.stringify(state.data.life?.identity)===key,request:(command,input)=>api('/api/life/instant-messages',{command,input,identity:captured})});
+  }).catch(()=>{if(instantMessagesDeliveryKey===key)stopInstantMessagesDelivery();});
+ }
+ render({sidebarOnly:true});renderTabs();renderChatSubtabs();
+ if(!enabled&&(state.page==='instant-messages'||state.tabs.find(tab=>tab.id===state.tab)?.type==='instant-message'))render();
+}
+function loadInstantMessagesStatus({force=false}={}){
+ const identity=state.data.life?.identity;
+ const key=state.data.life?.ready&&identity?JSON.stringify(identity):'';
+ if(instantMessagesStatus.key!==key){
+  stopInstantMessagesDelivery();
+  instantMessagesStatusRequest=null;
+  clearTimeout(instantMessagesRetry);
+  instantMessagesRetry=null;
+  instantMessagesRetryCount=0;
+  instantMessagesStatus={key,enabled:false,available:false,checked:false};
+  setInstantMessagesAvailable(false);
+  refreshBrowserHomeActions();
+ }
+ if(!key||instantMessagesStatusRequest||(!force&&(instantMessagesStatus.checked||instantMessagesRetry)))return;
+ const request={key};
+ instantMessagesStatusRequest=request;
+ void api('/api/life/instant-messages',{command:'settings.read',identity}).then(value=>{
+  if(instantMessagesStatusRequest===request)updateInstantMessagesStatus(value,identity);
+ }).catch(()=>{
+  if(instantMessagesStatusRequest!==request)return;
+  instantMessagesStatus.checked=false;
+  if(instantMessagesRetryCount++<2)instantMessagesRetry=setTimeout(()=>{
+   instantMessagesRetry=null;
+   loadInstantMessagesStatus();
+  },3000);
+ }).finally(()=>{if(instantMessagesStatusRequest===request)instantMessagesStatusRequest=null;});
+}
+if(instantMessagesSettingsChannel)instantMessagesSettingsChannel.onmessage=event=>{
+ if(!event.data?.accountId||event.data.accountId!==state.data?.life?.identity?.accountId)return;
+ instantMessagesStatusRequest=null;
+ loadInstantMessagesStatus({force:true});
+};
+window.addEventListener('pageshow',event=>{if(event.persisted)loadInstantMessagesStatus({force:true});});
+window.addEventListener('focus',()=>{if(state.data?.life?.ready&&!instantMessagesStatus.checked)loadInstantMessagesStatus({force:true});});
+window.addEventListener('proteus-im-disabled',event=>{const identity=state.data.life?.identity;if(identity&&event.detail?.accountId===identity.accountId)updateInstantMessagesStatus({enabled:false,available:true},identity);});
+function pickInstantMessageSources(kind,tab){const parent=state.tabs.find(row=>row.id===tab?.parentId),initialWorkspace=parent?.workspaceId||tab?.workspaceId||state.data.context?.defaultWorkspaceId;const workspaceSources=()=>[{hostId:'local',hostName:computerName(state.data.hostName),context:state.data.context,online:true},...workspaceOwners()].filter(owner=>owner.online).flatMap(owner=>(owner.context?.workspaces||[]).map(workspace=>({id:JSON.stringify([owner.hostId,workspace.id]),workspaceId:workspace.id,name:owner.hostName+' · '+workspace.name})));return openMessageSourcePicker(kind,{initialWorkspace,scratchOwners:()=>scratchComputers().filter(owner=>owner.online).map(owner=>({id:owner.id,name:owner.name})),scratchRequest:scratchOwnerRequest,workspaceSources,fileRequest:(source,action,args)=>{const [hostId,workspaceId]=JSON.parse(source),input={workspaceId,...args};return hostId==='local'?api('/api/workspace-explorer/'+action,input):peerFileRequest(hostId,action,input);}});}
+function renderInstantMessages(container=$('#main')){const identity=structuredClone(state.data.life?.identity),key=JSON.stringify(identity);if(!instantMessagesStatus.enabled||!instantMessagesStatus.available||key!==instantMessagesStatus.key){container.textContent='Instant Messages is unavailable. Check Life settings.';return;}if(instantMessagesView?.key!==key){instantMessagesView?.view.destroy();const host=document.createElement('section');instantMessagesView={key,host};instantMessagesView.view=mountInstantMessages(host,{accountId:identity.accountId,storageKey:'proteus.im-draft:'+reminderBinding()+':inbox',pickSources:kind=>pickInstantMessageSources(kind,null),contentTabs:featureContentTabs?.adapter('instant-messages'),onOpenRecord:row=>void newInstantMessageTab(null,null,{row,feature:'instant-messages'}),isCurrent:()=>JSON.stringify(state.data.life?.identity)===key,request:(command,input)=>api('/api/life/instant-messages',{command,input,identity})});featureContentTabs?.register('instant-messages',instantMessagesView.view);}container.replaceChildren(instantMessagesView.host);instantMessagesView.view.resume();}
+const instantMessageViews=new Map();
+async function newInstantMessageTab(parentId=null,replace=null,{row=null,feature=null}={}){if(!instantMessagesStatus.enabled||!instantMessagesStatus.available||!lifeVisible())throw Error('Enable Instant Messages in Life settings first.');const binding=reminderBinding();const existing=row&&state.tabs.find(tab=>tab.type==='instant-message'&&tab.conversationId===row.id&&tab.lifeBinding===binding&&(tab.parentId||null)===(parentId||null)&&(featureContentTabs?.owner(tab.id)||null)===(feature||null));if(existing){if(replace)return replace(existing);openTab(existing);return existing;}const tab={id:'instant-message-view:'+crypto.randomUUID(),type:'instant-message',label:row?.title||'Instant Messages',conversationId:row?.id||null,conversationType:row?.type||null,lifeBinding:binding,...(parentId?{parentId}:{})};if(replace){await replace(tab);return tab;}if(feature)featureContentTabs.adopt(feature,tab);openTab(tab);return tab;}
+function renderInstantMessageTab(tab,container=$('#main')){if(!instantMessagesStatus.enabled||!instantMessagesStatus.available||tab.lifeBinding!==reminderBinding()){container.textContent='Sign in to the Life account that owns this conversation and enable Instant Messages.';return;}let view=instantMessageViews.get(tab.id);if(!view){const host=document.createElement('section'),identity=structuredClone(state.data.life.identity),key=JSON.stringify(identity);view={host};view.controller=mountInstantMessages(host,{single:true,accountId:identity.accountId,storageKey:'proteus.im-draft:'+tab.lifeBinding+':'+tab.id,pickSources:kind=>pickInstantMessageSources(kind,tab),initialConversation:tab.conversationId?{id:tab.conversationId,title:tab.label,type:tab.conversationType}:null,isCurrent:()=>JSON.stringify(state.data.life?.identity)===key,onSelected:row=>{const title=row.title||'Conversation';if(tab.conversationId===row.id&&tab.conversationType===row.type&&tab.label===title)return;tab.conversationId=row.id;tab.conversationType=row.type;tab.label=title;tab.title=tab.label;saveWorkspace();renderTabs();renderChatSubtabs();featureContentTabs?.update();},request:(command,input)=>api('/api/life/instant-messages',{command,input,identity})});instantMessageViews.set(tab.id,view);}container.replaceChildren(view.host);view.controller.resume();}
+window.addEventListener('proteus-im-open',event=>{void(async()=>{const target=event.detail,identity=state.data.life?.identity;if(!identity||target?.accountId!==identity.accountId||!instantMessagesStatus.enabled||!instantMessagesStatus.available)throw Error('Sign in to the Life account that received this message.');const result=await api('/api/life/instant-messages',{command:'conversations.list',identity}),row=result.items?.find(item=>item.id===target.conversationId&&item.membership!=='pending');if(!row)throw Error('This conversation is unavailable to this account.');navigate('instant-messages');const tab=await newInstantMessageTab(null,null,{row,feature:'instant-messages'});await instantMessageViews.get(tab.id)?.controller.openDestination(target.parentId,target.messageId);})().catch(error=>toast(error.message));});
+window.addEventListener('pagehide',()=>{stopInstantMessagesDelivery();document.querySelectorAll('form[data-api-key-provider]').forEach(clearProviderAPIKeyDraft);for(const view of scratchViews.values()){view.persist();void view.leave();}});
 function render({preserveTeamBrowser=false,sidebarOnly=false}={}) {
   preserveTeamBrowser=preserveTeamBrowser&&(state.tabs.find(tab=>tab.id===state.tab)?.type==='team'||state.page==='team'&&state.tab==='overview')&&canPreserveTeamBrowser();
   const data = state.data; if (!data) return;
+  loadInstantMessagesStatus();
   reconcilePreviewProjects();
   reconcilePreviewChatPlacement();
   const outgoingBrowserRevision=browserSurfaceRevision();if(!preserveTeamBrowser&&!sidebarOnly)selectBrowserSurface();
@@ -749,7 +841,7 @@ function render({preserveTeamBrowser=false,sidebarOnly=false}={}) {
   const activePage=previewEnabled(state)&&inferredPage!=='context'&&previewAttentionChat&&['run','remote-run'].includes(chatTab?.type)&&previewAttentionChat===previewChatKey(chatTab)?'attention':inferredPage;
   if(previousFeature!==activePage){resourceRecents.reset();if(previewEnabled(state)){previewSidebarLayout.close();previewFeatureLimits.clear();}}
   const waiting = attentionItems().length;
-  const nav=[['home','<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V10Z"/><path d="M9 21v-7h6v7"/></svg>','Home',''],['schedules','◷','Schedules',data.schedules.length],['runs',pairedBubbles,'Chats',runningChats(data.runs)],['internet', '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>','Internet Searches',recentChats(data.runs).filter(r=>chatType(r)==='internet').length],['attention','!','Needs attention',waiting],...(lifeVisible()&&remindersAvailable()?[['reminders',reminderIcon,'Reminders','']]:[]),['scratchpad',scratchIcon,'Scratchpad',''],['omi','<svg class="transcription-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 10v4M6 7v10M10 3v18M14 8v8M18 5v14M22 10v4"/></svg>','Mnemosyne',''],...(lifeVisible()?[['life','♡','Life','']]:[]),['team','☷','Team Tools',''],['context','<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>','Workspaces',''],['engine','⚙','Engine Room','']];
+  const nav=[['home','<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V10Z"/><path d="M9 21v-7h6v7"/></svg>','Home',''],['schedules','◷','Schedules',data.schedules.length],['runs',pairedBubbles,'Chats',runningChats(data.runs)],['internet', '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>','Internet Searches',recentChats(data.runs).filter(r=>chatType(r)==='internet').length],['attention','!','Needs attention',waiting],...(lifeVisible()&&remindersAvailable()?[['reminders',reminderIcon,'Reminders','']]:[]),...(lifeVisible()&&instantMessagesStatus.enabled&&instantMessagesStatus.available?[['instant-messages',instantMessagesIcon,'Instant Messages','']]:[]),['scratchpad',scratchIcon,'Scratchpad',''],['omi','<svg class="transcription-nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 10v4M6 7v10M10 3v18M14 8v8M18 5v14M22 10v4"/></svg>','Mnemosyne',''],...(lifeVisible()?[['life','♡','Life','']]:[]),['team','☷','Team Tools',''],['context','<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>','Workspaces',''],['engine','⚙','Engine Room','']];
   const children=id=>['reminders','scratchpad'].includes(id)?resourceRecents.markup(id,id==='reminders'?reminderBinding():null,id==='reminders'?activeTab?.reminderId:activeTab?.scratchId,{valid:binding=>{try{const [host,root]=JSON.parse(binding);return !scratchRecentRoots.has(host)||scratchRecentRoots.get(host)===root;}catch{return false;}}}):previewEnabled(state)&&['runs','internet','schedules','attention'].includes(id)?previewFeatureChildren(id,['run','remote-run'].includes(chatTab?.type)?chatTab:null):id==='context'?(previewEnabled(state)?[]:recentWorkspaces()).map((w,i)=>`<button class="navchild" data-recent-workspace="${i}" title="${escape(w.name)}"><span>${escape(w.name)}</span><small>${escape(w.hostName)}</small></button>`).join(''):id==='attention'?attentionItems().slice(0,7).map(item=>`<button class="navchild" data-attention-item="${escape(item.id)}"><span>${escape(item.title)}</span></button>`).join(''):['runs','internet','schedules'].includes(id)?recentChats(data.runs).filter(r=>chatType(r)===(id==='internet'?'internet':id==='schedules'?'scheduled':'user')).slice(0,7).map((row,i)=>`<button class="navchild ${row.status==='running'?'chat-running':''}" data-recent-chat="${i}" data-recent-type="${id==='internet'?'internet':id==='schedules'?'scheduled':'user'}" title="${escape(row.title||'Chat')}"><span>${escape(row.title||'Chat')}</span><small>${escape(row.destinationName||computerName(data.hostName))}</small></button>`).join(''):id==='life'?lifeSections.map(([id,name])=>`<button class="navchild" data-life-section="${id}">${lifeSectionIcon(id)}<span>${escape(name)}</span></button>`).join(''):id==='engine'?engineNavigation(state.engineSection):id==='team'?'<button class="navchild" data-team-section="overview">Overview</button><button class="navchild" data-team-section="standup">Standup</button>':' ';
   previewSidebarLayout.beforeRender();
   capturePreviewSidebar();
@@ -774,9 +866,21 @@ function render({preserveTeamBrowser=false,sidebarOnly=false}={}) {
   if(tab?.type!=='files'||$('#main').dataset.fileBrowser!==tab.id){disposeFileBrowser?.();disposeFileBrowser=null;delete $('#main').dataset.fileBrowser;}
   if((tab?.type!=='markdown'&&!tab?.workspaceFile)||$('#main').dataset.textDocument!==tab.id){disposeTextDocument?.();disposeTextDocument=null;delete $('#main').dataset.textDocument;}
   chatSetupTabs.park();
-  $('#main').classList.remove('browser-main', 'run-main', 'remote-run-main', 'team-main', 'terminal-main','new-chat-main');
+  $('#main').classList.remove('browser-main', 'remote-desktop-main', 'remote-desktop-full-window', 'run-main', 'remote-run-main', 'team-main', 'terminal-main','new-chat-main');
   if(tab?.type!=='remote-document')void window.desktop?.artifactPreview?.({action:'hide'}).catch(()=>{});
-  if (tab?.type === 'schedule') renderSchedule(tab.id);
+  const outgoingDemoID=main.firstElementChild?.dataset.remoteDesktopPicker;
+  if(outgoingDemoID!==tab?.id)desktopDemoViews.get(outgoingDemoID)?.viewer?.pause();
+  if(desktopDemoViews.size){
+    const tabIDs=new Set(state.tabs.map(item=>item.id));
+    for(const [id,demo] of desktopDemoViews){
+      if(!tabIDs.has(id)){
+        demo.viewer?.dispose();
+        desktopDemoViews.delete(id);
+      }
+    }
+  }
+  if(tab?.type==='remote-desktop') renderRemoteDesktopPicker(tab);
+  else if (tab?.type === 'schedule') renderSchedule(tab.id);
   else if (tab?.type === 'run') renderRun(tab.runId||tab.id);
   else if(tab?.type==='workspace')void renderWorkspace(tab);
   else if (tab?.type === 'remote-run') void renderRemoteRun(tab);
@@ -794,6 +898,7 @@ function render({preserveTeamBrowser=false,sidebarOnly=false}={}) {
   else if (tab?.type === 'files') renderFileBrowser(tab);
   else if(tab?.type==='scratch')renderScratchTab(tab);
   else if(tab?.type==='reminder')renderReminderTab(tab);
+  else if(tab?.type==='instant-message')renderInstantMessageTab(tab);
   else if (tab?.type === 'markdown') renderMarkdown();
   else if (tab?.type === 'standup') renderStandup();
   else if (tab?.type === 'omi') renderOmi();
@@ -814,11 +919,13 @@ function render({preserveTeamBrowser=false,sidebarOnly=false}={}) {
   else if (state.page === 'omi') renderOmi();
   else if (state.page === 'life') renderLife();
   else if (state.page === 'reminders') renderRemindersPage();
+  else if (state.page === 'instant-messages') renderInstantMessages();
   else if (state.page === 'scratchpad') renderScratchpad();
   else renderOverview();
   if(tab?.type!=='remote-run'&&tab?.type!=='browser')renderChatSubtabs();
   }
   queueMicrotask(()=>{
+    if(instantMessagesView&&!instantMessagesView.host.isConnected)instantMessagesView.view.pause();for(const view of instantMessageViews.values())if(!view.host.isConnected)view.controller.pause();
     for(const view of scratchViews.values())if(!view.host.isConnected)void view.leave();
     for(const [key,view] of scopedReminderViews)if(!view.host.isConnected){scopedReminderViews.delete(key);view.controller.destroy();}
     for(const [key,view] of reminderViews)if(!view.host.isConnected){reminderViews.delete(key);view.controller.destroy();}
@@ -1069,7 +1176,7 @@ function updateConversation(run) {
     questionAttachments:{providerId:run.schedule.provider,mediaTypes:state.data.questionAttachmentMediaTypes||{},destination:computerName(state.data.hostName)+' · '+run.title,chatId:run.id,send:(action,args)=>api('/api/attachments',{action,...args})},
     clearQuestion:async question=>{await api(`/api/runs/${run.id}/clear-question`,{questionId:question.id});await loadRunView(run.id);renderRun(run.id);},
     answerQuestion:async(question,answer,messageId,delivery)=>{await api(`/api/runs/${run.id}/${question.blocking?'reply':'answer-question'}`,{answer,messageId,...delivery,...(question.blocking?{requestId:question.id}:{questionId:question.id})});await loadRunView(run.id);renderRun(run.id);},
-    reviewScheduleAccess:values=>api('/api/schedule-access/review',{id:run.id,...values}),readAttachment:sha256=>readLocalAttachment(run.id,sha256),recover:async(action,expectedFailureEventAt)=>{const modelOptions=action==='continue'?state.chatModelDrafts[run.id]:null;await api(`/api/runs/${run.id}/recover`,{action,expectedFailureEventAt,...(modelOptions?{modelOptions}:{})});if(action==='continue')delete state.chatModelDrafts[run.id];await loadRunView(run.id);renderRun(run.id);},notify:toast,
+    reviewScheduleAccess:values=>api('/api/schedule-access/review',{id:run.id,...values}),readAttachment:sha256=>readLocalAttachment(run.id,sha256),setAllowanceAuto:async enabled=>{await api(`/api/runs/${run.id}/recover`,{action:'allowance-auto',enabled});await loadRunView(run.id);renderRun(run.id);},recover:async(action,expectedFailureEventAt)=>{const modelOptions=action==='continue'?state.chatModelDrafts[run.id]:null;await api(`/api/runs/${run.id}/recover`,{action,expectedFailureEventAt,...(modelOptions?{modelOptions}:{})});if(action==='continue')delete state.chatModelDrafts[run.id];await loadRunView(run.id);renderRun(run.id);},notify:toast,
     loadEarlier:async()=>{const current=localHistories.get(run.id);if(!current?.earlier)return;await loadRunView(run.id,current.eventStart);if(state.tabs.some(tab=>tab.id===state.tab&&tab.type==='run'&&(tab.runId||tab.id)===run.id))renderRun(run.id);},
     edit:entry=>{const input=$('#followup');if(!input)return;if((input.value.trim()&&input.value!==entry.text||selectedAttachments('run:'+run.id).length)&&!confirm('Replace the current unsent draft with this message?'))return;input.value=entry.text||'';input.dispatchEvent(new Event('input'));input.focus();const restored=restoreSentAttachments('run:'+run.id,entry.data?.delivery?.id);if((entry.data?.attachments?.length||0)>restored)toast('Text restored. Some files are no longer available here; reattach them before sending.');},
     time, activityTime:value=>time(value,undefined,true), copy: text => window.desktop ? window.desktop.copyText(text) : navigator.clipboard.writeText(text),
@@ -1098,7 +1205,7 @@ function renderRun(id) {
   const interacting=!pendingChanged&&main.contains(document.activeElement)&&document.activeElement.matches('input,select,textarea')&&document.activeElement.id!=='followup';
   if(main.dataset.runId===id && $('#conversation-host') && (main.dataset.controlSignature===controlSignature || interacting)) {
     if(main.dataset.controlSignature!==controlSignature)main.dataset.deferredControls='true';else delete main.dataset.deferredControls;
-    updateConversation(run);renderUpdateCard(main,state.data.updates,run.id,escape,()=>{state.engineSection='updates';openFeatureTab('engine');},run=>runTab(run));
+    updateConversation(run);renderUpdateCard(main,state.data.updates,run.id,escape,()=>{state.engineSection='updates';openFeatureTab('engine');},run=>runTab(run),{api,refresh:()=>refresh(true),report:error=>toast(error.message)});
     reviewLocalFailure(run);
     const input=$('[data-usage-input]'),output=$('[data-usage-output]'),approvals=$('[data-auto-approvals]');
     // Streaming refreshes reach this path several times per second; unchanged text is not rewritten.
@@ -1124,9 +1231,20 @@ function renderRun(id) {
   const modelDraft = state.chatModelDrafts[id] || run.nextModelOptions || run.schedule;
   replaceChatContent(`<div class="heading resource-heading chat-resource-heading"><div class="resource-heading-row"><div class="resource-heading-path">${previewChatBreadcrumb(run)}</div><div class="actions resource-heading-actions"><button id="toggle-chat-details">${state.showChatDetails?'Chat':'Details'}</button>${run.chatType==='internet'?'<button id="chat-promote" class="chat-secondary-action">Promote to User Chat</button>':''}<button id="chat-move" class="chat-secondary-action">Move</button><button id="chat-archive" class="chat-secondary-action">${run.archivedAt?'Unarchive':'Archive'}</button><button id="chat-delete" class="chat-secondary-action danger">Delete</button>${badge(run.status)}</div></div><div class="resource-heading-row"><div class="chat-title-line"><h1>${escape(run.title)}</h1><button id="chat-rename" class="chat-rename" type="button" aria-label="Rename chat" title="Rename chat">✎</button></div><div id="chat-content-size"></div></div><div class="resource-heading-row"><span class="resource-heading-details" title="Chat ID ${escape(run.id)}">Created ${escape(time(run.createdAt))} · Last message <span data-last-chat-message>${escape(time(lastChatMessageAt(run)))}</span> · ${escape(run.schedule.provider)} · ${escape(run.schedule.model || (run.schedule.provider==='rehearsal'?'Local rehearsal, no AI calls':'Provider default model'))}</span><div data-chat-draft-status></div></div></div><div class="grid chat-grid"><section class="card chat-pane"><div id="conversation-host"></div>${pending?`<div class="pending" ${pendingQuestionHasCard(run)?'hidden':''}>${previewEnabled(state)&&pending.type==='permission'?'':`<div class="eyebrow">Your input is needed</div><p data-chat-prompt>${escape(pending.question)}</p>`}${pending.details&&!(previewEnabled(state)&&pending.type==='permission')?`<div id="request-summary"></div><details class="raw-details"><summary>Raw request</summary><pre>${escape(JSON.stringify(pending.details,null,2))}</pre></details>`:''}${pending.type==='permission'?(previewEnabled(state)||pending.details?.kind==='scoped-command'?permissionChoices(pending,run):`<div class="actions"><button id="deny">Deny</button><button class="primary" id="approve">${pending.details?.kind==='folder-access'?'Add folder to this chat':'Approve once'}</button></div>`+permissionChoices(pending,run)):`<textarea id="answer" placeholder="Add your feedback…" rows="2">${escape(state.chatAnswerDrafts[answerKey]||'')}</textarea><div id="question-attachments"></div><div class="user-question-choices">${(pending.choices||[]).map((choice,index)=>`<button type="button" data-pending-choice="${index}">${escape(typeof choice==='string'?choice:choice.label)}</button>`).join('')}</div><div class="actions"><button class="primary" id="reply">Send feedback</button></div>`}</div>`:run.status==='running'?'<p class="note" role="status"><span class="spinner" aria-hidden="true"></span>'+escape(workingMessage(run))+'</p>':''}${run.status==='queued'?`<p class="note" role="status">${escape(run.queueReason||'Preparing this chat…')}</p>`:''}<div class="composer"><textarea id="followup" placeholder="${active?'Add an update while this runs…':'Continue this conversation…'}" rows="2">${escape(state.chatDrafts[id]||'')}</textarea><div class="composer-footer"><div id="run-attachments"></div><div class="composer-models" ${providerUsesModel(run.schedule.provider)?'':'hidden'}><input type="hidden" id="run-provider" value="${escape(run.schedule.provider)}">${modelPicker('run-model',modelDraft.model,run.schedule.provider)}${modelControls('run-model',modelDraft,true)}<button class="subtle" id="run-model-refresh" aria-label="Refresh model choices" title="Refresh model choices">↻</button></div><div class="composer-actions">${active&&state.data.providerSteering?.[run.schedule.provider]?`<button id="steer" data-steer-mode="${run.schedule.provider==='claude'?'interrupt-and-continue':'steer'}" title="Send into the running turn using its current model settings" ${run.status!=='running'?'disabled':''}>Steer</button>`:''}<button class="primary" id="continue" title="${active?'Send after the current turn finishes':'Send message'}">${active?'Queue':'Send ↑'}</button>${['running','awaiting_input'].includes(run.status)?'<button class="danger" id="cancel" title="Stop the running turn">Stop</button>':''}</div></div>${run.queuedMessages?.length?`<p class="note">${run.queuedMessages.length} message(s) ${['failed','interrupted'].includes(run.status)?'waiting for this chat to continue.':'queued for after this turn.'}</p>${run.queuedMessages.map(m=>`<div class="queued-message"><span>${escape(m.prompt.slice(0,120))}</span>${run.status==='running'&&state.data.providerSteering?.[run.schedule.provider]&&(!m.attachmentDispatch||(run.events.find(e=>e.data?.delivery?.id===m.id)?.data?.attachments||[]).length>0&&(run.events.find(e=>e.data?.delivery?.id===m.id)?.data?.attachments||[]).every(file=>state.data.providerSteeringMediaTypes?.[run.schedule.provider]?.includes(file.mediaType)))?`<button data-steer-queued="${escape(m.id)}" title="Send now using the current turn’s model">Steer now</button>`:''}<button data-edit-queued="${escape(m.id)}">Edit</button><button data-remove-message="${escape(m.id)}" aria-label="Remove queued message">×</button></div>`).join('')}`:''}</div></section><div class="stack chat-details">${renderRunDetails(run,{desktopPreview:previewEnabled(state),permissionHTML:permissionControls(run.permissionContext,{runId:run.id}),mcp:state.data.mcpStatusProviders?.includes(run.schedule.provider)})}</div></div>`);
   bindAllowancePreference(main,{run,command:payload=>api(`/api/runs/${run.id}/recover`,payload),reload:async()=>{await loadRunView(id);renderRun(id);},notify:toast});
+  const scheduleId=run.schedule.permissionScope?.id||run.schedule.id;
+  const ownerSchedule=chatType(run)==='scheduled'&&state.data.schedules.find(candidate=>candidate.id===scheduleId&&!candidate.error);
+  if(ownerSchedule){
+    const button=document.createElement('button');
+    button.type='button';button.textContent='Saved workflow access';
+    button.onclick=()=>{
+      openTab({id:scheduleId,label:ownerSchedule.name,type:'schedule'});
+      requestAnimationFrame(()=>$('#schedule-access-review')?.scrollIntoView({block:'start'}));
+    };
+    main.querySelector('[data-auto-approvals]')?.parentElement?.after(button);
+  }
   bindChatFolderTrust(main,{run,request:payload=>api('/api/permissions',payload),pick:()=>window.desktop.choosePaths({kind:'folder'}),refresh:async()=>{await loadRunView(id);renderRun(id);},notify:toast});
   renderChatSubtabs();
-  updateConversation(run);renderUpdateCard(main,state.data.updates,run.id,escape,()=>{state.engineSection='updates';openFeatureTab('engine');},run=>runTab(run));
+  updateConversation(run);renderUpdateCard(main,state.data.updates,run.id,escape,()=>{state.engineSection='updates';openFeatureTab('engine');},run=>runTab(run),{api,refresh:()=>refresh(true),report:error=>toast(error.message)});
   reviewLocalFailure(run);
   main.querySelectorAll('.chat-details details').forEach(d=>{if(expanded.has(detailKey(d)))d.open=true;});
   const details = $('.chat-details'); details.dataset.runId = id; details.scrollTop = state.detailScroll[id] || 0;
@@ -1220,7 +1338,7 @@ function renderProviders() {
     const authPanel=`<div data-provider-auth="${id}"></div>`;
     return `<section class="card"><div class="heading"><h2>${name}</h2>${badge(p?.available?'Connected':p?'Unavailable':'Not checked')}</div><p class="note">${id==='shared-llm'?'Uses enabled models on paired computers over the encrypted relay. '+escape(p?.capabilities?.context||'Add a shared provider below.') : id==='llama-cpp'?'Uses your configured llama.cpp server. HTTPS, API keys and a private server CA are supported. '+escape(p?.capabilities?.context||'Start the server, then refresh models.') : id==='mtplx'?'Uses the running MTPLX server on this Mac. '+escape(p?.capabilities?.context||'Local reasoning, tools and media capabilities are reported by this computer.') : id==='copilot'?'Uses the official Copilot SDK and your Copilot account. '+escape(p?.fusion?.note||''):id==='codex'?'Uses the installed Codex CLI and its existing sign-in. Run codex login on this computer if needed.':'Uses Claude Code for chats on this computer.'}</p>${id==='claude'?authPanel:''}<div class="actions"><button data-refresh-provider="${id}">Refresh connection & models</button>${id!=='claude'&&p?.authenticationCommand&&!p?.available?`<button data-copy-provider-login="${id}">Copy sign-in command</button>`:''}</div>${id==='claude'?'':authPanel}${p?.error&&!inlineClaudeSignIn?`<p class="banner">${escape(p.error)}</p>`:''}<p class="note">${p?.checkedAt?'Checked '+escape(time(p.checkedAt)):'Not checked'} · refreshes at launch and every five minutes</p><p class="note">${['mtplx','llama-cpp','shared-llm'].includes(id)?'Local inference; subscription allowance is not reported. Actual token usage appears in chat Details.':'View allowance and reset details in Engine Room → Usage.'}</p><ul class="nextlist">${(p?.models || []).map(m=>`<li><span>${escape(m.name||m.id)}</span><div><code>${escape(m.id)}</code><div class="note">Effort: ${escape(m.controls?.reasoningEfforts?.join(', ') || 'Not reported')}<br>${(m.controls?.contextTiers || []).map(t=>escape(contextSize(t))).join('<br>')}<br>Speed: ${escape((m.controls?.serviceTiers || []).map(t=>t.name||t.id).join(', ') || 'Provider default')}</div></div></li>`).join('')}</ul>${id==='codex'?'<p class="note">Selected instructions and skills are supplied as context. Agent prompts work when they do not declare editor-specific tool filters. Codex grants MCP access per selected server; each provider has separate workspace approvals. Chats remain with their original provider.</p>':''}</section>`;
   }).join('')}</div>`;
-  renderProviderAuthPanels(main,markup,{api,providerStatuses:statuses,openExternal:window.desktop?url=>window.desktop.openExternal(url):undefined,onConnected:async providerId=>{await api('/api/provider',{provider:providerId,force:true});await refresh(true);}});
+  renderProviderAuthPanels(main,markup,{api,providerStatuses:statuses,openExternal:window.desktop?url=>window.desktop.openExternal(url):undefined,runClaudeSetup:window.desktop?.terminal?runClaudeSetupShell:undefined,onConnected:async providerId=>{await api('/api/provider',{provider:providerId,force:true});await refresh(true);}});
   pickerSettings.dataset.providerPicker='';pickerSettings.classList.add('card');
   main.querySelector('.grid').before(pickerSettings);
   pickerSettings.updateProviderPicker??=mountProviderPicker(pickerSettings,{api,escape,onSaved:next=>{
@@ -1245,7 +1363,7 @@ function renderProviders() {
     mountAPIKeyProviderSettings(card.querySelector('[data-deepseek-settings]'),'deepseek',status,keyOptions,previousKeyForms.get('deepseek'));
     card.querySelectorAll('[data-deepseek-rate]').forEach((node,index)=>bindDeepSeekPricing(node,status.models[index].pricing));
   }
-  const sharedRoot=sharedSettings||document.createElement('section');sharedRoot.dataset.sharedInference='';sharedRoot.classList.add('card');$('#main').append(sharedRoot);if(!sharedSettings)void mountSharedInference(sharedRoot,{api,escape,toast});
+  const sharedRoot=sharedSettings||document.createElement('section');sharedRoot.dataset.sharedInference='';sharedRoot.classList.add('card');main.querySelector('.grid').append(sharedRoot);if(!sharedSettings)void mountSharedInference(sharedRoot,{api,escape,toast});
   document.querySelectorAll('[data-copy-provider-login]').forEach(button=>button.onclick=async()=>{
     const command=statuses[button.dataset.copyProviderLogin]?.authenticationCommand;
     if(!command)return;
@@ -1335,7 +1453,7 @@ async function finishNewTab(blank,created){
  contentTabSync.close(scope,blank.contentTabId||blank.id);
  const existing=state.tabs.find(tab=>tab!==blank&&tab.parentId===parentId&&(tab.id===created.id||['run','remote-run'].includes(created.type)&&['run','remote-run'].includes(tab.type)&&(tab.runId||tab.id)===runId)),next=existing||{...created,pendingOpen:true,...(parentId?{parentId}:{})};
  featureContentTabs?.replace(blank.id,next);
- state.tabs=state.tabs.filter(tab=>tab!==blank&&tab!==existing);state.tabs.splice(index<0?state.tabs.length:Math.min(index,state.tabs.length),0,next);void window.desktop.browser({action:'close',id:blank.id}).catch(error=>toast(error.message));
+ state.tabs=state.tabs.filter(tab=>tab!==blank&&tab!==existing);state.tabs.splice(index<0?state.tabs.length:Math.min(index,state.tabs.length),0,next);if(blank.type==='browser')void window.desktop.browser({action:'close',id:blank.id}).catch(error=>toast(error.message));
  if(active){state.tab=next.id;if(parentId)selectedChildren.set(parentId,next.id);render();}else{renderTabs();renderChatSubtabs();saveWorkspace();}
  // Chat creation can register its descriptor before this local replacement.
  // Settle that membership first, then publish this explicit placement against
@@ -1669,6 +1787,10 @@ async function descriptorFor(tab,parent){
   }
   return null;
 }
+async function syncBrowserCommand(tab,value){
+  try{return await window.desktop.browser(value);}
+  catch(error){error.tabSyncIssue={id:tab.contentTabId||tab.id,operation:value.action};throw error;}
+}
 const contentTabSync=createTabSynchronizer({navigation:true,explicitCloseOnly:true,syncOrder:scope=>!scope.hostId,pendingStorage:desktopWindowId==='main'?localStorage:{getItem:key=>localStorage.getItem('window:'+desktopWindowId+':'+key),setItem:(key,value)=>localStorage.setItem('window:'+desktopWindowId+':'+key,value),removeItem:key=>localStorage.removeItem('window:'+desktopWindowId+':'+key)},
   // A legacy saved project can contain never-registered browsers/history as
   // well as chats. Keep their evidence until explicit Windows recovery. Once
@@ -1701,7 +1823,7 @@ const contentTabSync=createTabSynchronizer({navigation:true,explicitCloseOnly:tr
       if(!(tab.info||tab).navigationPending&&!tab.pendingOpen)continue;
       const current=await descriptorFor(tab,parent),descriptor=savedById.get(current?.id);
       if(!acknowledgesBrowserNavigation(current,descriptor))continue;
-      const info=await window.desktop.browser({action:'apply-history',id:tab.browserId||tab.id,url:descriptor.url,history:descriptor.history,title:descriptor.history.entries[descriptor.history.index]?.title||descriptor.title,expectedURL:current.url,expectedEntryId:current.history.currentEntryId});
+      const info=await syncBrowserCommand(tab,{action:'apply-history',id:tab.browserId||tab.id,url:descriptor.url,history:descriptor.history,title:descriptor.history.entries[descriptor.history.index]?.title||descriptor.title,expectedURL:current.url,expectedEntryId:current.history.currentEntryId});
       if(tab.info)tab.info=info;else Object.assign(tab,{url:info.url,history:info.history,nativeTitle:info.title,navigationPending:info.navigationPending});
     }
   },
@@ -1771,7 +1893,7 @@ const contentTabSync=createTabSynchronizer({navigation:true,explicitCloseOnly:tr
         if(descriptor.type==='browser'){
           const info=tab.info||tab;
           if(Date.parse(descriptor.lastActivityAt)>Date.parse(info.lastActivityAt||'1970-01-01')||!info.openedAt&&descriptor.openedAt||Date.parse(descriptor.lastTouchedAt)>Date.parse(info.lastTouchedAt||'1970-01-01')||descriptor.favicon&&descriptor.favicon!==info.favicon){
-            const updated=await window.desktop.browser({action:'sync-metadata',id:tab.browserId||tab.id,openedAt:descriptor.openedAt,lastTouchedAt:descriptor.lastTouchedAt,lastActivityAt:descriptor.lastActivityAt,favicon:descriptor.favicon});
+            const updated=await syncBrowserCommand(tab,{action:'sync-metadata',id:tab.browserId||tab.id,openedAt:descriptor.openedAt,lastTouchedAt:descriptor.lastTouchedAt,lastActivityAt:descriptor.lastActivityAt,favicon:descriptor.favicon});
             if(tab.info)tab.info=updated;else Object.assign(tab,{openedAt:updated.openedAt,lastTouchedAt:updated.lastTouchedAt,lastActivityAt:updated.lastActivityAt,favicon:updated.favicon});
           }
         }
@@ -1787,13 +1909,13 @@ const contentTabSync=createTabSynchronizer({navigation:true,explicitCloseOnly:tr
         }
         if(tab.hidden!==!!descriptor.hidden){await setTabVisibility(tab,!!descriptor.hidden);changed=true;}
         for(const field of ['openedAt','lastTouchedAt','lastActivityAt'])if(descriptor[field]&&tab[field]!==descriptor[field]){tab[field]=descriptor[field];changed=true;}
-        if(descriptor.type==='browser'&&!!(tab.info?.persist||tab.persist)!==!!descriptor.persist){const info=await window.desktop.browser({action:'persist',id:tab.browserId||tab.id,enabled:!!descriptor.persist,passive:true});if(tab.info)tab.info=info;else tab.persist=!!descriptor.persist;changed=true;}
+        if(descriptor.type==='browser'&&!!(tab.info?.persist||tab.persist)!==!!descriptor.persist){const info=await syncBrowserCommand(tab,{action:'persist',id:tab.browserId||tab.id,enabled:!!descriptor.persist,passive:true});if(tab.info)tab.info=info;else tab.persist=!!descriptor.persist;changed=true;}
         if((tab.customTitle||tab.label||tab.title)!==descriptor.title||tab.customTitle!==descriptor.customTitle){tab.customTitle=descriptor.customTitle;if(scope.scope==='team')tab.title=descriptor.title;else tab.label=descriptor.title;changed=true;}
         if(descriptor.type==='browser'&&!preservedNavigation.has(descriptor.id)&&!tab.remotePreviewURL&&(JSON.stringify(normalizeContentTabHistory(tab.info?.history||tab.history))!==JSON.stringify(normalizeContentTabHistory(descriptor.history))||(tab.info?.sharedURL||tab.sharedURL||tab.info?.url||tab.url||'')!==descriptor.url||((tab.info?.loaded===false||tab.loaded===false)&&(tab.info?.title||tab.nativeTitle||tab.title)!==(descriptor.history?.entries[descriptor.history.index]?.title||descriptor.title)))){
           const localURL=tab.info?.url||tab.url||'';
           const discardPending=discardPendingNavigation&&discardPendingIds.includes(descriptor.id);
           if((tab.info?.privateLocal||tab.privateLocal||localURL&&syncableTabURL(localURL)===null)&&!discardPending)continue;
-          const info=await window.desktop.browser({action:'apply-history',id:tab.browserId||tab.id,url:descriptor.url,title:descriptor.history?.entries[descriptor.history.index]?.title||descriptor.title,history:descriptor.history,expectedURL:localURL,expectedEntryId:(tab.info?.history||tab.history)?.currentEntryId||null,discardPending});
+          const info=await syncBrowserCommand(tab,{action:'apply-history',id:tab.browserId||tab.id,url:descriptor.url,title:descriptor.history?.entries[descriptor.history.index]?.title||descriptor.title,history:descriptor.history,expectedURL:localURL,expectedEntryId:(tab.info?.history||tab.history)?.currentEntryId||null,discardPending});
           if(tab.info)tab.info=info;else Object.assign(tab,{url:info.url,history:info.history,nativeTitle:info.title});changed=true;
         }
       }
@@ -1931,6 +2053,21 @@ function selectedChatParent(){
  if(['run','remote-run','workspace'].includes(selected?.type))return selected;
  return parent&&['run','remote-run','workspace'].includes(parent.type)?parent:null;
 }
+if(window.desktop?.projectActivity){
+ let projectActivityFrame=0;
+ function recordProjectActivity(event){
+  if(!event.isTrusted||event.target.closest?.('dialog,[data-close]')||projectActivityFrame)return;
+  projectActivityFrame=requestAnimationFrame(()=>{
+   projectActivityFrame=0;
+   const active=state.tabs.find(tab=>tab.id===state.tab);
+   const parent=selectedChatParent(),project=parent?.projectId?parent:active;
+   if(!project?.projectId||!project.workspaceId)return;
+   const destination={hostId:project.hostId||'local',workspaceId:project.workspaceId,projectId:project.projectId};
+   void window.desktop.projectActivity(destination).catch(()=>{});
+  });
+ }
+ for(const event of ['click','keydown'])document.addEventListener(event,recordProjectActivity,true);
+}
 async function newWorkspaceChat(parent,internet=false,prompt=''){
  return beginChatSetup(null,{parentId:parent.id,workspaceId:parent.workspaceId,projectId:parent.projectId||workspaceProjectsCatalog(state)?.defaultProjectIds?.[parent.workspaceId],hostId:parent.hostId,lockWorkspace:true,prompt,...(internet?{chatType:'internet'}:{})});
 }
@@ -1959,6 +2096,7 @@ async function releaseChatChildViews(parent){
   const ids=new Set(children.map(child=>child.id));state.tabs=state.tabs.filter(tab=>!ids.has(tab.id));
 }
 async function closeChildTab(tab){
+  if(tab.type==='instant-message'){instantMessageViews.get(tab.id)?.controller.destroy();instantMessageViews.delete(tab.id);}
   if(tab.type==='reminder'){const view=reminderViews.get(tab.id);if(view&&!view.controller.canClose())return;view?.controller.destroy();reminderViews.delete(tab.id);}
   if(tab.type==='scratch'){await disposeScratchTab(tab);}
   const closingScope=tabScope(tab),closingDescriptor=await descriptorFor(tab,state.tabs.find(item=>item.id===tab.parentId));
@@ -1982,24 +2120,26 @@ async function closeChildTab(tab){
 }
 function replaceChatContent(html){$('#main').innerHTML=html;}
 function renderChatSubtabs(){
-  const parent=selectedChatParent();if(!parent){cleanupChatEdges?.();$('#chat-subtabs')?.remove();return;}
+  const parent=selectedChatParent(),previousBar=$('#chat-subtabs');
+  const previousParent=previousBar?.dataset.parentId;
+  if(!parent){detachChildTabStrip(previousBar);return;}
   const previews=state.tabs.filter(tab=>tab.preview&&tab.parentId===parent.id);
   const children=contentTabViews(state.tabs.filter(tab=>!tab.hidden&&!tab.connectionPaused&&tab.parentId===parent.id&&!previews.some(preview=>preview.previewTabId&&(tab.contentTabId||tab.id)===preview.previewTabId)),state.tab);
-  const signature=JSON.stringify([parent.id,parent.label,parent.workspacePage,parent.projectId,state.tab,children.map(tab=>[tab.id,browserLabel(tab),tab.type,tab.info?.favicon,tab.info?.agentControlling,tab.info?.audioPlaying,tab.info?.audioMuted])]);
+  const signature=JSON.stringify([parent.id,parent.label,parent.workspacePage,parent.projectId,instantMessagesStatus.enabled,instantMessagesStatus.available,state.tab,children.map(tab=>[tab.id,browserLabel(tab),tab.type,tab.info?.favicon,tab.info?.agentControlling,tab.info?.audioPlaying,tab.info?.audioMuted])]);
   if($('#chat-subtabs')?.dataset.signature===signature)return;
   // Title, favicon and audio changes arrive with every page title/navigation update. With
   // many child tabs, rebuilding and re-inserting the bar above #main re-lays out the whole
   // window while the page scrolls. When the tab set, order and selection are unchanged,
   // replace only the rows whose presentation changed.
-  const rowHTML=tab=>`<div ${tab.linkedInsertion?'data-linked-insertion':''} class="chat-subtab ${state.tab===tab.id?'selected':''}"><button data-chat-subtab="${escape(tab.id)}" title="${escape(browserLabel(tab))}">${navigationIcon(['run','remote-run'].includes(tab.type)?pairedBubbles:tab.type==='browser'?browserTabIcon(tab.info,escape):tab.type==='terminal'?'⌘':tab.type==='reminder'?reminderIcon:tab.type==='scratch'?scratchIcon:tab.type==='files'?fileIcon('folder'):'▤')}<span>${escape(browserLabel(tab))}</span></button>${tab.type==='browser'?browserAudioIcon(tab.info):''}<button data-chat-child-close="${escape(tab.id)}" aria-label="Close ${escape(browserLabel(tab))}">${tabCloseIcon}</button></div>`;
-  const structure=JSON.stringify([parent.id,parent.label,parent.workspacePage,parent.projectId,state.tab,children.map(tab=>tab.id)]);
+  const rowHTML=tab=>`<div ${tab.linkedInsertion?'data-linked-insertion':''} class="chat-subtab ${state.tab===tab.id?'selected':''}"><button data-chat-subtab="${escape(tab.id)}" title="${escape(browserLabel(tab))}">${navigationIcon(['run','remote-run'].includes(tab.type)?pairedBubbles:isRemoteDesktopTab(tab)?remoteDesktopTabIcon:tab.type==='browser'?browserTabIcon(tab.info,escape):tab.type==='terminal'?'⌘':tab.type==='reminder'?reminderIcon:tab.type==='instant-message'?instantMessagesIcon:tab.type==='scratch'?scratchIcon:tab.type==='files'?fileIcon('folder'):'▤')}<span>${escape(browserLabel(tab))}</span></button>${tab.type==='browser'?browserAudioIcon(tab.info):''}<button data-chat-child-close="${escape(tab.id)}" aria-label="Close ${escape(browserLabel(tab))}">${tabCloseIcon}</button></div>`;
+  const structure=JSON.stringify([parent.id,parent.label,parent.workspacePage,parent.projectId,instantMessagesStatus.enabled,instantMessagesStatus.available,state.tab,children.map(tab=>tab.id)]);
   const existing=$('#chat-subtabs'),existingRows=existing?.querySelectorAll('.chat-subtab-list > .chat-subtab');
   if(existing&&existing.dataset.structure===structure&&existingRows.length===children.length){
     children.forEach((tab,index)=>{const html=rowHTML(tab),row=existingRows[index];if(row.dataset.rowHTML===html)return;const template=document.createElement('template');template.innerHTML=html;const next=template.content.firstElementChild;next.dataset.rowHTML=html;row.replaceWith(next);bindChatSubtabRow(next,parent);});
     existing.dataset.signature=signature;return;
   }
-  cleanupChatEdges?.();const previousScroll=$('#chat-subtabs .chat-subtab-list')?.scrollLeft||0;$('#chat-subtabs')?.remove();
-  const bar=document.createElement('nav');bar.id='chat-subtabs';bar.dataset.signature=signature;bar.dataset.structure=structure;bar.setAttribute('aria-label','Chat tabs');
+  detachChildTabStrip(previousBar);
+  const bar=document.createElement('nav');bar.id='chat-subtabs';bar.dataset.parentId=parent.id;bar.dataset.signature=signature;bar.dataset.structure=structure;bar.setAttribute('aria-label','Chat tabs');
   const previewWorkspace=previewEnabled(state)&&parent.type==='workspace';
   const fixed=previewWorkspace&&!parent.projectId?`<div class="preview-fixed-tabs">${['projects','chats','tabs','scratches','reminders','configuration'].map(page=>`<button class="${state.tab===parent.id&&(parent.workspacePage||'projects')===page?'selected':''}" data-preview-page="${page}"><span class="preview-fixed-tab-icon" data-preview-tab-icon="${page}" aria-hidden="true">${page==='projects'?projectIcon:page==='chats'?pairedBubbles:page==='tabs'?'▦':page==='scratches'?scratchIcon:page==='reminders'?reminderIcon:'⚙'}</span><span>${page[0].toUpperCase()+page.slice(1)}</span></button>`).join('')}</div>`:`<button class="${state.tab===parent.id?'selected':''} ${parent.projectId?'preview-project-root':''}" data-chat-subtab="${escape(parent.id)}" title="${escape(parent.label)}">${navigationIcon(parent.projectId?projectIcon:parent.type==='workspace'?workspaceIcon:pairedBubbles)}<span>${parent.projectId?escape(parent.label):parent.type==='workspace'?'Workspace':'Chat'}</span></button>`;
   const follow=projectPresentationScope()?'<button type="button" data-project-follow aria-label="Follow" aria-pressed="false" disabled><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="2.5" width="6" height="4.5" rx="0.8"/><rect x="9" y="9" width="6" height="4.5" rx="0.8"/><path d="M4 7v3.2h3.2M12 9V5.8H8.8"/></svg></button>':'';
@@ -2012,9 +2152,24 @@ function renderChatSubtabs(){
   bar.querySelectorAll('[data-preview-page]').forEach(button=>button.onclick=()=>{parent.workspacePage=button.dataset.previewPage;state.tab=parent.id;selectedChildren.set(parent.id,parent.id);render();});
   bar.querySelectorAll('.chat-subtab-list > .chat-subtab').forEach((row,index)=>{row.dataset.rowHTML=rowHTML(children[index]);bindChatSubtabRow(row,parent);});
   bar.querySelectorAll('.preview-fixed-tabs [data-chat-subtab],:scope > [data-chat-subtab]').forEach(button=>bindChatSubtabButton(button,parent));
-  const childList=bar.querySelector('.chat-subtab-list');childList.scrollLeft=previousScroll;revealNewTabs(childList,'children:'+parent.id,'.chat-subtab',node=>node.querySelector('[data-chat-subtab]')?.dataset.chatSubtab);cleanupChatEdges=bindTabEdges(childList);bindTabReorder(childList,'.chat-subtab',node=>node.querySelector('[data-chat-subtab]')?.dataset.chatSubtab,(source,target,after)=>reorderVisibleTabs(source,target,after,parent.id));
+  const childList=bar.querySelector('.chat-subtab-list');
+  childList.scrollLeft=childTabScroll.get(parent.id)||0;
+  if(previousParent!==parent.id)requestAnimationFrame(()=>revealWholeTab(childList,childList.querySelector('.chat-subtab.selected'),0));
+  revealNewTabs(childList,'children:'+parent.id,'.chat-subtab',node=>node.querySelector('[data-chat-subtab]')?.dataset.chatSubtab);cleanupChatEdges=bindTabEdges(childList);bindTabReorder(childList,'.chat-subtab',node=>node.querySelector('[data-chat-subtab]')?.dataset.chatSubtab,(source,target,after)=>reorderVisibleTabs(source,target,after,parent.id));
+  if(parent.projectId&&!parent.hostId)bindProjectDrop(childList,parent);
   bar.querySelector('.chat-tab-add summary').onclick=event=>{event.preventDefault();bar.querySelector('[data-chat-add="browser"]')?.click();};
-  bar.querySelectorAll('[data-chat-add]').forEach(button=>button.onclick=async()=>{bar.querySelector('details').open=false;try{if(button.dataset.chatAdd==='reminder')return newReminderTab(parent.id);if(button.dataset.chatAdd==='scratch')return newScratchTab(parent.id);if(button.dataset.chatAdd==='files')return openFileBrowser(parent);if(button.dataset.chatAdd==='new-chat'||button.dataset.chatAdd==='internet')return newWorkspaceChat(parent,button.dataset.chatAdd==='internet');if(button.dataset.chatAdd.startsWith('profile:'))return;else if(button.dataset.chatAdd==='agent-terminal'){if(parent.type!=='run')throw new Error('Agent command output is available on the executing computer; remote chat activity remains in its conversation.');openTab({id:'agent-terminal:'+(parent.runId||parent.id),type:'agent-terminal',runId:parent.runId||parent.id,label:'Agent terminal output',parentId:parent.id});}else if(button.dataset.chatAdd==='browser'){try{await withNewTabInput(async capture=>{const info=await window.desktop.browser({action:'create',parentId:parent.id});capture.bind(info.id);openTab({id:info.id,type:'browser',label:info.title||'New tab',parentId:parent.id,info});});}catch(error){render();throw error;}}else if(button.dataset.chatAdd==='terminal')void openTerminalDialog(parent.id);else{if(parent.hostId)throw Error('Choose local files on the owning computer.');markdownDialog(parent.id);};}catch(error){toast(error.message);}});
+  bar.querySelectorAll('[data-chat-add]').forEach(button=>button.onclick=async()=>{bar.querySelector('details').open=false;try{if(button.dataset.chatAdd==='reminder')return newReminderTab(parent.id);if(button.dataset.chatAdd==='instant-messages')return newInstantMessageTab(parent.id);if(button.dataset.chatAdd==='scratch')return newScratchTab(parent.id);if(button.dataset.chatAdd==='remote-desktop')return openTab(remoteDesktopTab(parent.id));if(button.dataset.chatAdd==='files')return openFileBrowser(parent);if(button.dataset.chatAdd==='new-chat'||button.dataset.chatAdd==='internet')return newWorkspaceChat(parent,button.dataset.chatAdd==='internet');if(button.dataset.chatAdd.startsWith('profile:'))return;else if(button.dataset.chatAdd==='agent-terminal'){if(parent.type!=='run')throw new Error('Agent command output is available on the executing computer; remote chat activity remains in its conversation.');openTab({id:'agent-terminal:'+(parent.runId||parent.id),type:'agent-terminal',runId:parent.runId||parent.id,label:'Agent terminal output',parentId:parent.id});}else if(button.dataset.chatAdd==='browser'){try{await withNewTabInput(async capture=>{const info=await window.desktop.browser({action:'create',parentId:parent.id});capture.bind(info.id);openTab({id:info.id,type:'browser',label:info.title||'New tab',parentId:parent.id,info});});}catch(error){render();throw error;}}else if(button.dataset.chatAdd==='terminal')void openTerminalDialog(parent.id);else{if(parent.hostId)throw Error('Choose local files on the owning computer.');markdownDialog(parent.id);};}catch(error){toast(error.message);}});
+}
+
+function detachChildTabStrip(bar){
+  cleanupChatEdges?.();
+  const parentId=bar?.dataset.parentId,list=bar?.querySelector('.chat-subtab-list');
+  if(parentId&&list){
+    childTabScroll.delete(parentId);
+    childTabScroll.set(parentId,list.scrollLeft);
+    if(childTabScroll.size>128)childTabScroll.delete(childTabScroll.keys().next().value);
+  }
+  bar?.remove();
 }
 
 function bindChatSubtabButton(button,parent){button.onclick=()=>{const selected=state.tabs.find(tab=>tab.id===button.dataset.chatSubtab);if(!selected)return;state.tab=selected.id;if(!previewEnabled(state))selected.lastTouchedAt=new Date().toISOString();selectedChildren.set(parent.id,selected.id);if(selected.type==='browser')selectBrowserTab(selected.info);else render();};}
@@ -2036,7 +2191,7 @@ async function releaseClosedWorkspaceBrowsers(workspace){
   const own=window.desktop.windowId,kept=[];
   for(const id of subtree)viewResidency.drop('document:'+id);
   for(const tab of state.tabs){
-    if(tab.type!=='browser'||tab.id===workspace.id||!subtree.has(tab.id)||tab.info?.loaded===false||tab.info?.persist)continue;
+    if(tab.type!=='browser'||tab.id===workspace.id||!subtree.has(tab.id)||tab.info?.loaded===false||tab.info?.persist||tab.info?.remoteDesktop)continue;
     if(own&&tab.info?.windowId&&tab.info.windowId!==own)continue;
     // The user may reopen the workspace while earlier unloads are in flight.
     if(!workspace.navigationClosed)return;
@@ -2049,6 +2204,7 @@ async function releaseClosedWorkspaceBrowsers(workspace){
 
 async function closeTopTab(id){
   const closing=state.tabs.find(item=>item.id===id);if(!closing)return;
+  if(closing.type==='instant-message'){instantMessageViews.get(id)?.controller.destroy();instantMessageViews.delete(id);}
   if(closing.type==='reminder'){const view=reminderViews.get(id);if(view&&!view.controller.canClose())return;view?.controller.destroy();reminderViews.delete(id);}
   if(closing.type==='scratch'){await disposeScratchTab(closing);}
   const featureMember=featureContentTabs?.owner(id),featureSelected=state.tab===id,closingEpoch=tabInteractionEpoch;
@@ -2122,17 +2278,17 @@ if(window.desktop)tabSwipeInput=window.proteusTabSwipe?.install({
 function renderTabs() {
   if(!state.data)return; // Early profile/browser callbacks wait for the first owner state.
   tabSwipeInput?.checkSelection();
-  const signature=JSON.stringify([browserProfileMenu(),state.tab,visibleRootTabs().map(tab=>[tab.id,tab.type,browserLabel(tab),tab.info?.url,browserTabIcon(tab.info,escape),tab.info?.audioPlaying,tab.info?.audioMuted]),state.tabs.find(tab=>tab.id===state.tab)?.parentId]);
+  const signature=JSON.stringify([browserProfileMenu(),instantMessagesStatus.enabled,instantMessagesStatus.available,state.tab,visibleRootTabs().map(tab=>[tab.id,tab.type,browserLabel(tab),tab.info?.url,browserTabIcon(tab.info,escape),tab.info?.audioPlaying,tab.info?.audioMuted]),state.tabs.find(tab=>tab.id===state.tab)?.parentId]);
   if($('#tabs').dataset.signature===signature)return;
   $('#tabs').dataset.signature=signature;
   const menuWasOpen=$('#tab-add-menu')?.open===true;
   cleanupMainEdges?.();tabScrollLeft=$('#tabs .tab-list')?.scrollLeft??tabScrollLeft;
   const brand=window.desktop?.windowPreview?'<div id="topbar-home" class="window-brand"><span class="brandmark" aria-hidden="true">⤨</span><strong>Proteus</strong></div>':'<button id="topbar-home" aria-label="Proteus Home" title="Proteus Home"><span class="brandmark" aria-hidden="true">⤨</span><strong>Proteus</strong></button>';
-  $('#tabs').innerHTML=brand+'<div class="tab-list">'+visibleRootTabs().map(tab=>`<div data-tab-container="${escape(tab.id)}" ${tab.linkedInsertion?'data-linked-insertion':''} class="tabitem ${state.tab===tab.id||(previewEnabled(state)?previewTopId(state.tabs.find(active=>active.id===state.tab),state):state.tabs.find(active=>active.id===state.tab)?.parentId)===tab.id?'selected':''}"><button data-tab="${escape(tab.id)}" title="${escape(tab.info?.url || tab.label)}">${navigationIcon(tab.type==='reminder'?reminderIcon:tab.type==='scratch'?scratchIcon:tab.type==='workspace'?workspaceIcon:tab.type==='browser' ? browserTabIcon(tab.info,escape) : (['run','remote-run'].includes(tab.type)||(tab.type==='overview'&&state.page==='runs'))?pairedBubbles:tab.type==='team'?'☷':tab.type==='engine'||(tab.type==='overview'&&state.page==='engine')?'⚙':tab.type==='files'?fileIcon('folder'):tab.type==='markdown'?'▤':tab.type==='life'?'♡':tab.type==='terminal'?'⌘':'◷')} &nbsp;${escape(browserLabel(tab))}</button>${tab.type==='browser'?browserAudioIcon(tab.info):''}${`<button class="tabclose" aria-label="Close ${escape(tab.label || 'tab')}" data-close="${escape(tab.id)}">${tabCloseIcon}</button>`}</div>`).join('')+'</div><div class="tab-actions"><button id="all-tabs-overview" class="tab-create" aria-label="App tab overview" title="App tab overview">'+tabOverviewIcon+'</button><details id="tab-add-menu" class="tab-add-menu"><summary class="tab-create" aria-label="Add tab" title="Add tab">'+tabAddIcon+'</summary><div class="tab-add-options">'+addTabMenuItems('main')+'</div></details></div>';
+  $('#tabs').innerHTML=brand+'<div class="tab-list">'+visibleRootTabs().map(tab=>`<div data-tab-container="${escape(tab.id)}" ${tab.linkedInsertion?'data-linked-insertion':''} class="tabitem ${state.tab===tab.id||(previewEnabled(state)?previewTopId(state.tabs.find(active=>active.id===state.tab),state):state.tabs.find(active=>active.id===state.tab)?.parentId)===tab.id?'selected':''}"><button data-tab="${escape(tab.id)}" title="${escape(isRemoteDesktopTab(tab)?browserLabel(tab):tab.info?.url || tab.label)}">${navigationIcon(tab.type==='reminder'?reminderIcon:tab.type==='scratch'?scratchIcon:tab.type==='workspace'?workspaceIcon:isRemoteDesktopTab(tab)?remoteDesktopTabIcon:tab.type==='browser' ? browserTabIcon(tab.info,escape) : (['run','remote-run'].includes(tab.type)||(tab.type==='overview'&&state.page==='runs'))?pairedBubbles:tab.type==='team'?'☷':tab.type==='engine'||(tab.type==='overview'&&state.page==='engine')?'⚙':tab.type==='files'?fileIcon('folder'):tab.type==='markdown'?'▤':tab.type==='life'?'♡':tab.type==='terminal'?'⌘':'◷')} &nbsp;${escape(browserLabel(tab))}</button>${tab.type==='browser'?browserAudioIcon(tab.info):''}${`<button class="tabclose" aria-label="Close ${escape(tab.label || 'tab')}" data-close="${escape(tab.id)}">${tabCloseIcon}</button>`}</div>`).join('')+'</div><div class="tab-actions"><button id="all-tabs-overview" class="tab-create" aria-label="App tab overview" title="App tab overview">'+tabOverviewIcon+'</button><details id="tab-add-menu" class="tab-add-menu"><summary class="tab-create" aria-label="Add tab" title="Add tab">'+tabAddIcon+'</summary><div class="tab-add-options">'+addTabMenuItems('main')+'</div></details></div>';
   if(linuxWindowChrome.html){$('#tabs').insertAdjacentHTML('afterbegin',linuxWindowChrome.html);linuxWindowChrome.mount($('#tabs'));}
   if(state.data.desktopPreview?.enabled)$('#topbar-home strong').textContent='Proteus Preview';
   if(!window.desktop?.windowPreview)$('#topbar-home').onclick=()=>navigate('home');$('#all-tabs-overview').onclick=()=>void showBrowserOverview('main');installNotificationButton($('#all-tabs-overview'));
-  const list=$('#tabs .tab-list');if(list){list.scrollLeft=tabScrollLeft;revealNewTabs(list,'main','.tabitem',node=>node.dataset.tabContainer);list.onscroll=()=>{tabScrollLeft=list.scrollLeft;};cleanupMainEdges=bindTabEdges(list);bindTabReorder(list,'.tabitem',node=>node.dataset.tabContainer,(source,target,after)=>reorderVisibleTabs(source,target,after));}
+  const list=$('#tabs .tab-list');if(list){list.scrollLeft=tabScrollLeft;revealNewTabs(list,'main','.tabitem',node=>node.dataset.tabContainer);list.onscroll=()=>{tabScrollLeft=list.scrollLeft;};cleanupMainEdges=bindTabEdges(list);bindTabReorder(list,'.tabitem',node=>node.dataset.tabContainer,(source,target,after)=>reorderVisibleTabs(source,target,after),{start:beginProjectDrop,finish:clearProjectDrop});}
 
   $('#tabs').querySelectorAll('[data-tab-container]').forEach(item=>item.onclick=event=>{if(event.target.closest('[data-close]'))return;state.tab=restoreTabSelection(state.tabs,item.dataset.tabContainer,selectedChildren,{projects:previewEnabled(state)});const tab=state.tabs.find(t=>t.id===state.tab);if(!tab)return;if(!previewEnabled(state))tab.lastTouchedAt=new Date().toISOString();if(tab.type==='schedule')schedule(tab.id);else if(tab.type==='browser')selectBrowserTab(tab.info);else render();});
   $('#tabs').querySelectorAll('[data-close]').forEach(button=>button.onclick=event=>{event.stopPropagation();void closeTopTab(button.dataset.close).catch(error=>toast(error.message));});
@@ -2142,8 +2298,10 @@ function renderTabs() {
   $('#files').onclick=()=>{$('#tab-add-menu').open=false;openFileBrowser();};
   $('#new-chat').onclick=()=>{ $('#tab-add-menu').open=false;chatDialog(); };$('#markdown').onclick=()=>{ $('#tab-add-menu').open=false;markdownDialog(); };
   $('#reminder').onclick=()=>{ $('#tab-add-menu').open=false;void newReminderTab().catch(error=>toast(error.message)); };
+  $('#instant-messages')?.addEventListener('click',()=>{ $('#tab-add-menu').open=false;void newInstantMessageTab().catch(error=>toast(error.message)); });
   $('#scratch').onclick=()=>{ $('#tab-add-menu').open=false;void newScratchTab().catch(error=>toast(error.message)); };
   $('#terminal').onclick=()=>{ $('#tab-add-menu').open=false;openTerminalDialog(); };
+  $('#remote-desktop').onclick=()=>{ $('#tab-add-menu').open=false;openTab(remoteDesktopTab()); };
   $('#browser').onclick=async()=>{ $('#tab-add-menu').open=false;try{if(!window.desktop)throw new Error('Open the desktop app to use browser tabs.');await withNewTabInput(async capture=>{const info=await window.desktop.browser({action:'create'});capture.bind(info.id);openTab({id:info.id,type:'browser',label:info.title||'New tab',info,pendingOpen:true});});}catch(error){render();toast(error.message);}};
 }
 
@@ -2184,10 +2342,12 @@ function newTabAction(blank,action){
   const profileId=newTabBrowserProfile(action.id);
   if(profileId)return chooseNewTabProfile(blank,{profileId,currentProfileId:blank.info?.profileId||blank.profileId||'default',placement:{parentId:parent?.id},address:$('#browser-home-url'),guard,replace:info=>replace({id:info.id,type:'browser',label:info.title||'New tab',info})});
   if(action.id==='incognito')return window.desktop.browser({action:'create',parentId:parent?.id,incognito:true}).then(info=>replace({id:info.id,type:'browser',label:'Incognito',info}));
+  if(action.id==='remote-desktop')return replace(remoteDesktopTab(parent?.id));
   if(action.id==='files')return replace(fileBrowserTab(parent));
   if(action.id==='markdown'){if(parent?.hostId)throw Error('Choose local files on the owning computer.');return openMarkdownPicker('open',parent?.id,replace,guard);}
   if(action.id==='scratch')return newScratchTab(parent?.id,replace);
   if(action.id==='reminder')return newReminderTab(parent?.id,replace,{feature:featureContentTabs?.owner(blank.id)||null});
+  if(action.id==='instant-messages')return newInstantMessageTab(parent?.id,replace,{feature:featureContentTabs?.owner(blank.id)||null});
   if(action.id==='terminal')return openTerminalDialog(parent?.id,replace,guard);
   if(action.id==='agent-terminal'){guard();if(parent?.type!=='run')throw Error('Agent output is available on the executing computer.');return replace({id:'agent-terminal:'+(parent.runId||parent.id),type:'agent-terminal',runId:parent.runId||parent.id,label:'Agent terminal output'});}
   const lifeFeature=featureContentTabs?.owner(blank.id);
@@ -2203,8 +2363,125 @@ function newTabAction(blank,action){
     return beginChatSetup(blank,{chatType:'internet',...(parent?{workspaceId:parent.workspaceId,projectId:parent.projectId,hostId:parent.hostId,lockWorkspace:true}:{})});
   }
 }
+const isRemoteDesktopTab = tab => tab.type === 'remote-desktop' || tab.info?.remoteDesktop === true;
+const remoteDesktopTabIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" data-remote-desktop-icon>' + remoteDesktopIcon + '</svg>';
+function remoteDesktopTab(parentId) {
+  return {id:crypto.randomUUID(),type:'remote-desktop',label:'Remote Desktop',...(parentId?{parentId}:{})};
+}
+async function openRemoteViewer(deviceId, identity, parentId, id) {
+  return window.desktop.browser({action:'remote-desktop-open',deviceId,identity,parentId,id});
+}
+async function connectRemoteViewerTab(tab, deviceId, identity) {
+  const {info}=await openRemoteViewer(deviceId,identity,tab.parentId,tab.id);
+  if(!state.tabs.includes(tab)){await window.desktop.browser({action:'close',id:info.id});return;}
+  Object.assign(tab,{type:'browser',label:info.title,info,lastRemoteDesktopDeviceId:deviceId});
+}
+async function disconnectRemoteViewer(tab, {reconnect=false}={}) {
+  if(!tab?.info?.remoteDesktop||tab.remoteDesktopDisconnecting)return;
+  tab.remoteDesktopDisconnecting=reconnect?'Reconnecting…':'Ending session…';
+  const identity=state.data.life?.identity;
+  tab.lastRemoteDesktopDeviceId=tab.info.remoteDesktopDeviceId||tab.lastRemoteDesktopDeviceId;
+  tab.type='remote-desktop';
+  tab.label='Remote Desktop';
+  delete tab.info;
+  try {
+    const ending=window.desktop.browser({action:'remote-desktop-disconnect',id:tab.id});
+    if(state.tab===tab.id)render();else renderTabs();
+    await ending;
+  } catch {
+    toast('Proteus could not confirm that the remote session ended.');
+  }
+  try {
+    if(reconnect&&identity&&tab.lastRemoteDesktopDeviceId&&state.tabs.includes(tab)){
+      await connectRemoteViewerTab(tab,tab.lastRemoteDesktopDeviceId,identity);
+    }
+  } catch(error) {
+    toast(error.message);
+  } finally {
+    delete tab.remoteDesktopDisconnecting;
+    if(state.tabs.includes(tab))refreshRemoteViewerTab(tab);
+  }
+}
+function refreshRemoteViewerTab(tab) {
+  if(state.tab!==tab.id){renderTabs();renderChatSubtabs();saveWorkspace();return;}
+  const picker=$('#main').firstElementChild;
+  if(picker?.dataset.remoteDesktopPicker===tab.id)picker.remove();
+  render();
+}
+// Demo sessions are window-local. Keep the canvas and its input state with
+// the tab even when the main content surface is showing something else.
+const desktopDemoViews=new Map();
+function renderRemoteDesktopPicker(tab) {
+  const container=$('#main');
+  const retained=desktopDemoViews.get(tab.id);
+  if(retained){
+    if(container.firstElementChild!==retained.host)container.replaceChildren(retained.host);
+    container.classList.toggle('remote-desktop-main',!!retained.viewer);
+    container.classList.toggle('remote-desktop-full-window',!!retained.fullScreen);
+    return;
+  }
+  if(container.firstElementChild?.dataset.remoteDesktopPicker===tab.id)return;
+  const host=document.createElement('div');
+  host.dataset.remoteDesktopPicker=tab.id;
+  container.replaceChildren(host);
+  if(tab.remoteDesktopDisconnecting){
+    const status=host.appendChild(document.createElement('p'));
+    status.setAttribute('role','status');
+    status.textContent=tab.remoteDesktopDisconnecting;
+    return;
+  }
+  const preview=state.data.desktopPreview;
+  const demo=preview?.enabled===true&&!preview.remoteDesktopViewer?{host,viewer:null,fullScreen:false}:null;
+  if(demo)desktopDemoViews.set(tab.id,demo);
+  const visible=()=>state.tab===tab.id&&container.firstElementChild===host;
+  const active=()=>demo?desktopDemoViews.get(tab.id)===demo&&state.tabs.includes(tab):visible();
+  const identity=state.data.life?.identity;
+  const load=()=>mountRemoteDesktopPicker(host,{escape,active,preferredDeviceId:tab.lastRemoteDesktopDeviceId,focusPreferred:visible,
+    list:async()=>{
+      if(demo)return {devices:[{id:'synthetic',name:'Proteus Demo',ownerName:'Synthetic desktop'}]};
+      if(!window.desktop||!identity)throw Error('Sign in to Life in the desktop app to connect.');
+      return api('/api/life/remote-desktop',{action:'viewable',identity});
+    },
+    connect:async device=>{
+      await connectRemoteViewerTab(tab,device.id,identity);
+      if(state.tabs.includes(tab))refreshRemoteViewerTab(tab);
+    },
+    demo:demo?(target,mount,device)=>{
+      tab.lastRemoteDesktopDeviceId=device.id;
+      demo.viewer=mount(target,()=>{
+        demo.viewer?.dispose();
+        demo.viewer=null;
+        demo.fullScreen=false;
+        if(visible())container.classList.remove('remote-desktop-main','remote-desktop-full-window');
+        void load();
+      },fullScreen=>{
+        demo.fullScreen=fullScreen;
+        if(visible())container.classList.toggle('remote-desktop-full-window',fullScreen);
+      });
+      if(visible())container.classList.add('remote-desktop-main');
+    }:null,
+  });
+  void load();
+}
 function renderBrowser() {
   const tab=state.tabs.find(t=>t.id===state.tab);
+  if(tab.info?.remoteDesktop){
+    const main=$('#main');
+    main.classList.add('browser-main');
+    if(main.firstElementChild?.dataset.remoteDesktopViewer!==tab.id){
+      main.innerHTML='<div data-desktop-disconnect-bar class="browserbar" hidden><p role="status"></p><button type="button" data-desktop-reconnect hidden>Connect</button><button type="button" data-desktop-disconnect>Disconnect</button></div><div id="browser-area" class="browserarea"></div>';
+      main.firstElementChild.dataset.remoteDesktopViewer=tab.id;
+      main.querySelector('[data-desktop-disconnect]').onclick=()=>void disconnectRemoteViewer(tab);
+      main.querySelector('[data-desktop-reconnect]').onclick=()=>void disconnectRemoteViewer(tab,{reconnect:true});
+    }
+    const banner=main.querySelector('[data-desktop-disconnect-bar]');
+    banner.hidden=!tab.info.error&&!tab.info.loading;
+    banner.querySelector('[data-desktop-reconnect]').hidden=!tab.info.error||tab.info.loading;
+    banner.querySelector('[role="status"]').textContent=tab.info.error?'The viewing connection failed.':'Connecting…';
+    renderChatSubtabs();
+    requestAnimationFrame(browserBounds);
+    return;
+  }
   if(tab.restoreFailed){selectBrowserSurface();void window.desktop.browser({action:'hide',...browserSurfaceIdentity()});$('#main').classList.remove('browser-main');$('#main').innerHTML='<div class="heading"><h2></h2></div><p class="banner"></p><button type="button" id="restore-tab-retry">Try again</button>';$('#main h2').textContent=browserLabel(tab);$('#main .banner').textContent='This saved tab could not be restored. It is retained and was not closed. Its address is '+(tab.info?.url||'not available')+'.';$('#restore-tab-retry').onclick=()=>void retryFailedBrowsers();return;}
   if(tab.newChatDraft){selectBrowserSurface();void window.desktop.browser({action:'hide',...browserSurfaceIdentity()});chatSetupTabs.show(tab,surface=>{const guard=async()=>{if(!state.tabs.includes(tab))throw Error('This chat setup tab was closed.');await contentTabSync.sync(tabScope(tab));if(!state.tabs.includes(tab))throw Error('This chat setup tab was closed.');};if(surface.initial.hostId)return openWorkspaceChatDialog(surface.initial.hostId,surface.initial.workspaceId,(id,title,hostId)=>finishNewTab(tab,{id:'peer:'+hostId+':'+id,type:'remote-run',hostId,runId:id,label:title||'Chat'}),{...surface.initial,surface,beforeStart:guard});if(surface.initial.chatType==='internet')return mountInternetSearch({state,api,escape,toast,refresh,sharedSetupArgs,...surface.initial,beforeStart:guard,surface,open:run=>finishNewTab(tab,{id:run.id,type:'run',label:run.title})});return chatDialog(created=>finishNewTab(tab,created),guard,surface.initial,surface);});renderChatSubtabs();return;}
   // render() resets feature classes even when this tab's toolbar stays mounted.
@@ -2245,7 +2522,7 @@ function renderBrowser() {
   observeBrowserArea($('#browser-area'));
   updateBrowserControls();
   const current=state.tabs.find(t=>t.id===state.tab);
-  if(current?.info?.profileLocked){void window.desktop?.browser({action:'hide',...browserSurfaceIdentity()});$('#browser-area').innerHTML='<div class="empty"><p>This browser profile is unavailable. Sign in and refresh profiles in Browser Preferences to resume it.</p></div>';}else if(!current?.info?.url){void window.desktop?.browser({action:'hide',...browserSurfaceIdentity()});void renderBrowserHome($('#browser-area'),{escape,toast,time,api,showDialog,tabId:current.id,incognito:current.info?.incognito===true,profileId:current.info?.incognito?'default':current.info?.profileId||current.profileId||'default',browser:window.desktop.browser,navigate:navigateBrowser,actions:addTabMenuEntries(featureContentTabs?.owner(current.id)?.startsWith('life-')?'life':featureContentTabs?.owns(current.id)?'team':selectedChatParent()?.type==='workspace'?'workspace':selectedChatParent()?'chat':'main').map(action=>({...action,run:()=>newTabAction(current,action)}))});}
+  if(current?.info?.profileLocked){void window.desktop?.browser({action:'hide',...browserSurfaceIdentity()});$('#browser-area').innerHTML='<div class="empty"><p>This browser profile is unavailable. Sign in and refresh profiles in Browser Preferences to resume it.</p></div>';}else if(!current?.info?.url){void window.desktop?.browser({action:'hide',...browserSurfaceIdentity()});void renderBrowserHome($('#browser-area'),{escape,toast,time,api,showDialog,tabId:current.id,accountKey:JSON.stringify(state.data.life?.identity),incognito:current.info?.incognito===true,profileId:current.info?.incognito?'default':current.info?.profileId||current.profileId||'default',browser:window.desktop.browser,navigate:navigateBrowser,actions:()=>addTabMenuEntries(featureContentTabs?.owner(current.id)?.startsWith('life-')?'life':featureContentTabs?.owns(current.id)?'team':selectedChatParent()?.type==='workspace'?'workspace':selectedChatParent()?'chat':'main').map(action=>({...action,run:()=>newTabAction(current,action)}))});}
   else if(current.info.loaded===false){void window.desktop?.browser({action:'hide',...browserSurfaceIdentity()});$('#browser-area').innerHTML='<div class="empty browser-unloaded"><p>This tab is unloaded.</p><button id="browser-load">Load tab</button></div>';$('#browser-load').onclick=async()=>{await command('activate');current.info.loaded=true;renderBrowser();};}
   else{if(!renderRetainedPage($('#browser-area'),current.info))$('#browser-area').replaceChildren();requestAnimationFrame(browserBounds);}
   renderChatSubtabs();
@@ -2337,6 +2614,47 @@ async function findManagedTab(match,filter={}){
   }
 }
 let transferringTab=false;
+let projectDrag=null;
+const projectDragType='application/x-proteus-project-tab';
+function clearProjectDrop(){
+ projectDrag=null;
+ document.querySelectorAll('.chat-subtab-list .drop-before,.chat-subtab-list .drop-after,.chat-subtab-list.drop-project').forEach(node=>node.classList.remove('drop-before','drop-after','drop-project'));
+}
+function beginProjectDrop(id,dataTransfer){
+ const tab=state.tabs.find(row=>row.id===id);
+ if(!tab||tab.parentId||tab.hostId||tab.incognito||tab.info?.incognito||tab.info?.agentControlling||
+  !['browser','terminal','markdown'].includes(tab.type))return;
+ projectDrag={tab,nonce:crypto.randomUUID()};
+ dataTransfer.setData(projectDragType,projectDrag.nonce);
+}
+function bindProjectDrop(list,parent){
+ function anchorAt(event){
+  const row=event.target.closest('.chat-subtab');
+  const anchor=state.tabs.find(tab=>tab.id===row?.querySelector('[data-chat-subtab]')?.dataset.chatSubtab);
+  return {row,anchor,after:row?event.clientX>row.getBoundingClientRect().left+row.clientWidth/2:true};
+ }
+ const canDrop=event=>projectDrag&&state.tabs.includes(projectDrag.tab)&&state.tabs.includes(parent)&&selectedChatParent()?.id===parent.id&&
+  Array.from(event.dataTransfer?.types||[]).includes(projectDragType)&&!transferringTab;
+ const clearMarks=()=>{list.classList.remove('drop-project');list.querySelectorAll('.drop-before,.drop-after').forEach(node=>node.classList.remove('drop-before','drop-after'));};
+ list.addEventListener('dragover',event=>{
+  if(!canDrop(event))return;
+  event.preventDefault();event.dataTransfer.dropEffect='move';
+  const {row,after}=anchorAt(event);
+  clearMarks();
+  if(row)row.classList.add(after?'drop-after':'drop-before');
+  else list.classList.add('drop-project');
+ });
+ list.addEventListener('dragleave',event=>{if(!list.contains(event.relatedTarget))clearMarks();});
+ list.addEventListener('drop',event=>{
+  if(!canDrop(event)||event.dataTransfer.getData(projectDragType)!==projectDrag.nonce)return;
+  event.preventDefault();
+  const {tab}=projectDrag,{anchor,after}=anchorAt(event);
+  clearProjectDrop();transferringTab=true;
+  void moveManagedWorkspaceTab(tab,parent.id,parent,{anchor,after}).then(async()=>{
+   await contentTabSync.sync({scope:'project',id:parent.projectId});render();
+  }).catch(error=>toast(error.message)).finally(()=>{transferringTab=false;});
+ });
+}
 async function duplicateBrowserTab(tab,incognito=false){
  if(transferringTab)throw Error('Wait for the current tab operation.');transferringTab=true;
  try{const info=await window.desktop.browser({action:incognito?'duplicate-incognito':'duplicate',id:tab.id});
@@ -2345,6 +2663,25 @@ async function duplicateBrowserTab(tab,incognito=false){
  state.tabs.splice(state.tabs.indexOf(tab)+1,0,copy);saveWorkspace();
  if(info.loaded)selectBrowserTab(info);else{render();toast('Tab duplicated with its history. Select it to load.');}
  }finally{transferringTab=false;}
+}
+async function openBrowserTabInProfile(tab){
+ const {items=[]}=await api('/api/browser-profiles');
+ if(!state.tabs.includes(tab))throw Error('The source tab was closed.');
+ const profiles=[...items.filter(item=>item.id==='default'),...items.filter(item=>item.id!=='default')];
+ if(!profiles.length)throw Error('No browser profiles are available.');
+ const sourceProfile=tab.info?.profileId||tab.profileId||'default';
+ const selected=profiles.find(profile=>profile.id!==sourceProfile)?.id||profiles[0].id;
+ const options=profiles.map(profile=>'<option value="'+escape(profile.id)+'"'+(profile.id===selected?' selected':'')+'>'+escape(profile.name)+'</option>').join('');
+ showDialog('<h2>Open tab in profile</h2><label>Browser profile<select id="open-tab-profile">'+options+'</select></label><div class="actions"><button id="close-dialog">Cancel</button><button id="dialog-submit" class="primary">Open tab</button></div>',async()=>{
+  if(transferringTab)throw Error('Wait for the current tab operation.');
+  if(!insertionAnchor(tab))throw Error('The source tab was closed.');
+  transferringTab=true;
+  try{
+   const info=await window.desktop.browser({action:'open-tab-in-profile',id:tab.id,profileId:$('#open-tab-profile').value});
+   if(!insertionAnchor(tab)){await window.desktop.browser({action:'close',id:info.id});throw Error('The source tab was closed.');}
+   selectBrowserTab(info,tab.id,{created:true});
+  }finally{transferringTab=false;}
+ });
 }
 // Sending a tab elsewhere keeps the user where they are; users often move several
 // tabs in a row. Only an active tab is replaced, by its neighbour in this scope.
@@ -2409,7 +2746,7 @@ function transferTabDialog(tab,copy=false,teamSource=null){
   showMoveMenu({showDialog,escape,groups,current,title:copy?'Copy tab':'Move tab',button:copy?'Copy tab':'Move tab',
     note:copy?'The copy is an independent unloaded browser page.':'Choose a destination.',submit});
 }
-async function moveManagedWorkspaceTab(tab,target,parent){
+async function moveManagedWorkspaceTab(tab,target,parent,insertion){
  if(!state.tabs.includes(tab))throw Error('The source tab was closed.');
  parent=await validatedMoveParent(target,parent);
  if(['run','remote-run'].includes(tab.type)){
@@ -2430,6 +2767,11 @@ async function moveManagedWorkspaceTab(tab,target,parent){
  if(!source)throw Error('The tab has not synchronized yet. Refresh and retry.');
  const destination=target==='team'?{scope:'team',id:windowScopeId('team')}:target==='main'?{scope:'main',id:windowScopeId('main')}:parent.type==='workspace'?{scope:parent.projectId?'project':'workspace',id:parent.projectId||parent.workspaceId}:{scope:'chat',id:parent.runId||parent.id};
  const snapshot=await api('/api/content-tabs',{action:'get',...destination});
+ if(insertion?.anchor){
+  const anchor=await descriptorFor(insertion.anchor,parent);
+  if(!anchor||!snapshot.tabs.some(tab=>tab.id===anchor.id))throw Error('The destination tab changed. Choose another insertion point.');
+  destination.anchorId=anchor.id;destination.after=insertion.after;
+ }
  await api('/api/tabs/manage',{action:'move',scope:source.scope,id:source.scopeId,tabId:source.id,expectedRevision:source.revision,destination:{...destination,expectedRevision:snapshot.revision}});
 }
 async function manageWorkspaceTabs(action,rows){
@@ -2517,8 +2859,8 @@ document.addEventListener('contextmenu',event=>{
   if(event.defaultPrevented||event.target.closest('#chat-context-menu,.proteus-context-menu'))return;
   const target=event.target,selection=selectedText();
   const tabNode=target.closest('[data-tab-container],.chat-subtab');
-  if(tabNode){const id=tabNode.dataset.tabContainer||tabNode.querySelector('[data-chat-subtab]')?.dataset.chatSubtab,tab=state.tabs.find(item=>item.id===id);if(!tab)return;const feature=featureContentTabs?.owner(id),siblings=feature?state.tabs.filter(item=>featureContentTabs.owner(item.id)===feature):tab.parentId?state.tabs.filter(item=>item.parentId===tab.parentId):state.tabs.filter(item=>!item.parentId&&!featureContentTabs?.owns(item.id)&&!['overview','omi','life','team','engine','home','standup'].includes(item.type));const index=siblings.findIndex(item=>item.id===id);const items=[{id:'add-left',label:'Add tab to left'},{id:'add-right',label:'Add tab to right'},{id:'move-tab',label:'Move to…',enabled:['run','remote-run','browser','terminal','markdown','remote-document','agent-terminal'].includes(tab.type)},{id:'copy-tab',label:'Copy to…',enabled:tab.type==='browser'},...(tab.parentId||tab.type==='terminal'?[{id:'rename-tab',label:'Rename tab…'}]:[]),{id:'close',label:'Close tab'},{id:'close-others',label:'Close other tabs',enabled:siblings.length>1},{id:'close-right',label:'Close tabs to the right',enabled:index<siblings.length-1}];if(['run','remote-run'].includes(tab.type))items.unshift({id:'copy-chat-link',label:'Copy chat link'},{id:'rename',label:'Rename chat…'},...(!tab.parentId?[{id:'send-workspace',label:'Show in assigned workspace'}]:[]));if(tab.type==='browser')items.unshift({id:'duplicate',label:'Duplicate tab'},{id:'duplicate-incognito',label:'Duplicate as Incognito tab'},{id:'mute',label:tab.info?.audioMuted?'Unmute tab':'Mute tab'});if(tab.type==='browser')items.push({id:'copy-tab-id',label:'Copy tab ID'},{id:'persist',label:tab.info?.persist?'Do not persist tab':'Persist tab'},{id:'unload',label:'Unload browser tab'},{id:'hide',label:'Hide browser tab'});
-    void showContextMenu(event,items,toast).then(async choice=>{if(choice==='copy-tab-id'){await copyContextText(id);toast('Browser tab ID copied.');}else if(choice==='mute'){tab.info=await window.desktop.browser({action:'mute',id,muted:!tab.info?.audioMuted});saveWorkspace();}else if(choice==='duplicate'||choice==='duplicate-incognito')await duplicateBrowserTab(tab,choice==='duplicate-incognito');else if(choice==='copy-chat-link')await copyChatLink(tab);else if(choice==='send-workspace')await sendChatToWorkspace({...tab,chatId:tab.runId||tab.id,local:tab.type==='run'});else if(choice==='add-left'||choice==='add-right')await addAdjacent(tab,choice==='add-right',event);else if(choice==='move-tab'||choice==='copy-tab')transferTabDialog(tab,choice==='copy-tab');else if(choice==='rename')renameChat({id:tab.id,chatId:tab.runId||tab.id,title:tab.chatTitle||tab.label,titleRevision:tab.titleRevision||state.data.runs.find(run=>run.id===(tab.runId||tab.id))?.titleRevision,hostId:tab.hostId,local:tab.type==='run'});else if(choice==='rename-tab')renameContentTab(tab);else if(choice==='close')await closeTabSet([tab]);else if(choice==='close-others')await closeTabSet(siblings.filter(item=>item.id!==id));else if(choice==='close-right')await closeTabSet(siblings.slice(index+1));else if(choice==='persist'){tab.info=await window.desktop.browser({action:'persist',id,enabled:!tab.info?.persist});saveWorkspace();}else if(choice==='hide'){await manageWorkspaceTab('hide',tab.id);render();}else if(choice==='unload'){await window.desktop.browser({action:'unload',id});tab.info.loaded=false;if(state.tab===id)renderBrowser();}}).catch(error=>toast(error.message));return;
+  if(tabNode){const id=tabNode.dataset.tabContainer||tabNode.querySelector('[data-chat-subtab]')?.dataset.chatSubtab,tab=state.tabs.find(item=>item.id===id);if(!tab)return;const feature=featureContentTabs?.owner(id),siblings=feature?state.tabs.filter(item=>featureContentTabs.owner(item.id)===feature):tab.parentId?state.tabs.filter(item=>item.parentId===tab.parentId):state.tabs.filter(item=>!item.parentId&&!featureContentTabs?.owns(item.id)&&!['overview','omi','life','team','engine','home','standup'].includes(item.type));const index=siblings.findIndex(item=>item.id===id);const items=[{id:'add-left',label:'Add tab to left'},{id:'add-right',label:'Add tab to right'},{id:'move-tab',label:'Move to…',enabled:['run','remote-run','browser','terminal','markdown','remote-document','agent-terminal'].includes(tab.type)},{id:'copy-tab',label:'Copy to…',enabled:tab.type==='browser'},...(tab.parentId||tab.type==='terminal'?[{id:'rename-tab',label:'Rename tab…'}]:[]),{id:'close',label:'Close tab'},{id:'close-others',label:'Close other tabs',enabled:siblings.length>1},{id:'close-right',label:'Close tabs to the right',enabled:index<siblings.length-1}];if(['run','remote-run'].includes(tab.type))items.unshift({id:'copy-chat-link',label:'Copy chat link'},{id:'rename',label:'Rename chat…'},...(!tab.parentId?[{id:'send-workspace',label:'Show in assigned workspace'}]:[]));if(tab.type==='browser')items.unshift({id:'duplicate',label:'Duplicate tab'},{id:'duplicate-incognito',label:'Duplicate as Incognito tab'},{id:'open-tab-in-profile',label:'Open tab in profile…',enabled:!tab.info?.incognito&&/^https?:\/\//i.test(tab.info?.url||'')},{id:'mute',label:tab.info?.audioMuted?'Unmute tab':'Mute tab'});if(tab.type==='browser')items.push({id:'copy-tab-id',label:'Copy tab ID'},{id:'persist',label:tab.info?.persist?'Do not persist tab':'Persist tab'},{id:'unload',label:'Unload browser tab'},{id:'hide',label:'Hide browser tab'});
+    void showContextMenu(event,items,toast).then(async choice=>{if(choice==='copy-tab-id'){await copyContextText(id);toast('Browser tab ID copied.');}else if(choice==='mute'){tab.info=await window.desktop.browser({action:'mute',id,muted:!tab.info?.audioMuted});saveWorkspace();}else if(choice==='duplicate'||choice==='duplicate-incognito')await duplicateBrowserTab(tab,choice==='duplicate-incognito');else if(choice==='open-tab-in-profile')await openBrowserTabInProfile(tab);else if(choice==='copy-chat-link')await copyChatLink(tab);else if(choice==='send-workspace')await sendChatToWorkspace({...tab,chatId:tab.runId||tab.id,local:tab.type==='run'});else if(choice==='add-left'||choice==='add-right')await addAdjacent(tab,choice==='add-right',event);else if(choice==='move-tab'||choice==='copy-tab')transferTabDialog(tab,choice==='copy-tab');else if(choice==='rename')renameChat({id:tab.id,chatId:tab.runId||tab.id,title:tab.chatTitle||tab.label,titleRevision:tab.titleRevision||state.data.runs.find(run=>run.id===(tab.runId||tab.id))?.titleRevision,hostId:tab.hostId,local:tab.type==='run'});else if(choice==='rename-tab')renameContentTab(tab);else if(choice==='close')await closeTabSet([tab]);else if(choice==='close-others')await closeTabSet(siblings.filter(item=>item.id!==id));else if(choice==='close-right')await closeTabSet(siblings.slice(index+1));else if(choice==='persist'){tab.info=await window.desktop.browser({action:'persist',id,enabled:!tab.info?.persist});saveWorkspace();}else if(choice==='hide'){await manageWorkspaceTab('hide',tab.id);render();}else if(choice==='unload'){await window.desktop.browser({action:'unload',id});tab.info.loaded=false;if(state.tab===id)renderBrowser();}}).catch(error=>toast(error.message));return;
   }
   if(target.closest('[data-chat-index],.terminal-canvas,#browser-url,#team-browser-url'))return;
   if(target.closest('#chat-rename,#peer-chat-rename,#peer-run-title,.chat-title-line h1')){const tab=state.tabs.find(item=>item.id===state.tab);if(tab&&['run','remote-run'].includes(tab.type)){void showContextMenu(event,[{id:'rename',label:'Rename chat…'}],toast).then(choice=>{if(choice==='rename')renameChat({id:tab.id,chatId:tab.runId||tab.id,title:tab.chatTitle||tab.label,titleRevision:tab.titleRevision||state.data.runs.find(run=>run.id===(tab.runId||tab.id))?.titleRevision,hostId:tab.hostId,local:tab.type==='run'});});return;}}
@@ -2585,14 +2927,14 @@ window.desktop?.onBrowserState(infos=>{
   const previousFind=pageFindNative();
   browserFindRevisions.clear();for(const info of infos)browserFindRevisions.set(info.id,info.findRevision??0);
   const currentBrowser=state.tabs.find(tab=>tab.id===state.tab&&tab.type==='browser');
-  const browserSurface=info=>`${!!info?.url}:${info?.loaded!==false}:${!!info?.retainedPage}`;
+  const browserSurface=info=>`${!!info?.url}:${info?.loaded!==false}:${!!info?.retainedPage}${info?.remoteDesktop?`:${info.loading}:${!!info.error}`:''}`;
   const previousSurface=currentBrowser?browserSurface(currentBrowser.info):null;
   if(previewEnabled(state)&&infos.some(info=>state.tabs.find(tab=>tab.id===info.id)?.info?.lastActivityAt!==info.lastActivityAt))schedulePreviewActivityRender();
   const ids=new Set(infos.map(info=>info.id));for(const map of [browserAddressDrafts,followBrowserPositions])for(const id of map.keys())if(!ids.has(id))map.delete(id);
   if(currentBrowser&&!currentBrowser.restoreFailed&&!ids.has(currentBrowser.id)){const feature=featureContentTabs?.owner(currentBrowser.id);const removed=new Set(state.tabs.filter(tab=>tab.type==='browser'&&!tab.restoreFailed&&!ids.has(tab.id)).map(tab=>tab.id));const replacement=tabAfterClose(currentBrowser,id=>!removed.has(id));if(feature){featureContentTabs.remove(currentBrowser.id);if(replacement==='overview')enterFeatureMaster(feature);}state.tab=replacement;if(currentBrowser.parentId)selectedChildren.set(currentBrowser.parentId,replacement);}
   state.tabs=state.tabs.filter(tab=>tab.type!=='browser'||tab.restoreFailed||ids.has(tab.id));
   syncTeamBrowsers(infos,{persist:false});
-  for(const info of infos.filter(info=>info.group!=='team'&&!ownsTeamBrowser(info.id))){const parent=ensureBrowserParent(info),tab=state.tabs.find(t=>t.id===info.id);if(tab){tab.info=info;if(Object.hasOwn(info,'hidden'))tab.hidden=info.hidden===true;tab.label=tab.customTitle||info.title||'New tab';if(parent)tab.parentId=parent.id;else if(info.destination?.type==='application')delete tab.parentId;}else state.tabs.push({id:info.id,type:'browser',label:info.title||'New tab',hidden:info.hidden===true,info,...(parent?{parentId:parent.id}:previewEnabled(state)&&info.parentId?.startsWith('project:local:')?{parentId:info.parentId}:{})});}
+  for(const info of infos.filter(info=>info.group!=='team'&&!ownsTeamBrowser(info.id))){const tab=state.tabs.find(t=>t.id===info.id);if(tab?.remoteDesktopDisconnecting)continue;const parent=ensureBrowserParent(info);if(tab){tab.info=info;if(Object.hasOwn(info,'hidden'))tab.hidden=info.hidden===true;tab.label=tab.customTitle||info.title||'New tab';if(parent)tab.parentId=parent.id;else if(info.destination?.type==='application')delete tab.parentId;}else state.tabs.push({id:info.id,type:'browser',label:info.title||'New tab',hidden:info.hidden===true,info,...(parent?{parentId:parent.id}:previewEnabled(state)&&info.parentId?.startsWith('project:local:')?{parentId:info.parentId}:{})});}
   if(!state.tabs.some(tab=>tab.id===state.tab)){state.tab='overview';render();}else if(currentBrowser&&!ids.has(currentBrowser.id)){render();}else{renderTabs();renderChatSubtabs();updateBrowserControls();if(currentBrowser&&previousSurface!==browserSurface(currentBrowser.info))renderBrowser();}
   if(contentChanged)saveWorkspace();else if(!browserActivitySaveTimer)browserActivitySaveTimer=setTimeout(()=>{browserActivitySaveTimer=null;saveWorkspace();},15000);
   featureContentTabs?.update();
@@ -2612,7 +2954,7 @@ window.desktop?.onTabManagement?.(async value=>{
  if(value.action==='select-terminal'){
   const team=teamState().tabs;
   const candidates=[...state.tabs,...team].filter(tab=>tab.type==='terminal'&&!tab.hostId&&!tab.navigationClosed&&tab.terminal?.id===value.session.id);
-  const tab=candidates.find(tab=>tab.id===value.runtimeId)||candidates[0];
+  let tab=candidates.find(tab=>tab.id===value.runtimeId)||candidates[0];
   if(tab){
    const fromTeam=team.includes(tab);
    if(tab.hidden)await setTabVisibility(tab,false);
@@ -2623,17 +2965,27 @@ window.desktop?.onTabManagement?.(async value=>{
    selectOverview({id:tab.id,parentId:tab.parentId,team:fromTeam});
   }else{
    if(value.runtimeId)throw Error('The terminal moved while search was open. Search again to find its current location.');
-   openTab(terminalTabFor(value.session));
+   const placement=value.placement;
+   if(placement?.projectId){
+    const project=previewProjects().find(item=>item.id===placement.projectId);
+    if(!project||project.workspaceId!==placement.workspaceId)throw Error('The shell tab’s project is unavailable.');
+    if(!ensurePreviewProject(project,{reveal:true}))throw Error('The shell tab’s workspace is unavailable.');
+   }else if(placement?.parentId&&!state.tabs.some(item=>item.id===placement.parentId)){
+    state.tabs.push(placement.destination.type==='workspace'?{id:placement.parentId,type:'workspace',workspaceId:placement.workspaceId,label:placement.workspaceName}:{id:placement.parentId,type:'run',runId:placement.destination.id,label:value.sourceTitle||'Chat'});
+   }
+   if(placement?.parentId)revealTabDestination(state.tabs,state.tabs.find(item=>item.id===placement.parentId));
+   tab={...terminalTabFor(value.session),...(placement?.parentId?{parentId:placement.parentId}:{})};
+   openTab(tab);
   }
   const saved=await saveWorkspace();if(saved?.failed)throw Error(saved.error);
-  await window.desktop.tabActionResult({requestId:value.requestId,result:{opened:true}});return;
+  await window.desktop.tabActionResult({requestId:value.requestId,result:{opened:true,tabId:tab.id,parentId:tab.parentId||null}});return;
  }
- if(value.action==='window-checkpoint'&&(value.review||value.decision)){
+ if(value.action==='window-checkpoint'&&(value.review||value.decision||value.retry)){
   try{
    if(!workspaceReady||workspaceRestoring||workspaceClosing)throw Error('Window unavailable.');
    clearTimeout(contentSyncTimer);
    const d=value.decision;
-   const result=d?await contentTabSync.decideConflict({scope:d.scope,id:d.scopeId},d):await contentTabSync.reviewConflicts();
+   const result=d?await contentTabSync.decideConflict({scope:d.scope,id:d.scopeId},d):value.retry?await contentTabSync.retrySync({scope:value.retry.scope,id:value.retry.scopeId}):await contentTabSync.reviewConflicts();
    if(d){const saved=await saveWorkspace();if(saved?.failed)throw Error('Window checkpoint failed.');}
    await window.desktop.tabActionResult({requestId:value.requestId,result});
   }catch{await window.desktop.tabActionResult({requestId:value.requestId,error:'The window could not verify this navigation review. Recheck the current owner state.'});}
@@ -2766,6 +3118,8 @@ async function refreshCurrentTab(){
  if(tab.type==='run'||tab.type==='workspace')await refresh(true);
 }
 window.desktop?.onBrowserAction?.(value=>{
+  if(value.type==='remote-desktop-reconnect'){void disconnectRemoteViewer(state.tabs.find(tab=>tab.id===value.id),{reconnect:true});return;}
+  if(value.type==='remote-desktop-disconnect'){void disconnectRemoteViewer(state.tabs.find(tab=>tab.id===value.id));return;}
   if(value.type==='lookup-renderer'){if(editableLookup?.text===value.text)showLookup(editableLookup);editableLookup=null;return;}
   if(['select-tab','tab-swipe'].includes(value.type))projectFollower.human();
   if(value.type==='universal-search'){universalSearch.open();return;}
@@ -2928,6 +3282,7 @@ async function searchScratchpad(query,signal){
 }
 const universalSearch=createUniversalSearch({
  snapshot:universalSearchSnapshot,findFiles:searchWorkspaceFiles,findScratches:searchScratchpad,onError:error=>toast(error.message),
+ openOverlay:dialog=>window.desktop&&pageFindNative()?openDesktopOverlay(dialog,'/shared/navigation/universal-search.css','Search Proteus'):null,
  findTerminals:window.desktop?.terminal?async (_query,signal)=>{
   const sessions=await window.desktop.terminal({action:'search'});
   return {entries:signal.aborted?[]:sessions.map(session=>({
@@ -2954,13 +3309,13 @@ function currentOverviewScope(){
 }
 function overviewGroups(browserTabs,scope='main'){
   const previews=new Map(browserTabs.map(tab=>[tab.id,tab]));
-  const item=(tab,team=false,locked=false)=>{const preview=previews.get(team?tab.browserId:tab.id),kind=tab.type||'browser';return {id:tab.id,selected:team?(state.page==='team'&&state.tab==='overview'&&(teamState().active===tab.id||tab.id==='team-'+teamState().active)):state.tab===tab.id,title:kind==='browser'?browserLabel({...tab,type:kind}):tab.label||tab.title||preview?.title||'New tab',kind,url:tab.info?.url||tab.url||preview?.url||'',incognito:tab.incognito||tab.info?.incognito,thumbnail:tab.incognito||tab.info?.incognito?null:preview?.thumbnail,loaded:preview?.loaded??tab.loaded,icon:({browser:'◎',terminal:'⌘',markdown:'▤',run:'☷','remote-run':'☷','remote-document':'▤',schedule:'◷',workspace:'□',overview:'☷',standup:'☷'})[kind]||'▤',closable:!locked,parentId:tab.parentId||null,team};};
+  const item=(tab,team=false,locked=false)=>{const preview=previews.get(team?tab.browserId:tab.id),kind=isRemoteDesktopTab(tab)?'remote-desktop':tab.type||'browser';return {id:tab.id,selected:team?(state.page==='team'&&state.tab==='overview'&&(teamState().active===tab.id||tab.id==='team-'+teamState().active)):state.tab===tab.id,title:kind==='browser'||kind==='remote-desktop'?browserLabel(tab):tab.label||tab.title||preview?.title||'New tab',kind,url:kind==='remote-desktop'?'':tab.info?.url||tab.url||preview?.url||'',incognito:tab.incognito||tab.info?.incognito,thumbnail:tab.incognito||tab.info?.incognito?null:preview?.thumbnail,loaded:preview?.loaded??tab.loaded,icon:({browser:'◎',terminal:'⌘',markdown:'▤',run:'☷','remote-run':'☷','remote-document':'▤',schedule:'◷',workspace:'□',overview:'☷',standup:'☷'})[kind]||'▤',closable:!locked,parentId:tab.parentId||null,team};};
   const selected=state.tabs.find(tab=>tab.id===state.tab);
   const owner=state.tabs.find(tab=>tab.id===scope)?.hostId;
   const featureGroups=featureContentTabs?.overviewGroups()||[];
   const groups=tabOverviewGroups({tabs:state.tabs,catalog:owner?workspaceOwners().find(row=>row.hostId===owner)?.workspaceProjects:workspaceProjectsCatalog(state),scope,selectedId:state.tab,topId:previewTopId(selected,state),team:teamState(),featureGroups});
   const home=group=>group.home?[{...item(group.home,false,true),selected:group.home.type==='feature-master'?state.tab==='overview'&&(state.page===group.home.feature||state.page==='life'&&group.home.feature==='life-'+currentLifeSection()):group.selectedId===group.home.id,title:group.home.label||group.title,url:group.home.type==='feature-master'?'Overview':'Project home',feature:group.home.feature,kind:group.home.type==='feature-master'?'feature-master':'workspace',home:true,parentId:null,working:false}]:[];
-  return groups.map(group=>({...group,items:[...home(group),...group.tabs.map(tab=>{const value=item(tab,group.team);value.selected=group.selectedId===tab.id;const run=state.data?.runs?.find(run=>run.id===(tab.runId||tab.id));return {...value,parentId:tab.parentId||null,kind:tab.type||'browser',working:['running','starting'].includes(run?.status)};})]}));
+  return groups.map(group=>({...group,items:[...home(group),...group.tabs.map(tab=>{const value=item(tab,group.team);value.selected=group.selectedId===tab.id;const run=state.data?.runs?.find(run=>run.id===(tab.runId||tab.id));return {...value,parentId:tab.parentId||null,working:['running','starting'].includes(run?.status)};})]}));
 }
 const chatThumbnailKey=tab=>['run','remote-run'].includes(tab.type)?'chat:'+(tab.hostId||state.data?.hostId||'local')+':'+(tab.runId||tab.id):'resource:'+JSON.stringify([state.data?.life?.identity?.accountId||'local',tab.scratchHostId||tab.hostId||state.data?.hostId||'local',tab.id]);
 const previewableTab=tab=>!!tab&&!tab.incognito&&!tab.info?.incognito&&tab.type!=='browser';
@@ -3030,8 +3385,8 @@ initBrowserNotifications({api,refresh,notify:message=>toast(message),review:item
 },browser:async(id,action)=>{const tab=[...state.tabs,...teamState().tabs].find(tab=>tab.id===id||tab.browserId===id||tab.contentTabId===id);if(!tab)throw Error('This browser tab is no longer open in its original window.');const native=tab.browserId||tab.id;if(action==='reload'){await window.desktop.browser({action:'reload',id:native});return;}selectOverview({id:tab.id,team:teamState().tabs.includes(tab)});}});
 initAttention({state,api,toast,time,refresh,openHistory:()=>navigate('engine','notifications'),openLifeDestination:async target=>{if(target.kind!=='reminder')navigate('life');await openLifeDestination(target);},loadChats:loadChatsIndex,openBrowser:info=>openTab({id:info.id,type:'browser',label:info.title||'Browser',parentId:info.parentId,info}),chats:()=>attentionChats(state.data?.runs||[]),openChat:openIndexedChat,renderChats:container=>renderChatsIndex(true,true,{container}),connections:section=>navigate('engine',section),openPage:()=>navigate('attention')});
 initChatsIndex({moveChat:moveChatToWorkspace,copyLink:copyChatLink,sendToWorkspace:sendChatToWorkspace,state,api,escape,toast,time,showDialog,openLocal:runTab,openRemote:openRemoteChat,onDeleted:reconcileDeletedChat,rename:renameChat,onIndexChanged:()=>{const running=$('[data-page="runs"] .count');if(running&&state.data)running.textContent=runningChats(state.data.runs);const count=$('[data-page="attention"] .count');if(count&&state.data)count.textContent=attentionItems().length;}});
-initTeamTools({renameContentTab,openTeamFiles:callback=>callback({...fileBrowserTab(),id:'files-view:'+crypto.randomUUID()}),renderTeamFiles:renderFileBrowser,closeTeamResource:async tab=>{if(tab.type==='scratch'){await disposeScratchTab(tab);}if(tab.type==='reminder'){const view=reminderViews.get(tab.id);if(view&&!view.controller.canClose())return false;view?.controller.destroy();reminderViews.delete(tab.id);}return true;},openTeamReminder:callback=>newReminderTab(null,callback),renderTeamReminder:renderReminderTab,openTeamScratch:callback=>newScratchTab(null,callback),renderTeamScratch:renderScratchTab,closeTeamMembership:async tab=>{const descriptor=await descriptorFor(tab,{type:'team',id:null});if(descriptor)contentTabSync.close({scope:'team',id:windowScopeId('team')},descriptor.id);},retryTeamUnavailable:async tab=>{const document=await api('/api/content-tabs',{action:'document',scope:'team',id:windowScopeId('team'),documentId:tab.unavailableDescriptor.documentId,metadataOnly:true});Object.assign(tab,{type:'markdown',file:document.file,markdown:document,label:tab.title});delete tab.unavailableDescriptor;delete tab.unavailableReason;saveWorkspace();renderTeamTools();},hideTeamBrowser:async tab=>{await setTabVisibility(tab,true);await saveWorkspace();},state,api,escape,toast,time,lines,showDialog,browserTarget,fillBrowserLogin,timezone:()=>state.data.settings.timezone,onChange:saveWorkspace,transferTeamTab:(tab,copy)=>transferTabDialog({...tab,id:tab.browserId||tab.id,type:tab.browserId?'browser':tab.type,label:tab.title,customTitle:tab.customTitle,info:{url:tab.url,agentControlling:tab.agentControlling}},copy,tab),openTeamTerminal:(callback,guard)=>openTerminalDialog(null,callback,guard),renderTeamRemoteDocument:(tab,container)=>renderRemoteDocument(tab,{container,active:()=>container.isConnected&&teamState().active===tab.id}),renderTeamAgentTerminal:async(tab,container)=>{await loadRunView(tab.runId);if(container.isConnected&&teamState().active===tab.id)renderAgentTerminal(container,localHistories.get(tab.runId));},renderTeamTerminal:renderTerminal,disposeTeamTerminal:disposeTerminalUi,openTeamMarkdown:(callback,guard)=>openMarkdownPicker('open',null,callback,guard),openTeamLink:async(source,cwd)=>{try{const kind=ProteusMarkdown.linkKind(source);if(kind==='web'){const info=await window.desktop.browser({action:'create',url:source,group:'team'});selectTeamBrowser(info);renderTeamTools();}else if(kind==='file'){const file=decodeURIComponent(new URL(source,'file://'+cwd.replace(/\/$/,'')+'/').pathname);if(/\.(md|markdown|base)$/i.test(file)){const markdown=await api('/api/markdown',{file});const tab={id:'markdown:'+file,type:'markdown',label:file.split('/').pop(),file,markdown};const current=teamState();const old=current.tabs.find(item=>item.id===tab.id);if(old)Object.assign(old,tab);else current.tabs.push(tab);current.active=tab.id;saveWorkspace();renderTeamTools();}else await window.desktop.openPath(file);}else if(kind==='mail'){await navigator.clipboard.writeText(source.slice(7));toast('Email address copied.');}}catch(error){toast(error.message);}}});
-initEngineRoom({openLifeDestination:async target=>{if(target.kind!=='reminder')openFeatureTab('life');await openLifeDestination(target);},showDialog,openRemoteChat,openUpdateChat:async run=>{await refresh();const current=state.data.runs.find(item=>item.id===run.id)||run;if(!previewEnabled(state)||!openPreviewChat(current))runTab(current);},openBrowser:info=>openTab({id:info.id,type:'browser',label:info.title||'Browser',info}),state,api,escape,toast,time,manageMcp,providers:renderProviders,connections:()=>renderRemote({api,escape,toast}),setup:renderSettings,resourceChanged:(action,id)=>{if(action==='close')state.tabs=state.tabs.filter(tab=>tab.id!==id);saveWorkspace();},openAccount:()=>window.desktop?.openExternal(new URL('/security',state.data.life?.websiteOrigin||'https://proteus.example').href)});
+initTeamTools({renameContentTab,openTeamFiles:callback=>callback({...fileBrowserTab(),id:'files-view:'+crypto.randomUUID()}),renderTeamFiles:renderFileBrowser,closeTeamResource:async tab=>{if(tab.type==='instant-message'){instantMessageViews.get(tab.id)?.controller.destroy();instantMessageViews.delete(tab.id);}if(tab.type==='scratch'){await disposeScratchTab(tab);}if(tab.type==='reminder'){const view=reminderViews.get(tab.id);if(view&&!view.controller.canClose())return false;view?.controller.destroy();reminderViews.delete(tab.id);}return true;},openTeamReminder:callback=>newReminderTab(null,callback),renderTeamReminder:renderReminderTab,openTeamInstantMessage:callback=>newInstantMessageTab(null,callback),renderTeamInstantMessage:renderInstantMessageTab,openTeamScratch:callback=>newScratchTab(null,callback),renderTeamScratch:renderScratchTab,closeTeamMembership:async tab=>{const descriptor=await descriptorFor(tab,{type:'team',id:null});if(descriptor)contentTabSync.close({scope:'team',id:windowScopeId('team')},descriptor.id);},retryTeamUnavailable:async tab=>{const document=await api('/api/content-tabs',{action:'document',scope:'team',id:windowScopeId('team'),documentId:tab.unavailableDescriptor.documentId,metadataOnly:true});Object.assign(tab,{type:'markdown',file:document.file,markdown:document,label:tab.title});delete tab.unavailableDescriptor;delete tab.unavailableReason;saveWorkspace();renderTeamTools();},hideTeamBrowser:async tab=>{await setTabVisibility(tab,true);await saveWorkspace();},state,api,escape,toast,time,lines,showDialog,browserTarget,fillBrowserLogin,timezone:()=>state.data.settings.timezone,onChange:saveWorkspace,transferTeamTab:(tab,copy)=>transferTabDialog({...tab,id:tab.browserId||tab.id,type:tab.browserId?'browser':tab.type,label:tab.title,customTitle:tab.customTitle,info:{url:tab.url,agentControlling:tab.agentControlling}},copy,tab),openTeamTerminal:(callback,guard)=>openTerminalDialog(null,callback,guard),renderTeamRemoteDocument:(tab,container)=>renderRemoteDocument(tab,{container,active:()=>container.isConnected&&teamState().active===tab.id}),renderTeamAgentTerminal:async(tab,container)=>{await loadRunView(tab.runId);if(container.isConnected&&teamState().active===tab.id)renderAgentTerminal(container,localHistories.get(tab.runId));},renderTeamTerminal:renderTerminal,disposeTeamTerminal:disposeTerminalUi,openTeamMarkdown:(callback,guard)=>openMarkdownPicker('open',null,callback,guard),openTeamLink:async(source,cwd)=>{try{const kind=ProteusMarkdown.linkKind(source);if(kind==='web'){const info=await window.desktop.browser({action:'create',url:source,group:'team'});selectTeamBrowser(info);renderTeamTools();}else if(kind==='file'){const file=decodeURIComponent(new URL(source,'file://'+cwd.replace(/\/$/,'')+'/').pathname);if(/\.(md|markdown|base)$/i.test(file)){const markdown=await api('/api/markdown',{file});const tab={id:'markdown:'+file,type:'markdown',label:file.split('/').pop(),file,markdown};const current=teamState();const old=current.tabs.find(item=>item.id===tab.id);if(old)Object.assign(old,tab);else current.tabs.push(tab);current.active=tab.id;saveWorkspace();renderTeamTools();}else await window.desktop.openPath(file);}else if(kind==='mail'){await navigator.clipboard.writeText(source.slice(7));toast('Email address copied.');}}catch(error){toast(error.message);}}});
+initEngineRoom({openLifeDestination:async target=>{if(target.kind!=='reminder')openFeatureTab('life');await openLifeDestination(target);},showDialog,openRemoteChat,openUpdateChat:async run=>{await refresh();const current=state.data.runs.find(item=>item.id===run.id)||run;if(!previewEnabled(state)||!openPreviewChat(current))runTab(current);},openBrowser:info=>openTab({id:info.id,type:'browser',label:info.title||'Browser',info}),state,api,escape,toast,time,manageMcp,providers:renderProviders,connections:()=>renderRemote({api,escape,toast}),setup:renderSettings,resourceChanged:(action,id)=>{if(action==='close')state.tabs=state.tabs.filter(tab=>tab.id!==id);saveWorkspace();},openRemoteViewer:async deviceId=>{const result=await openRemoteViewer(deviceId,state.data.life?.identity);const {info}=result;openTab({id:info.id,type:'browser',label:info.title,info});return result;},openAccount:()=>window.desktop?.openExternal(new URL('/security',state.data.life?.websiteOrigin||'https://proteus.example').href)});
 initTerminals({state,escape,toast,showDialog,openTab,
  transcriptProjects:()=>previewProjects().map(project=>({...project,workspaceName:state.data.context.workspaces.find(workspace=>workspace.id===project.workspaceId)?.name||''})),
  terminalProject:tab=>{
@@ -3049,13 +3404,13 @@ initWorkspaces({renderScratchpad,renderScopedReminders,windowRestoreNotice,syncC
 initFeatures({renderWorkspaces,state,escape,api,toast,refresh,openTab,showDialog,lines,restoreBrowser:()=>requestAnimationFrame(browserBounds)});
 initOmi({state,escape,api,toast,refresh,openSchedule:schedule,openRun:id=>{const run=state.data.runs.find(item=>item.id===id);if(run)runTab(run);}});
 featureContentTabs=createFeatureContentWorkspaces({
- available:feature=>feature!=='reminders'||lifeVisible()&&remindersAvailable(),overview:feature=>showBrowserOverview('feature:'+feature),windowId:desktopWindowId,account:()=>state.data?.life?.identity?.accountId,tabs:()=>state.tabs,selected:()=>state.tab,page:()=>state.page,epoch:()=>tabInteractionEpoch,title:browserLabel,error:toast,
+ available:feature=>feature==='instant-messages'?lifeVisible()&&instantMessagesStatus.enabled&&instantMessagesStatus.available:feature!=='reminders'||lifeVisible()&&remindersAvailable(),overview:feature=>showBrowserOverview('feature:'+feature),windowId:desktopWindowId,account:()=>state.data?.life?.identity?.accountId,tabs:()=>state.tabs,selected:()=>state.tab,page:()=>state.page,epoch:()=>tabInteractionEpoch,title:browserLabel,error:toast,
  section:currentLifeSection,
  select:(id,feature)=>{state.tab=id;state.page=featurePage(feature);saveWorkspace();render();},
- master:feature=>{enterFeatureMaster(feature);saveWorkspace();render();},close:closeTopTab,initialize:feature=>{if(feature.startsWith('life-'))return initializeLifeFeature(feature);const staging=document.createElement('section');if(feature==='scratchpad')renderScratchpad(staging);else renderRemindersPage(staging);},
+ master:feature=>{enterFeatureMaster(feature);saveWorkspace();render();},close:closeTopTab,initialize:feature=>{if(feature.startsWith('life-'))return initializeLifeFeature(feature);const staging=document.createElement('section');if(feature==='scratchpad')renderScratchpad(staging);else if(feature==='instant-messages')renderInstantMessages(staging);else renderRemindersPage(staging);},
  create:async entry=>{
   if(entry.id==='files'){const tab={...fileBrowserTab(),id:'files-view:'+crypto.randomUUID()};state.tabs.push(tab);return tab;}
-  if(entry.id==='reminder')return newReminderTab(null,tab=>state.tabs.push(tab));
+  if(entry.id==='reminder')return newReminderTab(null,tab=>state.tabs.push(tab));if(entry.id==='instant-messages')return newInstantMessageTab(null,tab=>state.tabs.push(tab));
   if(entry.id==='scratch')return newScratchTab(null,tab=>state.tabs.push(tab));
   if(['markdown','terminal'].includes(entry.id))return new Promise(resolve=>{
    const receive=tab=>{if(!state.tabs.some(row=>row.id===tab.id))state.tabs.push(tab);resolve(tab);};
@@ -3083,7 +3438,7 @@ function initializeLifeFeature(feature){
   close:()=>{},resources:featureContentTabs.adapter(feature)});
  featureContentTabs.register(feature,navigation);
 }
-initLife({state,escape,api,toast,refresh,openTab,reminderScopes,reminderLink,openReminder:async target=>{if(target.accountId!==state.data.life?.identity?.accountId)throw Error('Sign in to the Life account that received this confirmation.');openFeatureTab('reminders');renderRemindersPage();if(!standaloneReminders)throw Error('Connect your Life account to open this reminder.');await standaloneReminders.view.open(target.reminderId);},openHomeWebsite:url=>lifeHomeTabs.openAssistant(url),navigationChanged:()=>{featureContentTabs?.update();lifeHomeTabs.render();},showDialog,openSettings:()=>{navigate('engine','setup');}});
+initLife({state,escape,api,toast,refresh,openTab,instantMessagesChanged:updateInstantMessagesStatus,reminderScopes,reminderLink,openReminder:async target=>{if(target.accountId!==state.data.life?.identity?.accountId)throw Error('Sign in to the Life account that received this confirmation.');openFeatureTab('reminders');renderRemindersPage();if(!standaloneReminders)throw Error('Connect your Life account to open this reminder.');await standaloneReminders.view.open(target.reminderId);},openHomeWebsite:url=>lifeHomeTabs.openAssistant(url),navigationChanged:()=>{featureContentTabs?.update();lifeHomeTabs.render();},showDialog,openSettings:()=>{navigate('engine','setup');}});
 initMarkdownPicker({api,escape,showDialog,openTab,toast,defaultWorkspaceId:()=>state.data.context.defaultWorkspaceId});
 let rendererOverlayVisible=false;
 new MutationObserver(()=>{const visible=!!document.querySelector('dialog[open],.proteus-context-menu,#chat-context-menu');if(visible===rendererOverlayVisible)return;rendererOverlayVisible=visible;void window.desktop?.browser({action:'overlay',token:'renderer-overlays',visible}).catch(error=>toast(error.message));if(!visible)requestAnimationFrame(browserBounds);}).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['open']});

@@ -3,6 +3,7 @@ import {fileReferenceTools} from './file-references.js';
 import {managedRequirementsSchema} from '../integrations/managed-requirements.js';
 import {scheduleControlTools} from '../scheduling/schedule-control-tools.js';
 import {delegationTools} from './delegation.js';
+export const ownsToolAuthorization=name=>['proteus_chats','proteus_schedules','proteus_folder_access','proteus_exec','proteus_browser_history','proteus_managed_updates'].includes(name);
 export function chatControlTools(control, runId) {
   if (!control) return [];
   const turn=runId?control.service?.engine.running.get(runId):null;
